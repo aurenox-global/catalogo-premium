@@ -775,6 +775,8 @@ footer b{color:var(--texto)}
       es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('vis'); io.unobserve(e.target); } });
     }, {threshold:.08});
     els.forEach(function(el,i){ el.classList.add('reveal'); io.observe(el); });
+    // Red de seguridad: si algo no se revela, se muestra igualmente.
+    setTimeout(function(){ els.forEach(function(el){ el.classList.add('vis'); }); }, 1500);
   }
   // Indice activo
   var links = Array.prototype.slice.call(document.querySelectorAll('nav.toc a'));
