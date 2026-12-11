@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catálogo Premium · Guía completa</title>
+<style>
+:root{
+  --fondo:#eef3fb;
+  --fondo2:#e3ecf8;
+  --tarjeta:#ffffff;
+  --texto:#1c2333;
+  --tenue:#6b7791;
+  --acento:#3f7cf6;
+  --acento2:#7fb0ff;
+  --verde:#22a06b;
+  --naranja:#f0923c;
+  --rojo:#e35d6a;
+  --borde:#dfe8f6;
+  --sombra:0 18px 40px rgba(31,58,110,.10);
+  --radio:26px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(1200px 700px at 10% -10%, #dbe9ff 0%, transparent 60%),
+    radial-gradient(1000px 600px at 100% 0%, #e8f7f1 0%, transparent 55%),
+    var(--fondo);
+  color:var(--texto);
+  line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+a{color:var(--acento);text-decoration:none}
+header.hero{padding:72px 0 40px}
+.badge{
+  display:inline-flex;align-items:center;gap:8px;
+  background:#fff;border:1px solid var(--borde);
+  padding:8px 14px;border-radius:999px;font-size:13px;color:var(--tenue);
+  box-shadow:var(--sombra)
+}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--verde);box-shadow:0 0 0 4px rgba(34,160,107,.15)}
+h1{font-size:clamp(34px,5vw,54px);line-height:1.1;letter-spacing:-1.5px;margin:20px 0 14px}
+h1 span{background:linear-gradient(92deg,var(--acento),#4fb4a0);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:19px;color:var(--tenue);max-width:640px}
+.hero-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:26px}
+.btn{
+  display:inline-flex;align-items:center;gap:10px;
+  padding:14px 22px;border-radius:18px;font-weight:600;font-size:15px;
+  background:var(--acento);color:#fff;border:0;cursor:pointer;
+  box-shadow:0 14px 26px rgba(63,124,246,.28)
+}
+.btn.ghost{background:#fff;color:var(--texto);box-shadow:var(--sombra);border:1px solid var(--borde)}
+nav.toc{
+  position:sticky;top:12px;z-index:20;margin:34px 0 26px;
+  background:rgba(255,255,255,.78);backdrop-filter:blur(14px);
+  border:1px solid var(--borde);border-radius:22px;box-shadow:var(--sombra);
+  padding:10px;display:flex;gap:6px;overflow-x:auto
+}
+nav.toc a{
+  white-space:nowrap;padding:9px 14px;border-radius:14px;color:var(--tenue);font-size:13.5px;font-weight:600
+}
+nav.toc a:hover{background:#f2f7ff;color:var(--acento)}
+section{margin:64px 0}
+h2{font-size:30px;letter-spacing:-.6px;margin:0 0 8px}
+h3{font-size:19px;margin:26px 0 8px}
+.sub{color:var(--tenue);margin:0 0 22px}
+.card{
+  background:var(--tarjeta);border:1px solid var(--borde);border-radius:var(--radio);
+  padding:26px;box-shadow:var(--sombra)
+}
+.grid{display:grid;gap:18px}
+@media(min-width:760px){.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}}
+.paso{display:flex;gap:14px;align-items:flex-start}
+.num{
+  flex:0 0 34px;height:34px;border-radius:12px;background:#eaf1ff;color:var(--acento);
+  display:grid;place-items:center;font-weight:700;font-size:14px
+}
+.aviso{
+  display:flex;gap:12px;align-items:flex-start;
+  background:#fff7ec;border:1px solid #ffe2bf;border-radius:18px;padding:16px 18px;color:#7a4a12;font-size:14px
+}
+.aviso.azul{background:#eef5ff;border-color:#d6e6ff;color:#22457e}
+code{
+  background:#f1f5fc;border:1px solid var(--borde);border-radius:8px;padding:2px 7px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em
+}
+.kbd{font-size:12px;background:#fff;border:1px solid var(--borde);border-bottom-width:2px;border-radius:8px;padding:2px 7px}
+/* mockups */
+.mock{
+  background:linear-gradient(160deg,#232a3d,#1a2030);border-radius:20px;padding:16px;
+  color:#e9eefc;box-shadow:0 22px 40px rgba(20,30,60,.35);font-size:13px
+}
+.mock .bar{display:flex;gap:8px;align-items:center;margin-bottom:12px;opacity:.9}
+.mock .pill{background:#3f7cf6;color:#fff;border-radius:999px;padding:5px 12px;font-size:11px}
+.mock .fila{display:flex;justify-content:space-between;padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.08)}
+.mock .fila:last-child{border:0}
+.mock .sub{color:#9db0d4;font-size:11px}
+.prog{height:12px;border-radius:999px;background:#2c3752;overflow:hidden;margin:10px 0 6px}
+.prog i{display:block;height:100%;width:64%;background:linear-gradient(90deg,#5b8cff,#7fd3c1);border-radius:999px;animation:avanza 2.6s ease-in-out infinite alternate}
+@keyframes avanza{from{width:38%}to{width:92%}}
+.tag{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:700}
+.tag.ok{background:rgba(34,160,107,.16);color:#5be0a6}
+.tag.warn{background:rgba(240,146,60,.18);color:#ffb36a}
+/* calendario */
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;font-size:12px}
+.cal div{height:44px;border-radius:12px;background:#f3f7fe;display:grid;place-items:center;color:var(--tenue)}
+.cal div.on{background:linear-gradient(160deg,#e8f0ff,#d9e8ff);color:var(--acento);font-weight:700;border:1px solid #cfe0ff}
+.cal div.hoy{background:var(--acento);color:#fff;font-weight:700}
+/* iconos */
+.ico{width:42px;height:36px;position:relative;display:inline-block}
+.ico.carpeta::before{content:"";position:absolute;left:4px;top:0;width:18px;height:8px;background:#4f9bff;border-radius:4px 4px 0 0}
+.ico.carpeta::after{content:"";position:absolute;left:0;top:6px;width:42px;height:28px;background:linear-gradient(180deg,#8cc4ff,#66a7fb);border-radius:6px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
+.ico.archivo::before{content:"";position:absolute;left:8px;top:0;width:26px;height:36px;background:#fff;border-radius:4px;box-shadow:0 2px 6px rgba(30,50,90,.18)}
+.ico.archivo::after{content:"MP4";position:absolute;left:11px;bottom:6px;font-size:7px;font-weight:800;color:#fff;background:#ff8a80;border-radius:3px;padding:1px 3px}
+/* faq */
+details{background:#fff;border:1px solid var(--borde);border-radius:18px;padding:16px 18px;margin:10px 0;box-shadow:0 8px 20px rgba(31,58,110,.05)}
+details summary{cursor:pointer;font-weight:600;list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"+";display:inline-block;width:22px;color:var(--acento);font-weight:800}
+details[open] summary::before{content:"–"}
+details p{color:var(--tenue);margin:10px 0 0}
+footer{margin:80px 0 40px;color:var(--tenue);font-size:13px;text-align:center}
+footer b{color:var(--texto)}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:18px;overflow:hidden;box-shadow:var(--sombra);font-size:14px}
+th,td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--borde)}
+th{background:#f5f9ff;color:var(--tenue);font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+tr:last-child td{border-bottom:0}
+.steps{display:grid;gap:14px}
+.chip{display:inline-block;background:#eef5ff;color:var(--acento);border-radius:10px;padding:3px 9px;font-size:12px;font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <span class="badge"><span class="dot"></span> Guía oficial · versión 0.3.53</span>
+  <h1>Tu catálogo, <span>listo para el USB</span>.</h1>
+  <p class="lead">Todo lo que necesitas saber para instalar, organizar tus películas y series, copiarlas al pendrive y atender los pedidos de tus clientes desde el móvil.</p>
+  <div class="hero-actions">
+    <a class="btn" href="#inicio">Empezar la guía</a>
+    <a class="btn ghost" href="#problemas">Tengo un problema</a>
+  </div>
+</header>
+
+<nav class="toc">
+  <a href="#inicio">Instalación</a>
+  <a href="#agregar">Agregar títulos</a>
+  <a href="#capitulos">Capítulos</a>
+  <a href="#copiar">Copiar al USB</a>
+  <a href="#conocido">Conocido</a>
+  <a href="#historial">Historial</a>
+  <a href="#reporte">Reporte</a>
+  <a href="#android">Móvil</a>
+  <a href="#explorador">Explorador</a>
+  <a href="#ajustes">Ajustes</a>
+  <a href="#licencia">Licencia</a>
+  <a href="#problemas">Problemas</a>
+</nav>
+
+<section id="inicio">
+  <h2>1. Antes de empezar</h2>
+  <p class="sub">Tres minutos y tienes todo funcionando.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Qué necesitas</h3>
+      <ul style="margin:0;padding-left:18px;color:var(--tenue)">
+        <li>Un PC con Windows 10 u 11.</li>
+        <li>Un pendrive o disco externo.</li>
+        <li>Opcional: un móvil Android en la misma WiFi.</li>
+      </ul>
+      <h3>Archivos que van juntos</h3>
+      <p style="color:var(--tenue);margin:0">
+        <code>Catalogo.exe</code> · <code>Catalogo.sig</code> · <code>public.key</code><br>
+        Copia los tres en la misma carpeta. El <code>.sig</code> es el sello de seguridad:
+        no borra nada ni ocupa espacio, solo verifica que el programa no fue alterado.
+      </p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Instalación en 4 pasos</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Crea una carpeta, por ejemplo <code>D:\Catalogo Premium</code>, y mete los archivos.</div></div>
+        <div class="paso"><div class="num">2</div><div>Doble clic en <code>Catalogo.exe</code>. Si Windows muestra un aviso, pulsa <b>Más información → Ejecutar de todas formas</b>.</div></div>
+        <div class="paso"><div class="num">3</div><div>Introduce tu licencia o empieza la prueba de 2 días.</div></div>
+        <div class="paso"><div class="num">4</div><div>Agrega tus carpetas de películas y series.</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:18px">
+    <span>💡</span>
+    <div>La app guarda sus datos en <code>%LOCALAPPDATA%\YoanPC\CatalogoRust</code>. Ahí viven la base de datos del catálogo, la licencia y la bitácora. No los borres si quieres conservar tu historial.</div>
+  </div>
+</section>
+
+<section id="agregar">
+  <h2>2. Agregar tus películas y series</h2>
+  <p class="sub">La app no mueve nada: solo indexa lo que ya tienes en el disco.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Cómo se agrega una carpeta</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Pulsa el botón <b>＋</b> de la barra superior.</div></div>
+        <div class="paso"><div class="num">2</div><div>Elige la carpeta raíz donde tienes tus títulos.</div></div>
+        <div class="paso"><div class="num">3</div><div>La app recorre todo y crea una portada por cada título.</div></div>
+      </div>
+      <p style="color:var(--tenue);margin:14px 0 0">Si añades títulos nuevos después, pulsa el botón circular <b>⟳</b> para reescanear.</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Cómo debe estar organizado</h3>
+      <div style="display:flex;gap:16px;align-items:center;margin:14px 0">
+        <span class="ico carpeta"></span>
+        <div><b>Una carpeta = una serie</b><br><span style="color:var(--tenue);font-size:13px">Dentro van los capítulos</span></div>
+      </div>
+      <div style="display:flex;gap:16px;align-items:center">
+        <span class="ico archivo"></span>
+        <div><b>Un archivo = una película</b><br><span style="color:var(--tenue);font-size:13px">mp4, mkv, avi, mov…</span></div>
+      </div>
+      <p style="color:var(--tenue);margin:16px 0 0;font-size:13.5px">La app detecta los capítulos incluso si están dentro de subcarpetas por temporada.</p>
+    </div>
+  </div>
+</section>
+
+<section id="capitulos">
+  <h2>3. Elegir capítulos de una serie</h2>
+  <p class="sub">Puedes copiar la serie completa o solo los capítulos que quieras.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Al pulsar <b>＋</b> en una serie, la app mira dentro de la carpeta:</p>
+      <div class="paso" style="margin-bottom:12px"><div class="num">A</div><div>Si hay <b>varios capítulos</b>, abre la ventana de selección.</div></div>
+      <div class="paso"><div class="num">B</div><div>Si solo hay uno, lo agrega directamente.</div></div>
+      <p style="color:var(--tenue);margin:14px 0 0">En la ventana puedes marcar <b>Todos</b>, <b>Ninguno</b> o ir uno por uno. Abajo verás cuántos llevas y cuánto pesan.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Capítulos</span><span class="sub">comedia · 8 capítulos</span></div>
+      <div class="fila"><span>☑ comedia test (1)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☑ comedia test (2)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☑ comedia test (3)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☐ comedia test (4)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☐ comedia test (5)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila" style="margin-top:8px"><span class="tag ok">3 de 8 marcados</span><span class="sub">220 MB</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="copiar">
+  <h2>4. Copiar al USB</h2>
+  <p class="sub">Con progreso real, pausa y cancelación.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>En <b>Mi lista para USB</b>, pulsa <b>Copiar a USB</b>.</div></div>
+        <div class="paso"><div class="num">2</div><div>Elige la unidad de destino.</div></div>
+        <div class="paso"><div class="num">3</div><div>Observa la barra: porcentaje, velocidad y tiempo restante.</div></div>
+        <div class="paso"><div class="num">4</div><div>Si necesitas parar, usa <b>Pausar</b> o <b>Cancelar</b>.</div></div>
+      </div>
+      <div class="aviso" style="margin-top:16px"><span>⚠️</span><div>No desconectes el USB mientras copia. Al terminar, la app te lo indica.</div></div>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Copiar a USB</span></div>
+      <div class="sub">Pedido de Mi lista · 220.6 MB en 3 artículos</div>
+      <div class="prog"><i></i></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:#9db0d4">
+        <span>64% · 157 MB/s</span><span>ETA 1s</span>
+      </div>
+      <div style="margin-top:12px;font-size:12px">Copiando archivos…</div>
+      <div style="margin-top:10px;display:flex;gap:8px">
+        <span class="pill" style="background:#2c3752">⏸ Pausar</span>
+        <span class="pill" style="background:#2c3752">⛔ Cancelar</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h3 style="margin-top:0">Dónde quedan los archivos</h3>
+    <p style="color:var(--tenue);margin:0">
+      Siempre dentro de <code>Catalogo</code> en la raíz del USB:
+    </p>
+    <pre style="background:#f5f9ff;border:1px solid var(--borde);border-radius:14px;padding:14px;overflow:auto;font-size:13px;margin:12px 0 0">D:\Catalogo\
+├── comedia\
+│   ├── comedia test (1).m4a
+│   ├── comedia test (2).m4a
+│   └── comedia test (3).m4a
+└── AMERICAN GASTER.mp4</pre>
+    <p style="color:var(--tenue);margin:12px 0 0;font-size:13.5px">Un archivo suelto va directo a <code>Catalogo</code>. Una serie va dentro de su carpeta. Así el cliente encuentra todo ordenado.</p>
+  </div>
+</section>
+
+<section id="conocido">
+  <h2>5. Copiar sin cobrar: modo "conocido"</h2>
+  <p class="sub">Para familiares y amigos, sin ensuciar tus cuentas.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Junto a <b>Copiar a USB</b> hay un botón naranja: <b>Copiar a USB (conocido)</b>.</p>
+      <p style="color:var(--tenue)">Copia exactamente igual, pero ese trabajo <b>no suma dinero</b>. En el historial queda con la etiqueta naranja <span class="tag warn">conocido</span>.</p>
+      <p style="color:var(--tenue);margin-bottom:0">Lo mismo existe dentro de cada pedido: <b>Copiar (conocido)</b>.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Mi lista para USB</span><span class="sub">3 títulos · 220 MB</span></div>
+      <div class="fila"><span>comedia test (1)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>comedia test (2)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>comedia test (3)</span><span class="sub">73.5 MB</span></div>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <span class="pill">Copiar a USB</span>
+        <span class="pill" style="background:var(--naranja)">Copiar (conocido)</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="historial">
+  <h2>6. Historial de copias</h2>
+  <p class="sub">Tu registro de trabajo: qué se copió, cuándo y en qué USB.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Qué muestra cada fila</h3>
+      <ul style="color:var(--tenue);padding-left:18px;margin:0">
+        <li><b>Fecha y hora</b> de la copia.</li>
+        <li><b>Nombre del USB</b> donde se copió.</li>
+        <li><b>Tamaño</b> y número de artículos.</li>
+        <li><b>Precio</b> calculado a 20 por GB.</li>
+        <li><b>Etiqueta</b>: conocido, explorador o externo (sin costo).</li>
+        <li>Botón <b>Ver pedido</b> con el detalle de cada archivo.</li>
+      </ul>
+      <p style="color:var(--tenue);margin:14px 0 0">El total de arriba solo suma las copias normales: los conocidos y los movimientos del explorador no alteran el capital.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Historial</span><span class="sub">20 por GB · Total 31.70</span></div>
+      <div class="fila"><div><div>10/12 17:41 · External</div><div class="sub">1.58 GB · 9 artículos</div></div><div style="text-align:right"><div>$ 31.70</div><div class="sub">Ver pedido</div></div></div>
+      <div class="fila"><div><div>10/12 13:22 · USB</div><div class="sub">616 KB · 2 artículos</div></div><div style="text-align:right"><div>$ 0.01</div><div class="sub">conocido</div></div></div>
+      <div class="fila"><div><div>10/12 11:15 · USB</div><div class="sub">1.3 MB · 2 artículos</div></div><div style="text-align:right"><div>$ 0.03</div><div class="sub">Ver pedido</div></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="reporte">
+  <h2>7. Reporte mensual</h2>
+  <p class="sub">Cuánto ganaste cada día, en un calendario.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Pulsa <b>Reporte</b>. Verás el mes con el dinero de cada día; los días con copias salen resaltados.</p>
+      <p style="color:var(--tenue)">Al tocar un día verás:</p>
+      <ul style="color:var(--tenue);padding-left:18px">
+        <li><b>Capital</b> del día.</li>
+        <li><b>Dispositivos</b> distintos usados.</li>
+        <li><b>GB copiados</b> y número de copias.</li>
+      </ul>
+      <p style="color:var(--tenue);margin-bottom:0">El botón <b>Compartir</b> genera el resumen del mes y lo envía por WhatsApp, Telegram, correo, o lo guarda en un <code>.txt</code>.</p>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <b>Diciembre 2026</b><span class="chip">1.58 GB · 3 copias · $ 31.70</span>
+      </div>
+      <div class="cal">
+        <div>L</div><div>M</div><div>X</div><div>J</div><div>V</div><div>S</div><div>D</div>
+        <div></div><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div>
+        <div>7</div><div>8</div><div>9</div><div class="hoy">10<br><small>$31.7</small></div><div>11</div><div>12</div><div>13</div>
+        <div>14</div><div>15</div><div>16</div><div>17</div><div>18</div><div>19</div><div>20</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="android">
+  <h2>8. Pedidos desde el móvil</h2>
+  <p class="sub">Tu cliente elige desde su teléfono y tú lo ves en el PC al instante.</p>
+
+  <div class="card">
+    <div class="grid g2" style="align-items:center">
+      <div>
+        <div class="steps">
+          <div class="paso"><div class="num">1</div><div>En el PC: <b>Ajustes y QR móvil</b>.</div></div>
+          <div class="paso"><div class="num">2</div><div>Instala <code>Catalogo.apk</code> en el móvil Android.</div></div>
+          <div class="paso"><div class="num">3</div><div>Escanea el QR (o copia la dirección con el botón <b>Copiar</b>; el ojo 👁 la muestra).</div></div>
+          <div class="paso"><div class="num">4</div><div>Elige la capacidad de tu USB la primera vez.</div></div>
+          <div class="paso"><div class="num">5</div><div>Selecciona títulos y capítulos y pulsa enviar.</div></div>
+        </div>
+      </div>
+      <div>
+        <div class="mock" style="text-align:center">
+          <div style="width:150px;height:150px;margin:8px auto;border-radius:18px;background:#fff;display:grid;place-items:center">
+            <div style="width:112px;height:112px;background:
+              repeating-conic-gradient(#1a2030 0 25%, #fff 0 50%) 0 0/22px 22px;
+              border:8px solid #fff;border-radius:6px"></div>
+          </div>
+          <div class="sub">Escanea con la app Android</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:16px">
+    <span>📶</span>
+    <div>El PC y el móvil deben estar en la <b>misma red WiFi</b>. Si el móvil no conecta, revisa que el firewall de Windows permita la app (puertos 8765-8774) y que la red esté marcada como <b>privada</b>.</div>
+  </div>
+
+  <div class="grid g3" style="margin-top:18px">
+    <div class="card"><h3 style="margin:0 0 6px">Notificación</h3><p style="color:var(--tenue);margin:0;font-size:14px">Cuando llega un pedido suena un aviso y el botón <b>Usuarios</b> muestra un número rojo.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Sin duplicados</h3><p style="color:var(--tenue);margin:0;font-size:14px">Al copiar el pedido, desaparece de pendientes y pasa al historial.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Capítulos</h3><p style="color:var(--tenue);margin:0;font-size:14px">El móvil también permite elegir capítulos sueltos, igual que en el PC.</p></div>
+  </div>
+</section>
+
+<section id="explorador">
+  <h2>9. Explorador USB</h2>
+  <p class="sub">Gestiona el pendrive sin salir de la app.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Dispositivos</h3>
+      <p style="color:var(--tenue)">El botón con el icono de USB muestra las unidades conectadas, su etiqueta, el espacio usado y el libre. Desde ahí puedes <b>Abrir</b> o <b>Expulsar</b> (solo en unidades extraíbles).</p>
+      <h3>Dentro de la unidad</h3>
+      <ul style="color:var(--tenue);padding-left:18px;margin:0">
+        <li>Vistas <b>Lista</b> y <b>Mosaico</b>.</li>
+        <li>Doble clic para entrar en una carpeta.</li>
+        <li>Clic derecho: Abrir, Renombrar, Copiar, Copiar a…, Mover, Mover a…, Borrar.</li>
+        <li>Clic derecho en zona vacía: Pegar, Nueva carpeta, Actualizar.</li>
+      </ul>
+      <p style="color:var(--theme);margin:14px 0 0;font-size:13.5px;color:var(--tenue)">Copiar y Mover usan el portapapeles de Windows: puedes pegarlos con Ctrl+V también en el Explorador.</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Ejemplo de mosaico</h3>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px">
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Catalogo</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Movies</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Series</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico archivo"></span><div style="font-size:11px;margin-top:6px">trailer</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico archivo"></span><div style="font-size:11px;margin-top:6px">portada</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Music</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso" style="margin-top:16px">
+    <span>💾</span>
+    <div>Los movimientos hechos desde el explorador también se registran en el historial, marcados como <b>explorador</b> y sin costo. Y si copias archivos al USB con otro programa, la app lo detecta y los marca como <b>externo</b>.</div>
+  </div>
+</section>
+
+<section id="ajustes">
+  <h2>10. Ajustes</h2>
+  <p class="sub">Lo que puedes personalizar.</p>
+
+  <div class="grid g3">
+    <div class="card"><h3 style="margin:0 0 6px">Nombre del negocio</h3><p style="color:var(--tenue);margin:0;font-size:14px">Aparece en la app del móvil y en la cabecera.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Tema visual</h3><p style="color:var(--tenue);margin:0;font-size:14px">Tres estilos: Aurora Glass, Cinema Pro y ColorOS 17. Se guarda el que elijas.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Dirección móvil</h3><p style="color:var(--tenue);margin:0;font-size:14px">Oculta por defecto. El ojo 👁 la muestra y <b>Copiar</b> la copia completa.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Bitácora</h3><p style="color:var(--tenue);margin:0;font-size:14px">Registro de uso: primer arranque del día, cierres y conexiones. Solo se añade, y puedes guardar un mes en <code>.txt</code>.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Iniciar con Windows</h3><p style="color:var(--tenue);margin:0;font-size:14px">La app arranca sola al encender el PC y deja su icono junto al reloj.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Bandeja del sistema</h3><p style="color:var(--tenue);margin:0;font-size:14px">Doble clic en el icono para abrir la ventana; clic derecho para Mostrar o Salir.</p></div>
+  </div>
+</section>
+
+<section id="licencia">
+  <h2>11. Licencia y prueba</h2>
+  <p class="sub">Tu licencia es personal y va atada a tu equipo.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Cómo activar</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Copia el <b>código de equipo</b> que muestra la app.</div></div>
+        <div class="paso"><div class="num">2</div><div>Envíaselo a tu proveedor.</div></div>
+        <div class="paso"><div class="num">3</div><div>Recibirás un archivo <code>license.key</code>.</div></div>
+        <div class="paso"><div class="num">4</div><div>Guárdalo en <code>%LOCALAPPDATA%\YoanPC\CatalogoRust\license.key</code>.</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Sin licencia</h3>
+      <p style="color:var(--tenue)">Tienes <b>2 días de prueba</b> desde el primer arranque. La fecha se guarda replicada y ligada al equipo: no se puede reiniciar borrando un archivo ni atrasando el reloj.</p>
+      <p style="color:var(--tenue);margin-bottom:0">Si alguien altera el programa, la app lo detecta y pierde el modo completo.</p>
+    </div>
+  </div>
+</section>
+
+<section id="problemas">
+  <h2>12. Problemas frecuentes</h2>
+  <p class="sub">Toca cada pregunta para ver la respuesta.</p>
+
+  <details open><summary>El móvil no conecta con el PC</summary><p>Comprueba que están en la misma WiFi, que la red está marcada como <b>privada</b> en Windows y que el firewall permite la app (puertos 8765-8774). Vuelve a abrir <b>Ajustes y QR móvil</b> y escanea de nuevo.</p></details>
+  <details><summary>Aparece "Verificación de integridad fallida"</summary><p>El <code>Catalogo.exe</code> fue modificado o el <code>Catalogo.sig</code> no corresponde a esa versión. Reinstala el exe y el sello juntos. Si actualizaste el exe y olvidaste sellarlo, borra el <code>.sig</code> para volver al funcionamiento normal.</p></details>
+  <details><summary>No aparecen mis películas</summary><p>Revisa que la carpeta esté agregada y pulsa el botón circular <b>⟳</b> para reescanear. La app solo muestra vídeo y audio.</p></details>
+  <details><summary>Los capítulos no salen en la ventana</summary><p>Los archivos deben ser vídeo o audio: mp4, mkv, avi, mov, m4a, mp3, wav, flac… Si están en subcarpetas, también se detectan.</p></details>
+  <details><summary>El USB no tiene espacio</summary><p>La app ofrece borrar archivos del USB antes de copiar. También puedes usar una unidad mayor y volver a intentarlo.</p></details>
+  <details><summary>No aparece el botón Expulsar</summary><p>Solo está disponible en unidades <b>extraíbles</b> (pendrives). Windows no permite expulsar discos externos que trata como fijos.</p></details>
+  <details><summary>La copia se quedó a medias</summary><p>Pulsa Cancelar, revisa el espacio libre y vuelve a copiar. Si el USB se desconectó, reconéctalo y repite.</p></details>
+  <details><summary>¿Dónde están mis datos?</summary><p>En <code>%LOCALAPPDATA%\YoanPC\CatalogoRust</code>: catálogo, licencia, historial y bitácora. Haz copia de esa carpeta de vez en cuando.</p></details>
+
+  <h3 style="margin-top:30px">Tabla rápida</h3>
+  <table>
+    <tr><th>Síntoma</th><th>Causa habitual</th><th>Solución</th></tr>
+    <tr><td>No suena la notificación</td><td>Sonido del sistema apagado</td><td>Activa los sonidos de notificación de Windows</td></tr>
+    <tr><td>El pedido sigue pendiente</td><td>No se completó la copia</td><td>Vuelve a copiarlo o cancélalo</td></tr>
+    <tr><td>Precio a 0</td><td>Copia marcada como conocido o explorador</td><td>Es correcto: esas no se cobran</td></tr>
+    <tr><td>La ventana no aparece</td><td>Está minimizada en la bandeja</td><td>Doble clic en el icono junto al reloj</td></tr>
+  </table>
+</section>
+
+<section>
+  <div class="card" style="text-align:center;background:linear-gradient(160deg,#f7fbff,#eef5ff)">
+    <h2 style="margin:0 0 8px">¿Listo para empezar?</h2>
+    <p class="sub" style="margin-bottom:18px">Abre la app, agrega tus carpetas y haz tu primera copia.</p>
+    <a class="btn" href="#inicio">Volver al inicio de la guía</a>
+  </div>
+</section>
+
+
+<footer>
+  <p><b>Catálogo Premium</b><br>Creador: Yoan · Desarrollador: Aurenox LLC · Cuba</p>
+  <p>Guía para el usuario final. Si algo no coincide con tu versión, actualiza la app.</p>
+</footer>
+
+</div>
+</body>
+</html>
