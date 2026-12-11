@@ -112,16 +112,27 @@ h1 span{background:linear-gradient(92deg,#8f6bff,#c4b5fd);-webkit-background-cli
 .metrica b{display:block;font-size:22px;letter-spacing:-.5px}
 .metrica span{font-size:12px;color:var(--tenue)}
 nav.toc{
-  position:sticky;top:70px;max-width:100%;z-index:40;margin:26px 0 26px;
-  background:var(--nav);backdrop-filter:blur(14px);
-  border:1px solid var(--borde);border-radius:22px;box-shadow:var(--sombra2);
-  padding:8px;display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-start;overflow-x:auto;scrollbar-width:none
+  position:sticky;top:70px;z-index:90;
+  margin:16px auto 26px;
+  width:100%;max-width:1080px;
+  background:color-mix(in srgb, var(--tarjeta) 78%, transparent);
+  backdrop-filter:blur(18px) saturate(1.25);
+  -webkit-backdrop-filter:blur(18px) saturate(1.25);
+  border:1px solid color-mix(in srgb, var(--borde) 80%, transparent);
+  border-radius:999px;
+  box-shadow:0 12px 30px rgba(10,5,25,.16);
+  padding:6px 10px;
+  display:flex;gap:2px;flex-wrap:nowrap;
+  overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;
+  justify-content:flex-start;
 }
 nav.toc::-webkit-scrollbar{display:none}
 nav.toc a{
-  white-space:nowrap;padding:8px 12px;border-radius:12px;color:var(--tenue);font-size:13px;font-weight:600
+  white-space:nowrap;padding:6px 9px;border-radius:999px;
+  color:var(--tenue);font-size:12px;font-weight:600;flex:0 0 auto
 }
-nav.toc a:hover{background:var(--codigo);color:var(--acento);text-decoration:none}
+nav.toc a:hover{background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);text-decoration:none}
 nav.toc a.act{background:var(--acento);color:#fff}
 section{margin:60px 0;scroll-margin-top:130px}
 h2{font-size:30px;letter-spacing:-.7px;margin:0 0 8px;font-weight:750}
@@ -231,7 +242,7 @@ footer b{color:var(--texto)}
   .metricas{grid-template-columns:repeat(2,1fr);gap:10px}
   .metrica{padding:12px 14px}
   .metrica b{font-size:18px}
-  nav.toc{top:64px;border-radius:16px;padding:6px;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;scrollbar-width:none}
+  nav.toc{top:62px;border-radius:999px;padding:5px 8px;justify-content:flex-start;margin:12px 0 20px}
   nav.toc a{padding:8px 11px;font-size:12.5px}
   h1{font-size:32px}
   h2{font-size:23px}
@@ -316,7 +327,6 @@ footer b{color:var(--texto)}
   <a href="#explorador">Explorador</a>
   <a href="#ajustes">Ajustes</a>
   <a href="#licencia">Licencia</a>
-  <a href="#comunidad">Comunidad</a>
   <a href="#problemas">Problemas</a>
 </nav>
 
