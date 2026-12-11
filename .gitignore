@@ -1,0 +1,6 @@
+target/
+android/.gradle/
+android/**/build/
+keys/private.key
+dist/*.exe
+dist/*.apk
