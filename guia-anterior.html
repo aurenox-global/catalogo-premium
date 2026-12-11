@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catálogo Premium · Guía completa</title>
+<style>
+:root{
+  --fondo:#eef3fb;
+  --fondo2:#e3ecf8;
+  --tarjeta:#ffffff;
+  --texto:#1c2333;
+  --tenue:#6b7791;
+  --acento:#7c5cff;
+  --acento2:#b39ddb;
+  --verde:#22a06b;
+  --naranja:#f0923c;
+  --rojo:#e35d6a;
+  --borde:#dfe8f6;
+  --sombra:0 18px 40px rgba(31,58,110,.10);
+  --sombra2:0 6px 16px rgba(31,58,110,.06);
+  --radio:26px;
+  --nav:rgba(255,255,255,.78);
+  --codigo:#f1f5fc;
+}
+html[data-tema="oscuro"]{
+  --fondo:#0d0820;
+  --fondo2:#090417;
+  --tarjeta:#1a1136;
+  --texto:#e8eefb;
+  --tenue:#94a3bd;
+  --acento:#a78bfa;
+  --acento2:#c4b5fd;
+  --verde:#3ecf94;
+  --naranja:#ffab5c;
+  --rojo:#ff7a86;
+  --borde:#2e2154;
+  --sombra:0 18px 40px rgba(0,0,0,.45);
+  --sombra2:0 6px 16px rgba(0,0,0,.3);
+  --nav:rgba(21,30,49,.82);
+  --codigo:#160d2e;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;overflow-x:clip}
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(1200px 700px at 10% -10%, color-mix(in srgb, var(--acento) 14%, transparent) 0%, transparent 60%),
+    radial-gradient(1000px 600px at 100% 0%, color-mix(in srgb, var(--verde) 12%, transparent) 0%, transparent 55%),
+    var(--fondo);
+  color:var(--texto);
+  line-height:1.65;
+  -webkit-font-smoothing:antialiased;
+  transition:background .35s ease,color .35s ease;
+  overflow-x:clip;max-width:100vw;
+}
+.wrap{max-width:1080px;margin:0 auto;padding:0 22px;width:100%}
+a{color:var(--acento);text-decoration:none}
+a:hover{text-decoration:underline}
+/* barra superior */
+.topbar{
+  position:sticky;top:0;z-index:100;
+  background:var(--tarjeta);
+  border-bottom:1px solid var(--borde);
+  box-shadow:0 2px 10px rgba(10,5,25,.06);
+  transition:top .28s ease,background .28s ease,border-color .28s ease,box-shadow .28s ease;
+}
+/* Al hacer scroll: barra flotante tipo pildora */
+.topbar.flota{
+  top:8px;background:transparent;
+  border-bottom-color:transparent;box-shadow:none;
+}
+.topbar .in{transition:background .28s ease,box-shadow .28s ease,border-color .28s ease,padding .28s ease,height .28s ease}
+.topbar.flota .in{
+  height:54px;padding:0 10px 0 16px;border-radius:999px;
+  background:color-mix(in srgb, var(--tarjeta) 72%, transparent);
+  -webkit-backdrop-filter:blur(18px) saturate(1.35);
+  backdrop-filter:blur(18px) saturate(1.35);
+  border:1px solid color-mix(in srgb, var(--borde) 75%, transparent);
+  box-shadow:0 14px 34px rgba(10,5,25,.20);
+}
+.topbar .in{
+  max-width:1080px;margin:0 auto;height:56px;padding:0 22px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px
+}
+.marca{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.3px;min-width:0}
+.marca span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logo-img{width:28px;height:28px;border-radius:7px;display:block;flex:0 0 auto}
+.logo{
+  width:30px;height:30px;border-radius:9px;
+  background:linear-gradient(140deg,#8f6bff,#4fd1a5);
+  display:grid;place-items:center;color:#fff;font-size:14px;font-weight:800
+}
+.topbar .der{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.tbtn{
+  border:1px solid var(--borde);background:var(--tarjeta);color:var(--texto);
+  width:38px;height:38px;border-radius:12px;display:grid;place-items:center;cursor:pointer;
+  font-size:16px;transition:transform .15s ease,background .2s ease
+}
+.tbtn:hover{transform:translateY(-1px);background:var(--codigo)}
+.tbtn.desc{width:auto;padding:0 14px;font-size:13px;font-weight:600;gap:6px;color:#fff;background:var(--acento);border-color:transparent;white-space:nowrap}
+header.hero{padding:58px 0 30px}
+.badge{
+  display:inline-flex;align-items:center;gap:8px;
+  background:var(--tarjeta);border:1px solid var(--borde);
+  padding:8px 14px;border-radius:999px;font-size:13px;color:var(--tenue);
+  box-shadow:var(--sombra2)
+}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--verde);box-shadow:0 0 0 4px color-mix(in srgb, var(--verde) 20%, transparent)}
+h1{font-size:clamp(34px,5vw,56px);line-height:1.06;letter-spacing:-1.8px;margin:20px 0 14px;font-weight:800}
+h1 span{background:linear-gradient(92deg,#8f6bff,#c4b5fd);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:19px;color:var(--tenue);max-width:660px}
+.hero-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:26px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:10px;
+  padding:14px 22px;border-radius:18px;font-weight:650;font-size:15px;
+  background:var(--acento);color:#fff;border:0;cursor:pointer;
+  box-shadow:0 14px 26px color-mix(in srgb, var(--acento) 30%, transparent);
+  transition:transform .15s ease,box-shadow .2s ease
+}
+.btn:hover{transform:translateY(-1px);text-decoration:none}
+.btn.ghost{background:var(--tarjeta);color:var(--texto);box-shadow:var(--sombra2);border:1px solid var(--borde)}
+.metricas{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:34px}
+@media(min-width:760px){.metricas{grid-template-columns:repeat(4,1fr)}}
+.metrica{background:var(--tarjeta);border:1px solid var(--borde);border-radius:18px;padding:16px 18px;box-shadow:var(--sombra2)}
+.metrica b{display:block;font-size:22px;letter-spacing:-.5px}
+.metrica span{font-size:12px;color:var(--tenue)}
+nav.toc{
+  position:sticky;top:70px;z-index:90;
+  margin:16px auto 26px;
+  width:100%;max-width:1080px;
+  background:color-mix(in srgb, var(--tarjeta) 78%, transparent);
+  backdrop-filter:blur(18px) saturate(1.25);
+  -webkit-backdrop-filter:blur(18px) saturate(1.25);
+  border:1px solid color-mix(in srgb, var(--borde) 80%, transparent);
+  border-radius:999px;
+  box-shadow:0 12px 30px rgba(10,5,25,.16);
+  padding:6px 10px;
+  display:flex;gap:2px;flex-wrap:nowrap;
+  overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;
+  justify-content:flex-start;
+}
+nav.toc::-webkit-scrollbar{display:none}
+nav.toc a{
+  white-space:nowrap;padding:6px 8px;border-radius:999px;
+  color:var(--tenue);font-size:12px;font-weight:600;flex:0 0 auto
+}
+nav.toc a:hover{background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);text-decoration:none}
+nav.toc a.act{background:var(--acento);color:#fff}
+section{margin:60px 0;scroll-margin-top:130px}
+h2{font-size:30px;letter-spacing:-.7px;margin:0 0 8px;font-weight:750}
+h3{font-size:19px;margin:26px 0 8px}
+.sub{color:var(--tenue);margin:0 0 22px}
+.card{
+  background:var(--tarjeta);border:1px solid var(--borde);border-radius:var(--radio);
+  padding:26px;box-shadow:var(--sombra);
+  transition:transform .2s ease,box-shadow .2s ease
+}
+.card:hover{transform:translateY(-2px)}
+.grid{display:grid;gap:18px}
+@media(min-width:760px){.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}}
+.paso{display:flex;gap:14px;align-items:flex-start;margin:10px 0}
+.num{
+  flex:0 0 34px;height:34px;border-radius:12px;background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);
+  display:grid;place-items:center;font-weight:700;font-size:14px
+}
+.aviso{
+  display:flex;gap:12px;align-items:flex-start;
+  background:color-mix(in srgb, var(--naranja) 12%, var(--tarjeta));
+  border:1px solid color-mix(in srgb, var(--naranja) 30%, var(--borde));
+  border-radius:18px;padding:16px 18px;color:var(--texto);font-size:14px
+}
+.aviso.azul{
+  background:color-mix(in srgb, var(--acento) 10%, var(--tarjeta));
+  border-color:color-mix(in srgb, var(--acento) 28%, var(--borde))
+}
+code{
+  background:var(--codigo);border:1px solid var(--borde);border-radius:8px;padding:2px 7px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em
+}
+pre{background:var(--codigo);border:1px solid var(--borde);border-radius:14px;padding:14px;overflow:auto;font-size:13px}
+.mock{
+  background:linear-gradient(160deg,#232a3d,#1a2030);border-radius:20px;padding:16px;
+  color:#e9eefc;box-shadow:0 22px 40px rgba(10,20,45,.35);font-size:13px;
+  transition:transform .25s ease
+}
+.mock:hover{transform:translateY(-3px)}
+.mock .bar{display:flex;gap:8px;align-items:center;margin-bottom:12px;opacity:.92}
+.mock .pill{background:var(--acento);color:#fff;border-radius:999px;padding:5px 12px;font-size:11px}
+.mock .fila{display:flex;justify-content:space-between;padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.08)}
+.mock .fila:last-child{border:0}
+.mock .sub{color:#9db0d4;font-size:11px}
+.prog{height:12px;border-radius:999px;background:#2c3752;overflow:hidden;margin:10px 0 6px}
+.prog i{display:block;height:100%;width:64%;background:linear-gradient(90deg,#5b8cff,#7fd3c1);border-radius:999px;animation:avanza 2.6s ease-in-out infinite alternate}
+@keyframes avanza{from{width:38%}to{width:92%}}
+.tag{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:700}
+.tag.ok{background:rgba(34,160,107,.16);color:#5be0a6}
+.tag.warn{background:rgba(240,146,60,.18);color:#ffb36a}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;font-size:12px}
+.cal div{height:44px;border-radius:12px;background:var(--codigo);display:grid;place-items:center;color:var(--tenue)}
+.cal div.on{background:color-mix(in srgb, var(--acento) 14%, var(--tarjeta));color:var(--acento);font-weight:700}
+.cal div.hoy{background:var(--acento);color:#fff;font-weight:700}
+.ico{width:42px;height:36px;position:relative;display:inline-block}
+.ico.carpeta::before{content:"";position:absolute;left:4px;top:0;width:18px;height:8px;background:#4f9bff;border-radius:4px 4px 0 0}
+.ico.carpeta::after{content:"";position:absolute;left:0;top:6px;width:42px;height:28px;background:linear-gradient(180deg,#8cc4ff,#66a7fb);border-radius:6px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
+.ico.archivo::before{content:"";position:absolute;left:8px;top:0;width:26px;height:36px;background:#fff;border-radius:4px;box-shadow:0 2px 6px rgba(30,50,90,.18)}
+.ico.archivo::after{content:"MP4";position:absolute;left:11px;bottom:6px;font-size:7px;font-weight:800;color:#fff;background:#ff8a80;border-radius:3px;padding:1px 3px}
+details{background:var(--tarjeta);border:1px solid var(--borde);border-radius:18px;padding:16px 18px;margin:10px 0;box-shadow:var(--sombra2)}
+details summary{cursor:pointer;font-weight:650;list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"+";display:inline-block;width:22px;color:var(--acento);font-weight:800}
+details[open] summary::before{content:"–"}
+details p{color:var(--tenue);margin:10px 0 0}
+table{width:100%;border-collapse:collapse;background:var(--tarjeta);border-radius:18px;overflow:hidden;box-shadow:var(--sombra);font-size:14px}
+th,td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--borde)}
+th{background:var(--codigo);color:var(--tenue);font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+tr:last-child td{border-bottom:0}
+.steps{display:grid;gap:14px}
+.chip{display:inline-block;background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);border-radius:10px;padding:3px 9px;font-size:12px;font-weight:700}
+footer{margin:70px 0 40px;color:var(--tenue);font-size:13px;text-align:center}
+footer b{color:var(--texto)}
+.suave{
+  background:linear-gradient(160deg,
+    color-mix(in srgb, var(--acento) 8%, var(--tarjeta)),
+    color-mix(in srgb, var(--verde) 8%, var(--tarjeta)));
+  border-color:color-mix(in srgb, var(--acento) 22%, var(--borde));
+}
+.centro{text-align:center}
+.reveal{opacity:0;transform:translateY(14px);transition:opacity .6s ease,transform .6s ease}
+.reveal.vis{opacity:1;transform:none}
+.arriba{
+  position:fixed;right:18px;bottom:18px;width:46px;height:46px;border-radius:16px;
+  background:var(--acento);color:#fff;display:grid;place-items:center;font-size:18px;
+  box-shadow:0 14px 26px color-mix(in srgb, var(--acento) 35%, transparent);
+  opacity:0;pointer-events:none;transition:opacity .25s ease,transform .2s ease;z-index:70
+}
+.arriba.vis{opacity:1;pointer-events:auto}
+.arriba:hover{transform:translateY(-2px);text-decoration:none}
+
+.tabla-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:18px}
+.tabla-scroll table{min-width:520px}
+@media(max-width:900px){
+  h1{font-size:38px;letter-spacing:-1.2px}
+  .lead{font-size:17px}
+  .hero{padding:40px 0 20px}
+  .card{padding:20px}
+  section{margin:46px 0}
+  h2{font-size:26px}
+}
+@media(max-width:760px){
+  .wrap{padding:0 16px}
+  .topbar .in{padding:8px 16px;gap:10px}
+  .marca{font-size:14px}
+  .g2,.g3{grid-template-columns:1fr}
+  .metricas{grid-template-columns:repeat(2,1fr);gap:10px}
+  .metrica{padding:12px 14px}
+  .metrica b{font-size:18px}
+  nav.toc{top:62px;border-radius:999px;padding:5px 8px;justify-content:flex-start;margin:12px 0 20px}
+  nav.toc a{padding:8px 11px;font-size:12.5px}
+  h1{font-size:32px}
+  h2{font-size:23px}
+  .hero-actions .btn{width:100%}
+  .mock{font-size:12px;border-radius:16px}
+  pre{font-size:11.5px}
+  .cal div{height:38px;font-size:11px}
+  .arriba{right:12px;bottom:12px;width:42px;height:42px}
+}
+@media(max-width:480px){
+  h1{font-size:28px}
+  .badge{font-size:11.5px;padding:6px 11px}
+  .card{padding:16px;border-radius:20px}
+  .tbtn.desc{padding:0 11px;font-size:12px}
+  .cal div{height:34px;font-size:10px}
+}
+@media (prefers-reduced-motion: reduce){
+  *{animation:none!important;transition:none!important}
+  .reveal{opacity:1;transform:none}
+}
+
+
+/* capturas de pantalla */
+.galeria{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:20px}
+.shot{background:var(--tarjeta);border:1px solid var(--borde);border-radius:16px;overflow:hidden;
+  cursor:zoom-in;display:flex;flex-direction:column;
+  transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+.shot:hover{transform:translateY(-3px);border-color:color-mix(in srgb,var(--acento) 45%,var(--borde));
+  box-shadow:0 18px 36px rgba(10,5,25,.18)}
+.shot img{display:block;width:100%;height:auto;aspect-ratio:2563/1366;object-fit:cover;background:var(--panel2)}
+.shot figcaption{padding:10px 13px 12px;font-size:12.5px;line-height:1.35;color:var(--tenue)}
+.shot figcaption b{color:var(--texto);font-weight:600}
+#visor{position:fixed;inset:0;z-index:300;display:none;align-items:center;justify-content:center;
+  padding:22px;background:rgba(8,4,18,.9);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#visor.abierto{display:flex}
+#visor img{max-width:min(1240px,94vw);max-height:84vh;border-radius:14px;
+  box-shadow:0 26px 70px rgba(0,0,0,.6)}
+#visor .vbtn{position:absolute;border:1px solid rgba(255,255,255,.25);background:rgba(20,14,36,.7);
+  color:#fff;width:46px;height:46px;border-radius:50%;font-size:20px;cursor:pointer;display:grid;place-items:center}
+#visor .vbtn:hover{background:var(--acento);border-color:transparent}
+#visor .vcerrar{top:18px;right:18px}
+#visor .vprev{left:16px;top:calc(50% - 23px)}
+#visor .vnext{right:16px;top:calc(50% - 23px)}
+#visor .vpie{position:absolute;bottom:16px;left:0;right:0;text-align:center;color:#e6e0f5;font-size:12.5px}
+@media(max-width:760px){.galeria{grid-template-columns:1fr}}
+@media(max-width:560px){
+  .galeria{gap:12px}
+  #visor .vbtn{width:40px;height:40px;font-size:17px}
+  #visor .vprev{left:8px}#visor .vnext{right:8px}
+}
+</style>
+<link rel="icon" href="icono.png" type="image/png">
+<link rel="apple-touch-icon" href="icono.png">
+<meta name="description" content="Guía completa de Catálogo Premium: instala la app en PC y Android, organiza tus películas y series y cópialas al USB con progreso real.">
+<meta name="theme-color" content="#3f7cf6">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Catálogo Premium · Guía completa">
+<meta property="og:description" content="Instala, organiza y copia tu catálogo al USB. Guía oficial con descargas para Windows y Android.">
+<meta property="og:url" content="https://aurenox-global.github.io/catalogo-premium/">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+(function(){
+  try{
+    var g = localStorage.getItem('tema');
+    var osc = g ? g === 'oscuro' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if(osc) document.documentElement.setAttribute('data-tema','oscuro');
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<div class="topbar">
+  <div class="in">
+    <div class="marca"><img src="icono.png" alt="" class="logo-img"><span>Catálogo Premium</span></div>
+    <div class="der">
+      <button class="tbtn" id="btnTema" title="Cambiar tema" aria-label="Cambiar tema">🌙</button>
+      <a class="tbtn desc" href="#descargas">Descargar</a>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+<header class="hero">
+  <h1>Tu catálogo, <span>listo para el USB</span>.</h1>
+  <p class="lead">Todo lo que necesitas saber para instalar, organizar tus películas y series, copiarlas al pendrive y atender los pedidos de tus clientes desde el móvil.</p>
+  <div class="metricas">
+    <div class="metrica"><b>0.3.57</b><span>Versión actual</span></div>
+    <div class="metrica"><b>PC + Android</b><span>Dos apps incluidas</span></div>
+    <div class="metrica"><b>20 / GB</b><span>o precio por capítulo</span></div>
+    <div class="metrica"><b>Ed25519</b><span>Licencia firmada</span></div>
+  </div>
+
+  <div class="hero-actions">
+    <a class="btn" href="#descargas">Descargar la app</a>
+    <a class="btn ghost" href="#inicio">Empezar la guía</a>
+    <a class="btn ghost" style="background:#e8f7ee;border-color:#cdeedd;color:#1b7a4b" href="https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x" target="_blank" rel="noopener">💬 Grupo de WhatsApp</a>
+    <a class="btn ghost" href="#problemas">Tengo un problema</a>
+  </div>
+</header>
+
+<nav class="toc">
+  <a href="#descargas">Descargas</a>
+  <a href="#capturas">Capturas</a>
+  <a href="#inicio">Instalación</a>
+  <a href="#agregar">Agregar títulos</a>
+  <a href="#capitulos">Capítulos</a>
+  <a href="#copiar">Copiar al USB</a>
+  <a href="#conocido">Conocido</a>
+  <a href="#historial">Historial</a>
+  <a href="#reporte">Reporte</a>
+  <a href="#android">Móvil</a>
+  <a href="#explorador">Explorador</a>
+  <a href="#ajustes">Ajustes</a>
+  <a href="#licencia">Licencia</a>
+  <a href="#problemas">Problemas</a>
+</nav>
+
+<section id="descargas">
+  <h2>Descargar la aplicación</h2>
+  <p class="sub">Elige tu dispositivo. Siempre la última versión (0.3.57).</p>
+
+  <div class="grid g2">
+    <div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="width:56px;height:56px;border-radius:18px;background:#eaf1ff;display:grid;place-items:center;font-size:26px">🖥️</div>
+        <div>
+          <h3 style="margin:0">PC · Windows</h3>
+          <p style="margin:0;color:var(--tenue);font-size:13px">Windows 10 / 11 · 64 bits</p>
+        </div>
+      </div>
+      <p style="color:var(--tenue);margin:0;font-size:14px">
+        Incluye <code>Catalogo.exe</code>, el sello <code>Catalogo.sig</code>, la clave pública y la guía en <code>LEEME.txt</code>. Descomprime todo en la misma carpeta.
+      </p>
+      <a class="btn" style="justify-content:center" href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo_Premium.zip">⬇ Descargar para PC (.zip · 4.3 MB)</a>
+      <p style="color:var(--tenue);margin:0;font-size:12px">Si Windows muestra un aviso al abrir el exe: <b>Más información → Ejecutar de todas formas</b>.</p>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="width:56px;height:56px;border-radius:18px;background:#e8f7f1;display:grid;place-items:center;font-size:26px">📱</div>
+        <div>
+          <h3 style="margin:0">Android</h3>
+          <p style="margin:0;color:var(--tenue);font-size:13px">Android 8 o superior</p>
+        </div>
+      </div>
+      <p style="color:var(--tenue);margin:0;font-size:14px">
+        App para que tus clientes elijan títulos y capítulos desde el móvil. Se conecta al PC por WiFi con el QR de Ajustes.
+      </p>
+      <a class="btn" style="justify-content:center;background:var(--verde);box-shadow:0 14px 26px rgba(34,160,107,.25)" href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo.apk">⬇ Descargar APK (1.8 MB)</a>
+      <p style="color:var(--tenue);margin:0;font-size:12px">Al instalar, permite <b>“Instalar apps de origen desconocido”</b> para el navegador o el gestor de archivos.</p>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:18px">
+    <span>📄</span>
+    <div>También puedes descargar la guía en texto: <a href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/LEEME.txt">LEEME.txt</a>. Si tu antivirus marca el exe, es un falso positivo típico de programas sin firma comercial; añade la carpeta a exclusiones.</div>
+  </div>
+</section>
+
+<section id="capturas">
+  <h2>Capturas</h2>
+  <p class="sub">Así se ve la app en el PC: catálogo, pedidos, reportes, ajustes y los tres temas.</p>
+
+  <div class="galeria">
+    <figure class="shot" data-i="0">
+      <img src="capturas/captura-4.jpg" alt="Catálogo en cuadrícula con el tema Aurora Glass" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema Aurora Glass</figcaption>
+    </figure>
+    <figure class="shot" data-i="1">
+      <img src="capturas/captura-5.jpg" alt="Catálogo con el tema Cinema Pro" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema Cinema Pro</figcaption>
+    </figure>
+    <figure class="shot" data-i="2">
+      <img src="capturas/captura-6.jpg" alt="Catálogo en modo claro con ColorOS 17" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema claro ColorOS 17</figcaption>
+    </figure>
+    <figure class="shot" data-i="3">
+      <img src="capturas/captura-1.jpg" alt="Dispositivos, reporte mensual, ajustes con QR y pedidos" loading="lazy">
+      <figcaption><b>Todo en una ventana</b> · dispositivos, reporte, QR y pedidos</figcaption>
+    </figure>
+    <figure class="shot" data-i="4">
+      <img src="capturas/captura-2.jpg" alt="Las mismas ventanas con el tema Cinema Pro" loading="lazy">
+      <figcaption><b>Las mismas ventanas</b> · tema Cinema Pro</figcaption>
+    </figure>
+    <figure class="shot" data-i="5">
+      <img src="capturas/captura-3.jpg" alt="Ventanas de la app en modo claro" loading="lazy">
+      <figcaption><b>Modo claro</b> · tema ColorOS 17</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="inicio">
+  <h2>1. Antes de empezar</h2>
+  <p class="sub">Tres minutos y tienes todo funcionando.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Qué necesitas</h3>
+      <ul style="margin:0;padding-left:18px;color:var(--tenue)">
+        <li>Un PC con Windows 10 u 11.</li>
+        <li>Un pendrive o disco externo.</li>
+        <li>Opcional: un móvil Android en la misma WiFi.</li>
+      </ul>
+      <h3>Archivos que van juntos</h3>
+      <p style="color:var(--tenue);margin:0">
+        <code>Catalogo.exe</code> · <code>Catalogo.sig</code> · <code>public.key</code><br>
+        Copia los tres en la misma carpeta. El <code>.sig</code> es el sello de seguridad:
+        no borra nada ni ocupa espacio, solo verifica que el programa no fue alterado.
+      </p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Instalación en 4 pasos</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Crea una carpeta, por ejemplo <code>D:\Catalogo Premium</code>, y mete los archivos.</div></div>
+        <div class="paso"><div class="num">2</div><div>Doble clic en <code>Catalogo.exe</code>. Si Windows muestra un aviso, pulsa <b>Más información → Ejecutar de todas formas</b>.</div></div>
+        <div class="paso"><div class="num">3</div><div>Introduce tu licencia o empieza la prueba de 2 días.</div></div>
+        <div class="paso"><div class="num">4</div><div>Agrega tus carpetas de películas y series.</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:18px">
+    <span>💡</span>
+    <div>La app guarda sus datos en <code>%LOCALAPPDATA%\YoanPC\CatalogoRust</code>. Ahí viven la base de datos del catálogo, la licencia y la bitácora. No los borres si quieres conservar tu historial.</div>
+  </div>
+</section>
+
+<section id="agregar">
+  <h2>2. Agregar tus películas y series</h2>
+  <p class="sub">La app no mueve nada: solo indexa lo que ya tienes en el disco.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Cómo se agrega una carpeta</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Pulsa el botón <b>＋</b> de la barra superior.</div></div>
+        <div class="paso"><div class="num">2</div><div>Elige la carpeta raíz donde tienes tus títulos.</div></div>
+        <div class="paso"><div class="num">3</div><div>La app recorre todo y crea una portada por cada título.</div></div>
+      </div>
+      <p style="color:var(--tenue);margin:14px 0 0">Si añades títulos nuevos después, pulsa el botón circular <b>⟳</b> para reescanear.</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Cómo debe estar organizado</h3>
+      <div style="display:flex;gap:16px;align-items:center;margin:14px 0">
+        <span class="ico carpeta"></span>
+        <div><b>Una carpeta = una serie</b><br><span style="color:var(--tenue);font-size:13px">Dentro van los capítulos</span></div>
+      </div>
+      <div style="display:flex;gap:16px;align-items:center">
+        <span class="ico archivo"></span>
+        <div><b>Un archivo = una película</b><br><span style="color:var(--tenue);font-size:13px">mp4, mkv, avi, mov…</span></div>
+      </div>
+      <p style="color:var(--tenue);margin:16px 0 0;font-size:13.5px">La app detecta los capítulos incluso si están dentro de subcarpetas por temporada.</p>
+    </div>
+  </div>
+</section>
+
+<section id="capitulos">
+  <h2>3. Elegir capítulos de una serie</h2>
+  <p class="sub">Puedes copiar la serie completa o solo los capítulos que quieras.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Al pulsar <b>＋</b> en una serie, la app mira dentro de la carpeta:</p>
+      <div class="paso" style="margin-bottom:12px"><div class="num">A</div><div>Si hay <b>varios capítulos</b>, abre la ventana de selección.</div></div>
+      <div class="paso"><div class="num">B</div><div>Si solo hay uno, lo agrega directamente.</div></div>
+      <p style="color:var(--tenue);margin:14px 0 0">En la ventana puedes marcar <b>Todos</b>, <b>Ninguno</b> o ir uno por uno. Abajo verás cuántos llevas y cuánto pesan.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Capítulos</span><span class="sub">comedia · 8 capítulos</span></div>
+      <div class="fila"><span>☑ comedia test (1)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☑ comedia test (2)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☑ comedia test (3)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☐ comedia test (4)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>☐ comedia test (5)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila" style="margin-top:8px"><span class="tag ok">3 de 8 marcados</span><span class="sub">220 MB</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="copiar">
+  <h2>4. Copiar al USB</h2>
+  <p class="sub">Con progreso real, pausa y cancelación.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>En <b>Mi lista para USB</b>, pulsa <b>Copiar a USB</b>.</div></div>
+        <div class="paso"><div class="num">2</div><div>Elige la unidad de destino.</div></div>
+        <div class="paso"><div class="num">3</div><div>Observa la barra: porcentaje, velocidad y tiempo restante.</div></div>
+        <div class="paso"><div class="num">4</div><div>Si necesitas parar, usa <b>Pausar</b> o <b>Cancelar</b>.</div></div>
+      </div>
+      <div class="aviso" style="margin-top:16px"><span>⚠️</span><div>No desconectes el USB mientras copia. Al terminar, la app te lo indica.</div></div>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Copiar a USB</span></div>
+      <div class="sub">Pedido de Mi lista · 220.6 MB en 3 artículos</div>
+      <div class="prog"><i></i></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:#9db0d4">
+        <span>64% · 157 MB/s</span><span>ETA 1s</span>
+      </div>
+      <div style="margin-top:12px;font-size:12px">Copiando archivos…</div>
+      <div style="margin-top:10px;display:flex;gap:8px">
+        <span class="pill" style="background:#2c3752">⏸ Pausar</span>
+        <span class="pill" style="background:#2c3752">⛔ Cancelar</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px">
+    <h3 style="margin-top:0">Dónde quedan los archivos</h3>
+    <p style="color:var(--tenue);margin:0">
+      Siempre dentro de <code>Catalogo</code> en la raíz del USB:
+    </p>
+    <pre>D:\Catalogo\
+├── comedia\
+│   ├── comedia test (1).m4a
+│   ├── comedia test (2).m4a
+│   └── comedia test (3).m4a
+└── AMERICAN GASTER.mp4</pre>
+    <p style="color:var(--tenue);margin:12px 0 0;font-size:13.5px">Un archivo suelto va directo a <code>Catalogo</code>. Una serie va dentro de su carpeta. Así el cliente encuentra todo ordenado.</p>
+  </div>
+</section>
+
+<section id="conocido">
+  <h2>5. Copiar sin cobrar: modo "conocido"</h2>
+  <p class="sub">Para familiares y amigos, sin ensuciar tus cuentas.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Junto a <b>Copiar a USB</b> hay un botón naranja: <b>Copiar a USB (conocido)</b>.</p>
+      <p style="color:var(--tenue)">Copia exactamente igual, pero ese trabajo <b>no suma dinero</b>. En el historial queda con la etiqueta naranja <span class="tag warn">conocido</span>.</p>
+      <p style="color:var(--tenue);margin-bottom:0">Lo mismo existe dentro de cada pedido: <b>Copiar (conocido)</b>.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Mi lista para USB</span><span class="sub">3 títulos · 220 MB</span></div>
+      <div class="fila"><span>comedia test (1)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>comedia test (2)</span><span class="sub">73.5 MB</span></div>
+      <div class="fila"><span>comedia test (3)</span><span class="sub">73.5 MB</span></div>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <span class="pill">Copiar a USB</span>
+        <span class="pill" style="background:var(--naranja)">Copiar (conocido)</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="historial">
+  <h2>6. Historial de copias</h2>
+  <p class="sub">Tu registro de trabajo: qué se copió, cuándo y en qué USB.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Qué muestra cada fila</h3>
+      <ul style="color:var(--tenue);padding-left:18px;margin:0">
+        <li><b>Fecha y hora</b> de la copia.</li>
+        <li><b>Nombre del USB</b> donde se copió.</li>
+        <li><b>Tamaño</b> y número de artículos.</li>
+        <li><b>Precio</b> real de la copia, con los precios que tengas configurados.</li>
+        <li><b>Etiqueta</b>: conocido, explorador o externo (sin costo).</li>
+        <li>Botón <b>Ver pedido</b> con el detalle de cada archivo.</li>
+      </ul>
+      <p style="color:var(--tenue);margin:14px 0 0">El total de arriba solo suma las copias normales: los conocidos y los movimientos del explorador no alteran el capital.</p>
+    </div>
+
+    <div class="mock">
+      <div class="bar"><span class="pill">Historial</span><span class="sub">Total 31.70</span></div>
+      <div class="fila"><div><div>10/12 17:41 · External</div><div class="sub">1.58 GB · 9 artículos</div></div><div style="text-align:right"><div>$ 31.70</div><div class="sub">Ver pedido</div></div></div>
+      <div class="fila"><div><div>10/12 13:22 · USB</div><div class="sub">616 KB · 2 artículos</div></div><div style="text-align:right"><div>$ 0.01</div><div class="sub">conocido</div></div></div>
+      <div class="fila"><div><div>10/12 11:15 · USB</div><div class="sub">1.3 MB · 2 artículos</div></div><div style="text-align:right"><div>$ 0.03</div><div class="sub">Ver pedido</div></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="reporte">
+  <h2>7. Reporte mensual</h2>
+  <p class="sub">Cuánto ganaste cada día, en un calendario.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <p style="margin-top:0">Pulsa <b>Reporte</b>. Verás el mes con el dinero de cada día; los días con copias salen resaltados.</p>
+      <p style="color:var(--tenue)">Al tocar un día verás:</p>
+      <ul style="color:var(--tenue);padding-left:18px">
+        <li><b>Capital</b> del día.</li>
+        <li><b>Dispositivos</b> distintos usados.</li>
+        <li><b>GB copiados</b> y número de copias.</li>
+      </ul>
+      <p style="color:var(--tenue);margin-bottom:0">El botón <b>Compartir</b> genera el resumen del mes y lo envía por WhatsApp, Telegram, correo, o lo guarda en un <code>.txt</code>.</p>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <b>Diciembre 2026</b><span class="chip">1.58 GB · 3 copias · $ 31.70</span>
+      </div>
+      <div class="cal">
+        <div>L</div><div>M</div><div>X</div><div>J</div><div>V</div><div>S</div><div>D</div>
+        <div></div><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div>
+        <div>7</div><div>8</div><div>9</div><div class="hoy">10<br><small>$31.7</small></div><div>11</div><div>12</div><div>13</div>
+        <div>14</div><div>15</div><div>16</div><div>17</div><div>18</div><div>19</div><div>20</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="android">
+  <h2>8. Pedidos desde el móvil</h2>
+  <p class="sub">Tu cliente elige desde su teléfono y tú lo ves en el PC al instante.</p>
+
+  <div class="card">
+    <div class="grid g2" style="align-items:center">
+      <div>
+        <div class="steps">
+          <div class="paso"><div class="num">1</div><div>En el PC: <b>Ajustes y QR móvil</b>.</div></div>
+          <div class="paso"><div class="num">2</div><div>Instala <code>Catalogo.apk</code> en el móvil Android.</div></div>
+          <div class="paso"><div class="num">3</div><div>Escanea el QR (o copia la dirección con el botón <b>Copiar</b>; el ojo 👁 la muestra).</div></div>
+          <div class="paso"><div class="num">4</div><div>Elige la capacidad de tu USB la primera vez.</div></div>
+          <div class="paso"><div class="num">5</div><div>Selecciona títulos y capítulos y pulsa enviar.</div></div>
+        </div>
+      </div>
+      <div>
+        <div class="mock" style="text-align:center">
+          <div style="width:150px;height:150px;margin:8px auto;border-radius:18px;background:#fff;display:grid;place-items:center">
+            <div style="width:112px;height:112px;background:
+              repeating-conic-gradient(#1a2030 0 25%, #fff 0 50%) 0 0/22px 22px;
+              border:8px solid #fff;border-radius:6px"></div>
+          </div>
+          <div class="sub">Escanea con la app Android</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:16px">
+    <span>📶</span>
+    <div>El PC y el móvil deben estar en la <b>misma red WiFi</b>. Si el móvil no conecta, revisa que el firewall de Windows permita la app (puertos 8765-8774) y que la red esté marcada como <b>privada</b>.</div>
+  </div>
+
+  <div class="grid g3" style="margin-top:18px">
+    <div class="card"><h3 style="margin:0 0 6px">Notificación</h3><p style="color:var(--tenue);margin:0;font-size:14px">Cuando llega un pedido suena un aviso y el botón <b>Usuarios</b> muestra un número rojo.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Sin duplicados</h3><p style="color:var(--tenue);margin:0;font-size:14px">Al copiar el pedido, desaparece de pendientes y pasa al historial.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Capítulos</h3><p style="color:var(--tenue);margin:0;font-size:14px">El móvil también permite elegir capítulos sueltos, igual que en el PC.</p></div>
+  </div>
+</section>
+
+<section id="explorador">
+  <h2>9. Explorador USB</h2>
+  <p class="sub">Gestiona el pendrive sin salir de la app.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Dispositivos</h3>
+      <p style="color:var(--tenue)">El botón con el icono de USB muestra las unidades conectadas, su etiqueta, el espacio usado y el libre. Desde ahí puedes <b>Abrir</b> o <b>Expulsar</b> (solo en unidades extraíbles).</p>
+      <h3>Dentro de la unidad</h3>
+      <ul style="color:var(--tenue);padding-left:18px;margin:0">
+        <li>Vistas <b>Lista</b> y <b>Mosaico</b>.</li>
+        <li>Doble clic para entrar en una carpeta.</li>
+        <li>Clic derecho: Abrir, Renombrar, Copiar, Copiar a…, Mover, Mover a…, Borrar.</li>
+        <li>Clic derecho en zona vacía: Pegar, Nueva carpeta, Actualizar.</li>
+      </ul>
+      <p style="color:var(--theme);margin:14px 0 0;font-size:13.5px;color:var(--tenue)">Copiar y Mover usan el portapapeles de Windows: puedes pegarlos con Ctrl+V también en el Explorador.</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Ejemplo de mosaico</h3>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px">
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Catalogo</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Movies</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Series</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico archivo"></span><div style="font-size:11px;margin-top:6px">trailer</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico archivo"></span><div style="font-size:11px;margin-top:6px">portada</div></div>
+        <div style="background:#f3f7fe;border-radius:14px;padding:12px;text-align:center"><span class="ico carpeta"></span><div style="font-size:11px;margin-top:6px">Music</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="aviso" style="margin-top:16px">
+    <span>💾</span>
+    <div>Los movimientos hechos desde el explorador también se registran en el historial, marcados como <b>explorador</b> y sin costo. Y si copias archivos al USB con otro programa, la app lo detecta y los marca como <b>externo</b>.</div>
+  </div>
+</section>
+
+<section id="ajustes">
+  <h2>10. Ajustes</h2>
+  <p class="sub">Lo que puedes personalizar.</p>
+
+  <div class="grid g3">
+    <div class="card"><h3 style="margin:0 0 6px">Nombre del negocio</h3><p style="color:var(--tenue);margin:0;font-size:14px">Aparece en la app del móvil y en la cabecera.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Tema visual</h3><p style="color:var(--tenue);margin:0;font-size:14px">Tres estilos: Aurora Glass, Cinema Pro y ColorOS 17. Se guarda el que elijas.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Dirección móvil</h3><p style="color:var(--tenue);margin:0;font-size:14px">Oculta por defecto. El ojo 👁 la muestra y <b>Copiar</b> la copia completa.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Bitácora</h3><p style="color:var(--tenue);margin:0;font-size:14px">Registro de uso: primer arranque del día, cierres y conexiones. Solo se añade, y puedes guardar un mes en <code>.txt</code>.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Iniciar con Windows</h3><p style="color:var(--tenue);margin:0;font-size:14px">La app arranca sola al encender el PC y deja su icono junto al reloj.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Precios de venta</h3><p style="color:var(--tenue);margin:0;font-size:14px">Cobra <b>por GB</b> (20&nbsp;$ por defecto) o un <b>precio por capítulo</b>. Las películas se cobran por título.</p></div>
+    <div class="card"><h3 style="margin:0 0 6px">Bandeja del sistema</h3><p style="color:var(--tenue);margin:0;font-size:14px">Doble clic en el icono para abrir la ventana; clic derecho para Mostrar o Salir.</p></div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:18px">
+    <span>💰</span>
+    <div><b>Cobro por capítulo.</b> En <b>Precios de venta</b> eliges entre 20&nbsp;$ por GB o un precio fijo por categoría. Series, Novelas, Show y Reality se cobran <b>por capítulo</b>: si el capítulo vale 10&nbsp;$, 5 capítulos son 50&nbsp;$ y una serie de 20 capítulos completa son 200&nbsp;$. Las películas, por título. Cada portada muestra su total y cuántos capítulos tiene.</div>
+  </div>
+</section>
+
+<section id="licencia">
+  <h2>11. Licencia y prueba</h2>
+  <p class="sub">Tu licencia es personal y va atada a tu equipo.</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Cómo activar</h3>
+      <div class="steps">
+        <div class="paso"><div class="num">1</div><div>Copia el <b>código de equipo</b> que muestra la app.</div></div>
+        <div class="paso"><div class="num">2</div><div>Envíaselo a tu proveedor.</div></div>
+        <div class="paso"><div class="num">3</div><div>Recibirás un archivo <code>license.key</code>.</div></div>
+        <div class="paso"><div class="num">4</div><div>Abre <b>Licencia</b> en la app y pulsa <b>📂 Cargar license.key…</b>. También vale copiarlo a mano en <code>%LOCALAPPDATA%\YoanPC\CatalogoRust\license.key</code> o dejarlo junto a <code>Catalogo.exe</code>.</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Sin licencia</h3>
+      <p style="color:var(--tenue)">Tienes <b>2 días de prueba</b> desde el primer arranque. La fecha se guarda replicada y ligada al equipo: no se puede reiniciar borrando un archivo ni atrasando el reloj.</p>
+      <p style="color:var(--tenue);margin-bottom:0">Si alguien altera el programa, la app lo detecta y pierde el modo completo.</p>
+    </div>
+  </div>
+</section>
+
+<section id="comunidad">
+  <div class="card suave" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+    <div>
+      <h2 style="margin:0 0 6px;font-size:24px">Comunidad y soporte</h2>
+      <p style="margin:0;color:var(--tenue)">Únete al grupo de WhatsApp para avisos de nuevas versiones, dudas y soporte directo.</p>
+    </div>
+    <a class="btn" style="background:#25d366;box-shadow:0 14px 26px rgba(37,211,102,.28)" href="https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x" target="_blank" rel="noopener">Entrar al grupo</a>
+  </div>
+</section>
+
+<section id="problemas">
+  <h2>12. Problemas frecuentes</h2>
+  <p class="sub">Toca cada pregunta para ver la respuesta.</p>
+
+  <details open><summary>El móvil no conecta con el PC</summary><p>Comprueba que están en la misma WiFi, que la red está marcada como <b>privada</b> en Windows y que el firewall permite la app (puertos 8765-8774). Vuelve a abrir <b>Ajustes y QR móvil</b> y escanea de nuevo.</p></details>
+  <details><summary>Aparece "Verificación de integridad fallida"</summary><p>El <code>Catalogo.exe</code> fue modificado o el <code>Catalogo.sig</code> no corresponde a esa versión. Reinstala el exe y el sello juntos. Si actualizaste el exe y olvidaste sellarlo, borra el <code>.sig</code> para volver al funcionamiento normal.</p></details>
+  <details><summary>No aparecen mis películas</summary><p>Revisa que la carpeta esté agregada y pulsa el botón circular <b>⟳</b> para reescanear. La app solo muestra vídeo y audio.</p></details>
+  <details><summary>Los capítulos no salen en la ventana</summary><p>Los archivos deben ser vídeo o audio: mp4, mkv, avi, mov, m4a, mp3, wav, flac… Si están en subcarpetas, también se detectan.</p></details>
+  <details><summary>El USB no tiene espacio</summary><p>La app ofrece borrar archivos del USB antes de copiar. También puedes usar una unidad mayor y volver a intentarlo.</p></details>
+  <details><summary>No aparece el botón Expulsar</summary><p>Solo está disponible en unidades <b>extraíbles</b> (pendrives). Windows no permite expulsar discos externos que trata como fijos.</p></details>
+  <details><summary>La copia se quedó a medias</summary><p>Pulsa Cancelar, revisa el espacio libre y vuelve a copiar. Si el USB se desconectó, reconéctalo y repite.</p></details>
+  <details><summary>¿Dónde están mis datos?</summary><p>En <code>%LOCALAPPDATA%\YoanPC\CatalogoRust</code>: catálogo, licencia, historial y bitácora. Haz copia de esa carpeta de vez en cuando.</p></details>
+
+  <h3 style="margin-top:30px">Tabla rápida</h3>
+  <div class="tabla-scroll"><table>
+    <tr><th>Síntoma</th><th>Causa habitual</th><th>Solución</th></tr>
+    <tr><td>No suena la notificación</td><td>Sonido del sistema apagado</td><td>Activa los sonidos de notificación de Windows</td></tr>
+    <tr><td>El pedido sigue pendiente</td><td>No se completó la copia</td><td>Vuelve a copiarlo o cancélalo</td></tr>
+    <tr><td>Precio a 0</td><td>Copia marcada como conocido o explorador</td><td>Es correcto: esas no se cobran</td></tr>
+    <tr><td>La ventana no aparece</td><td>Está minimizada en la bandeja</td><td>Doble clic en el icono junto al reloj</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <div class="card suave centro">
+    <h2 style="margin:0 0 8px">¿Listo para empezar?</h2>
+    <p class="sub" style="margin-bottom:18px">Abre la app, agrega tus carpetas y haz tu primera copia.</p>
+    <a class="btn" href="#inicio">Volver al inicio de la guía</a>
+  </div>
+</section>
+
+
+<footer>
+  <p><b>Catálogo Premium</b><br>Creador: Yoan · Desarrollador: Aurenox LLC · Cuba</p>
+  <p>Guía para el usuario final · v0.3.57 · <span id="anio">2026</span>. Si algo no coincide con tu versión, actualiza la app.</p>
+  <p><a href="https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x" target="_blank" rel="noopener">Grupo de WhatsApp</a> · <a href="https://github.com/aurenox-global/catalogo-premium/issues">Incidencias</a></p>
+</footer>
+
+</div>
+<a class="arriba" id="arriba" href="#" title="Volver arriba">↑</a>
+<script>
+(function(){
+  var btn = document.getElementById('btnTema');
+  function pinta(){
+    var osc = document.documentElement.getAttribute('data-tema') === 'oscuro';
+    if(btn) btn.textContent = osc ? '☀️' : '🌙';
+  }
+  pinta();
+  if(btn){
+    btn.addEventListener('click', function(){
+      var osc = document.documentElement.getAttribute('data-tema') === 'oscuro';
+      if(osc){ document.documentElement.removeAttribute('data-tema'); localStorage.setItem('tema','claro'); }
+      else { document.documentElement.setAttribute('data-tema','oscuro'); localStorage.setItem('tema','oscuro'); }
+      pinta();
+    });
+  }
+  // Revelado suave
+  var els = document.querySelectorAll('section, .card');
+  if('IntersectionObserver' in window){
+    var io = new IntersectionObserver(function(es){
+      es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('vis'); io.unobserve(e.target); } });
+    }, {threshold:.08});
+    els.forEach(function(el,i){ el.classList.add('reveal'); io.observe(el); });
+    // Red de seguridad: si algo no se revela, se muestra igualmente.
+    setTimeout(function(){ els.forEach(function(el){ el.classList.add('vis'); }); }, 1500);
+  }
+  // Indice activo
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav.toc a'));
+  var secs = links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  window.addEventListener('scroll', function(){
+    var y = window.scrollY + 160, idx = -1;
+    secs.forEach(function(sec,i){ if(sec && sec.offsetTop <= y) idx = i; });
+    links.forEach(function(a,i){ a.classList.toggle('act', i === idx); });
+    var arriba = document.getElementById('arriba');
+    if(arriba) arriba.classList.toggle('vis', window.scrollY > 700);
+    var tb=document.querySelector('.topbar');
+    if(tb) tb.classList.toggle('flota', window.scrollY > 20);
+  }, {passive:true});
+  // Año del footer
+  var f = document.getElementById('anio');
+  if(f) f.textContent = new Date().getFullYear();
+})();
+</script>
+<div id="visor" aria-hidden="true">
+  <button class="vbtn vcerrar" id="vCerrar" aria-label="Cerrar">✕</button>
+  <button class="vbtn vprev" id="vPrev" aria-label="Anterior">‹</button>
+  <img id="vImg" src="" alt="">
+  <button class="vbtn vnext" id="vNext" aria-label="Siguiente">›</button>
+  <div class="vpie" id="vPie"></div>
+</div>
+<script>
+(function(){
+  var fotos = Array.prototype.slice.call(document.querySelectorAll('.shot'));
+  var visor = document.getElementById('visor');
+  var img = document.getElementById('vImg');
+  var pie = document.getElementById('vPie');
+  var actual = 0;
+  function pinta(i){
+    actual = (i + fotos.length) % fotos.length;
+    var f = fotos[actual];
+    img.src = f.querySelector('img').src;
+    img.alt = f.querySelector('img').alt;
+    pie.textContent = f.querySelector('figcaption').textContent + '  ·  ' + (actual+1) + '/' + fotos.length;
+  }
+  function abrir(i){ pinta(i); visor.classList.add('abierto'); visor.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden'; }
+  function cerrar(){ visor.classList.remove('abierto'); visor.setAttribute('aria-hidden','true'); document.body.style.overflow=''; }
+  fotos.forEach(function(f,i){ f.addEventListener('click', function(){ abrir(i); }); });
+  document.getElementById('vCerrar').addEventListener('click', cerrar);
+  document.getElementById('vPrev').addEventListener('click', function(e){ e.stopPropagation(); pinta(actual-1); });
+  document.getElementById('vNext').addEventListener('click', function(e){ e.stopPropagation(); pinta(actual+1); });
+  visor.addEventListener('click', function(e){ if(e.target === visor) cerrar(); });
+  document.addEventListener('keydown', function(e){
+    if(!visor.classList.contains('abierto')) return;
+    if(e.key === 'Escape') cerrar();
+    if(e.key === 'ArrowLeft') pinta(actual-1);
+    if(e.key === 'ArrowRight') pinta(actual+1);
+  });
+})();
+</script>
+</body>
+</html>
