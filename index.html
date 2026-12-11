@@ -144,7 +144,7 @@ nav.toc{
 }
 nav.toc::-webkit-scrollbar{display:none}
 nav.toc a{
-  white-space:nowrap;padding:6px 9px;border-radius:999px;
+  white-space:nowrap;padding:6px 8px;border-radius:999px;
   color:var(--tenue);font-size:12px;font-weight:600;flex:0 0 auto
 }
 nav.toc a:hover{background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);text-decoration:none}
@@ -279,6 +279,35 @@ footer b{color:var(--texto)}
   .reveal{opacity:1;transform:none}
 }
 
+
+/* capturas de pantalla */
+.galeria{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:20px}
+.shot{background:var(--tarjeta);border:1px solid var(--borde);border-radius:16px;overflow:hidden;
+  cursor:zoom-in;display:flex;flex-direction:column;
+  transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+.shot:hover{transform:translateY(-3px);border-color:color-mix(in srgb,var(--acento) 45%,var(--borde));
+  box-shadow:0 18px 36px rgba(10,5,25,.18)}
+.shot img{display:block;width:100%;height:auto;aspect-ratio:2563/1366;object-fit:cover;background:var(--panel2)}
+.shot figcaption{padding:10px 13px 12px;font-size:12.5px;line-height:1.35;color:var(--tenue)}
+.shot figcaption b{color:var(--texto);font-weight:600}
+#visor{position:fixed;inset:0;z-index:300;display:none;align-items:center;justify-content:center;
+  padding:22px;background:rgba(8,4,18,.9);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#visor.abierto{display:flex}
+#visor img{max-width:min(1240px,94vw);max-height:84vh;border-radius:14px;
+  box-shadow:0 26px 70px rgba(0,0,0,.6)}
+#visor .vbtn{position:absolute;border:1px solid rgba(255,255,255,.25);background:rgba(20,14,36,.7);
+  color:#fff;width:46px;height:46px;border-radius:50%;font-size:20px;cursor:pointer;display:grid;place-items:center}
+#visor .vbtn:hover{background:var(--acento);border-color:transparent}
+#visor .vcerrar{top:18px;right:18px}
+#visor .vprev{left:16px;top:calc(50% - 23px)}
+#visor .vnext{right:16px;top:calc(50% - 23px)}
+#visor .vpie{position:absolute;bottom:16px;left:0;right:0;text-align:center;color:#e6e0f5;font-size:12.5px}
+@media(max-width:760px){.galeria{grid-template-columns:1fr}}
+@media(max-width:560px){
+  .galeria{gap:12px}
+  #visor .vbtn{width:40px;height:40px;font-size:17px}
+  #visor .vprev{left:8px}#visor .vnext{right:8px}
+}
 </style>
 <link rel="icon" href="icono.png" type="image/png">
 <link rel="apple-touch-icon" href="icono.png">
@@ -331,6 +360,7 @@ footer b{color:var(--texto)}
 
 <nav class="toc">
   <a href="#descargas">Descargas</a>
+  <a href="#capturas">Capturas</a>
   <a href="#inicio">Instalación</a>
   <a href="#agregar">Agregar títulos</a>
   <a href="#capitulos">Capítulos</a>
@@ -384,6 +414,38 @@ footer b{color:var(--texto)}
   <div class="aviso azul" style="margin-top:18px">
     <span>📄</span>
     <div>También puedes descargar la guía en texto: <a href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/LEEME.txt">LEEME.txt</a>. Si tu antivirus marca el exe, es un falso positivo típico de programas sin firma comercial; añade la carpeta a exclusiones.</div>
+  </div>
+</section>
+
+<section id="capturas">
+  <h2>Capturas</h2>
+  <p class="sub">Así se ve la app en el PC: catálogo, pedidos, reportes, ajustes y los tres temas.</p>
+
+  <div class="galeria">
+    <figure class="shot" data-i="0">
+      <img src="capturas/captura-4.jpg" alt="Catálogo en cuadrícula con el tema Aurora Glass" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema Aurora Glass</figcaption>
+    </figure>
+    <figure class="shot" data-i="1">
+      <img src="capturas/captura-5.jpg" alt="Catálogo con el tema Cinema Pro" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema Cinema Pro</figcaption>
+    </figure>
+    <figure class="shot" data-i="2">
+      <img src="capturas/captura-6.jpg" alt="Catálogo en modo claro con ColorOS 17" loading="lazy">
+      <figcaption><b>Catálogo</b> · tema claro ColorOS 17</figcaption>
+    </figure>
+    <figure class="shot" data-i="3">
+      <img src="capturas/captura-1.jpg" alt="Dispositivos, reporte mensual, ajustes con QR y pedidos" loading="lazy">
+      <figcaption><b>Todo en una ventana</b> · dispositivos, reporte, QR y pedidos</figcaption>
+    </figure>
+    <figure class="shot" data-i="4">
+      <img src="capturas/captura-2.jpg" alt="Las mismas ventanas con el tema Cinema Pro" loading="lazy">
+      <figcaption><b>Las mismas ventanas</b> · tema Cinema Pro</figcaption>
+    </figure>
+    <figure class="shot" data-i="5">
+      <img src="capturas/captura-3.jpg" alt="Ventanas de la app en modo claro" loading="lazy">
+      <figcaption><b>Modo claro</b> · tema ColorOS 17</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -808,6 +870,42 @@ footer b{color:var(--texto)}
   // Año del footer
   var f = document.getElementById('anio');
   if(f) f.textContent = new Date().getFullYear();
+})();
+</script>
+<div id="visor" aria-hidden="true">
+  <button class="vbtn vcerrar" id="vCerrar" aria-label="Cerrar">✕</button>
+  <button class="vbtn vprev" id="vPrev" aria-label="Anterior">‹</button>
+  <img id="vImg" src="" alt="">
+  <button class="vbtn vnext" id="vNext" aria-label="Siguiente">›</button>
+  <div class="vpie" id="vPie"></div>
+</div>
+<script>
+(function(){
+  var fotos = Array.prototype.slice.call(document.querySelectorAll('.shot'));
+  var visor = document.getElementById('visor');
+  var img = document.getElementById('vImg');
+  var pie = document.getElementById('vPie');
+  var actual = 0;
+  function pinta(i){
+    actual = (i + fotos.length) % fotos.length;
+    var f = fotos[actual];
+    img.src = f.querySelector('img').src;
+    img.alt = f.querySelector('img').alt;
+    pie.textContent = f.querySelector('figcaption').textContent + '  ·  ' + (actual+1) + '/' + fotos.length;
+  }
+  function abrir(i){ pinta(i); visor.classList.add('abierto'); visor.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden'; }
+  function cerrar(){ visor.classList.remove('abierto'); visor.setAttribute('aria-hidden','true'); document.body.style.overflow=''; }
+  fotos.forEach(function(f,i){ f.addEventListener('click', function(){ abrir(i); }); });
+  document.getElementById('vCerrar').addEventListener('click', cerrar);
+  document.getElementById('vPrev').addEventListener('click', function(e){ e.stopPropagation(); pinta(actual-1); });
+  document.getElementById('vNext').addEventListener('click', function(e){ e.stopPropagation(); pinta(actual+1); });
+  visor.addEventListener('click', function(e){ if(e.target === visor) cerrar(); });
+  document.addEventListener('keydown', function(e){
+    if(!visor.classList.contains('abierto')) return;
+    if(e.key === 'Escape') cerrar();
+    if(e.key === 'ArrowLeft') pinta(actual-1);
+    if(e.key === 'ArrowRight') pinta(actual+1);
+  });
 })();
 </script>
 </body>
