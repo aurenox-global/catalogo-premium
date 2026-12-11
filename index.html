@@ -141,12 +141,14 @@ tr:last-child td{border-bottom:0}
   <h1>Tu catálogo, <span>listo para el USB</span>.</h1>
   <p class="lead">Todo lo que necesitas saber para instalar, organizar tus películas y series, copiarlas al pendrive y atender los pedidos de tus clientes desde el móvil.</p>
   <div class="hero-actions">
-    <a class="btn" href="#inicio">Empezar la guía</a>
+    <a class="btn" href="#descargas">Descargar la app</a>
+    <a class="btn ghost" href="#inicio">Empezar la guía</a>
     <a class="btn ghost" href="#problemas">Tengo un problema</a>
   </div>
 </header>
 
 <nav class="toc">
+  <a href="#descargas">Descargas</a>
   <a href="#inicio">Instalación</a>
   <a href="#agregar">Agregar títulos</a>
   <a href="#capitulos">Capítulos</a>
@@ -160,6 +162,48 @@ tr:last-child td{border-bottom:0}
   <a href="#licencia">Licencia</a>
   <a href="#problemas">Problemas</a>
 </nav>
+
+<section id="descargas">
+  <h2>Descargar la aplicación</h2>
+  <p class="sub">Elige tu dispositivo. Siempre la última versión (0.3.53).</p>
+
+  <div class="grid g2">
+    <div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="width:56px;height:56px;border-radius:18px;background:#eaf1ff;display:grid;place-items:center;font-size:26px">🖥️</div>
+        <div>
+          <h3 style="margin:0">PC · Windows</h3>
+          <p style="margin:0;color:var(--tenue);font-size:13px">Windows 10 / 11 · 64 bits</p>
+        </div>
+      </div>
+      <p style="color:var(--tenue);margin:0;font-size:14px">
+        Incluye <code>Catalogo.exe</code>, el sello <code>Catalogo.sig</code>, la clave pública y la guía en <code>LEEME.txt</code>. Descomprime todo en la misma carpeta.
+      </p>
+      <a class="btn" style="justify-content:center" href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo_Premium.zip">⬇ Descargar para PC (.zip · 4.3 MB)</a>
+      <p style="color:var(--tenue);margin:0;font-size:12px">Si Windows muestra un aviso al abrir el exe: <b>Más información → Ejecutar de todas formas</b>.</p>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="width:56px;height:56px;border-radius:18px;background:#e8f7f1;display:grid;place-items:center;font-size:26px">📱</div>
+        <div>
+          <h3 style="margin:0">Android</h3>
+          <p style="margin:0;color:var(--tenue);font-size:13px">Android 8 o superior</p>
+        </div>
+      </div>
+      <p style="color:var(--tenue);margin:0;font-size:14px">
+        App para que tus clientes elijan títulos y capítulos desde el móvil. Se conecta al PC por WiFi con el QR de Ajustes.
+      </p>
+      <a class="btn" style="justify-content:center;background:var(--verde);box-shadow:0 14px 26px rgba(34,160,107,.25)" href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo.apk">⬇ Descargar APK (1.8 MB)</a>
+      <p style="color:var(--tenue);margin:0;font-size:12px">Al instalar, permite <b>“Instalar apps de origen desconocido”</b> para el navegador o el gestor de archivos.</p>
+    </div>
+  </div>
+
+  <div class="aviso azul" style="margin-top:18px">
+    <span>📄</span>
+    <div>También puedes descargar la guía en texto: <a href="https://github.com/aurenox-global/catalogo-premium/releases/latest/download/LEEME.txt">LEEME.txt</a>. Si tu antivirus marca el exe, es un falso positivo típico de programas sin firma comercial; añade la carpeta a exclusiones.</div>
+  </div>
+</section>
 
 <section id="inicio">
   <h2>1. Antes de empezar</h2>
