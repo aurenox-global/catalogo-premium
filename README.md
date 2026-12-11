@@ -130,6 +130,7 @@ El código fuente de la aplicación **no se distribuye** en este repositorio.
 
 | Versión | Fecha | Notas |
 |---|---|---|
+| 0.3.54 | 11/12/2026 | Carga de licencia desde archivo |
 | 0.3.53 | 11/12/2026 | Capítulos, copias externas, bitácora, seguridad |
 | 0.3.48 | 10/12/2026 | Historial con USB y precio, reporte mensual |
 | 0.2.2 | 09/12/2026 | Temas visuales y créditos |
