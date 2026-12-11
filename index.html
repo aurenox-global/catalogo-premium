@@ -66,6 +66,7 @@ a:hover{text-decoration:underline}
 }
 .topbar .in{max-width:1080px;margin:0 auto;padding:10px 22px;display:flex;align-items:center;gap:14px}
 .marca{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.3px}
+.logo-img{width:30px;height:30px;border-radius:8px;display:block}
 .logo{
   width:30px;height:30px;border-radius:9px;
   background:linear-gradient(140deg,var(--acento),#4fb4a0);
@@ -189,6 +190,13 @@ tr:last-child td{border-bottom:0}
 .chip{display:inline-block;background:color-mix(in srgb, var(--acento) 12%, transparent);color:var(--acento);border-radius:10px;padding:3px 9px;font-size:12px;font-weight:700}
 footer{margin:70px 0 40px;color:var(--tenue);font-size:13px;text-align:center}
 footer b{color:var(--texto)}
+.suave{
+  background:linear-gradient(160deg,
+    color-mix(in srgb, var(--acento) 8%, var(--tarjeta)),
+    color-mix(in srgb, var(--verde) 8%, var(--tarjeta)));
+  border-color:color-mix(in srgb, var(--acento) 22%, var(--borde));
+}
+.centro{text-align:center}
 .reveal{opacity:0;transform:translateY(14px);transition:opacity .6s ease,transform .6s ease}
 .reveal.vis{opacity:1;transform:none}
 .arriba{
@@ -205,7 +213,8 @@ footer b{color:var(--texto)}
 }
 
 </style>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%233f7cf6'/%3E%3Ctext x='32' y='43' font-size='30' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="icono.ico" sizes="any">
+<link rel="apple-touch-icon" href="icono.ico">
 <meta name="description" content="Guía completa de Catálogo Premium: instala la app en PC y Android, organiza tus películas y series y cópialas al USB con progreso real.">
 <meta name="theme-color" content="#3f7cf6">
 <meta property="og:type" content="website">
@@ -228,7 +237,7 @@ footer b{color:var(--texto)}
 
 <div class="topbar">
   <div class="in">
-    <div class="marca"><span class="logo">C</span> Catálogo Premium</div>
+    <div class="marca"><img src="icono.ico" alt="" class="logo-img"> Catálogo Premium</div>
     <div class="der">
       <button class="tbtn" id="btnTema" title="Cambiar tema" aria-label="Cambiar tema">🌙</button>
       <a class="tbtn desc" href="#descargas">Descargar</a>
@@ -440,7 +449,7 @@ footer b{color:var(--texto)}
     <p style="color:var(--tenue);margin:0">
       Siempre dentro de <code>Catalogo</code> en la raíz del USB:
     </p>
-    <pre style="background:#f5f9ff;border:1px solid var(--borde);border-radius:14px;padding:14px;overflow:auto;font-size:13px;margin:12px 0 0">D:\Catalogo\
+    <pre>D:\Catalogo\
 ├── comedia\
 │   ├── comedia test (1).m4a
 │   ├── comedia test (2).m4a
@@ -645,7 +654,7 @@ footer b{color:var(--texto)}
 </section>
 
 <section id="comunidad">
-  <div class="card" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;justify-content:space-between;background:linear-gradient(160deg,#eefbf3,#eaf4ff)">
+  <div class="card suave" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;justify-content:space-between">
     <div>
       <h2 style="margin:0 0 6px;font-size:24px">Comunidad y soporte</h2>
       <p style="margin:0;color:var(--tenue)">Únete al grupo de WhatsApp para avisos de nuevas versiones, dudas y soporte directo.</p>
@@ -678,7 +687,7 @@ footer b{color:var(--texto)}
 </section>
 
 <section>
-  <div class="card" style="text-align:center;background:linear-gradient(160deg,#f7fbff,#eef5ff)">
+  <div class="card suave centro">
     <h2 style="margin:0 0 8px">¿Listo para empezar?</h2>
     <p class="sub" style="margin-bottom:18px">Abre la app, agrega tus carpetas y haz tu primera copia.</p>
     <a class="btn" href="#inicio">Volver al inicio de la guía</a>
