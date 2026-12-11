@@ -8,7 +8,7 @@ Organiza tu biblioteca en el PC, elige títulos y capítulos, y copia al pendriv
 Tus clientes piden desde el móvil y tú lo ves al instante.
 
 [![Web](https://img.shields.io/badge/Guia-Online-3f7cf6?style=flat-square)](https://aurenox-global.github.io/catalogo-premium/)
-[![Version](https://img.shields.io/badge/version-0.3.53-22a06b?style=flat-square)](#versiones)
+[![Version](https://img.shields.io/badge/version-0.3.68-22a06b?style=flat-square)](#versiones)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0a7cd6?style=flat-square)](#requisitos)
 [![Android](https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square)](#requisitos)
 [![WhatsApp](https://img.shields.io/badge/Grupo-WhatsApp-25d366?style=flat-square&logo=whatsapp&logoColor=white)](https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x)
@@ -130,6 +130,9 @@ El código fuente de la aplicación **no se distribuye** en este repositorio.
 
 | Versión | Fecha | Notas |
 |---|---|---|
+| 0.3.68 | 11/12/2026 | Diseño 0.3.62 restaurado, PREMIUM abre licencia, memoria abre almacenamiento, 10 portadas (5 con zoom) |
+| 0.3.67 | 11/12/2026 | Rejilla medida sobre el panel real |
+| 0.3.66 | 11/12/2026 | Rejilla virtualizada, filtro en caché, índices SQLite |
 | 0.3.54 | 11/12/2026 | Carga de licencia desde archivo |
 | 0.3.53 | 11/12/2026 | Capítulos, copias externas, bitácora, seguridad |
 | 0.3.48 | 10/12/2026 | Historial con USB y precio, reporte mensual |
