@@ -230,6 +230,46 @@ details[open] summary::marker{color:var(--naranja)}
 
 
 
+
+/* ---------- demos graficas ---------- */
+.demo{background:#fff;border:1px solid rgba(20,29,54,.16);border-radius:16px;overflow:hidden;
+  box-shadow:0 16px 34px rgba(20,29,54,.14);margin-top:16px;font-size:13px}
+.demo .barra-demo{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--tinta);color:#fff}
+.demo .puntos{display:flex;gap:5px}
+.demo .puntos i{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.35)}
+.demo .puntos i:first-child{background:var(--naranja)}
+.demo .titulo-demo{font-family:var(--display);font-weight:600;letter-spacing:.02em;font-size:12.5px}
+.demo .cuerpo{padding:14px}
+.fila-demo{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(20,29,54,.14)}
+.fila-demo:last-child{border-bottom:0}
+.fila-demo b{font-weight:600}
+.fila-demo .der{margin-left:auto;text-align:right;white-space:nowrap}
+.chip{display:inline-block;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;
+  background:rgba(20,29,54,.08);letter-spacing:.02em}
+.chip.ok{background:rgba(31,138,91,.14);color:#1f8a5b}
+.chip.warn{background:rgba(255,75,18,.14);color:#d93c07}
+.chip.info{background:rgba(169,155,224,.35);color:#4a3d86}
+.prog{height:10px;border-radius:999px;background:rgba(20,29,54,.1);overflow:hidden;margin:10px 0 6px}
+.prog i{display:block;height:100%;width:64%;border-radius:999px;
+  background:linear-gradient(90deg,var(--naranja),#ff8a5c);animation:llenar 3.4s ease-in-out infinite alternate}
+@keyframes llenar{from{width:58%}to{width:76%}}
+.acciones-demo{display:flex;gap:8px;margin-top:12px}
+.acciones-demo span{font-size:11.5px;font-weight:700;padding:6px 12px;border-radius:999px;background:rgba(20,29,54,.06)}
+.acciones-demo .p{background:var(--naranja);color:#fff}
+.mini-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:6px}
+.mini-cal span{font-size:10px;text-align:center;color:var(--tinta2);opacity:.6;font-weight:700}
+.mini-cal b{display:grid;place-items:center;height:32px;border-radius:8px;font-size:10.5px;font-weight:600;
+  background:rgba(20,29,54,.04)}
+.mini-cal b.on{background:color-mix(in srgb,var(--violeta) 55%,#fff);color:var(--tinta)}
+.mini-cal b.din{background:var(--naranja);color:#fff}
+.telefono{width:210px;margin:0 auto;border:9px solid var(--tinta);border-radius:26px;background:#fff;
+  padding:10px;box-shadow:0 18px 36px rgba(20,29,54,.22)}
+.telefono .cam{width:44px;height:5px;border-radius:99px;background:rgba(20,29,54,.25);margin:0 auto 8px}
+.telefono h5{font-family:var(--display);font-size:12px;margin:0 0 8px;letter-spacing:.04em;text-transform:uppercase}
+.telefono .fila-demo{padding:6px 0;font-size:11px}
+.panel-precios{background:var(--crema);border-radius:12px;padding:12px 14px}
+.panel-precios .fila-demo{border-bottom:1px solid rgba(20,29,54,.08)}
+.panel-precios .fila-demo:last-child{border-bottom:0}
 /* sello y postal del hero */
 .sello{position:absolute;right:26px;top:10px;width:104px;height:104px;border-radius:14px;
   background:#fff;border:2px dashed var(--tinta);transform:rotate(-8deg);display:grid;place-items:center;
@@ -579,6 +619,16 @@ details[open] summary::marker{color:var(--naranja)}
             <p>El importe sale del peso de lo marcado, igual que con una película.</p>
           </div>
         </div>
+        <div class="demo">
+          <div class="barra-demo"><div class="puntos"><i></i><i></i><i></i></div><span class="titulo-demo">Elegir capítulos · comedia</span></div>
+          <div class="cuerpo">
+            <div class="fila-demo"><b>Capítulo 01</b><span class="chip ok">marcado</span><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>Capítulo 02</b><span class="chip ok">marcado</span><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>Capítulo 03</b><span class="chip ok">marcado</span><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>Capítulo 04</b><span class="chip">sin marcar</span><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>Total de lo marcado</b><span class="der"><b>$ 50</b> · 5 de 20</span></div>
+          </div>
+        </div>
       </div>
     </article>
 
@@ -593,6 +643,17 @@ details[open] summary::marker{color:var(--naranja)}
           <li>Si el USB está lleno, la app te deja borrar archivos sin salir de la ventana.</li>
           <li>Al terminar, la copia se apunta en el historial con su importe.</li>
         </ul>
+        <div class="demo">
+          <div class="barra-demo"><div class="puntos"><i></i><i></i><i></i></div><span class="titulo-demo">Copiar a USB</span></div>
+          <div class="cuerpo">
+            <div style="display:flex;justify-content:space-between"><b>Pedido de Mi lista</b><span class="chip info">220,6 MB · 3 artículos</span></div>
+            <div class="prog"><i></i></div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--tinta2)">
+              <span>64 % · 157 MB/s</span><span>Falta 1 s</span>
+            </div>
+            <div class="acciones-demo"><span class="p">⏸ Pausar</span><span>⛔ Cancelar</span></div>
+          </div>
+        </div>
       </div>
     </article>
 
@@ -626,6 +687,15 @@ details[open] summary::marker{color:var(--naranja)}
           </div>
         </div>
         <div class="tip">Las copias hechas antes de la versión 0.3.57 no tienen importe guardado: esas se siguen valorando por GB.</div>
+        <div class="demo">
+          <div class="barra-demo"><div class="puntos"><i></i><i></i><i></i></div><span class="titulo-demo">Historial de copias</span></div>
+          <div class="cuerpo">
+            <div class="fila-demo"><span>11/12 · 11:44</span><b>External</b><span class="chip">294 MB · 4 art.</span><span class="der"><b>$ 5.88</b></span></div>
+            <div class="fila-demo"><span>11/12 · 00:40</span><b>External</b><span class="chip warn">conocido</span><span class="der">—</span></div>
+            <div class="fila-demo"><span>10/12 · 22:24</span><b>External</b><span class="chip">220 MB · 3 art.</span><span class="der"><b>$ 4.41</b></span></div>
+            <div class="fila-demo"><span>10/12 · 18:15</span><b>USB</b><span class="chip ok">1.58 GB · 9 art.</span><span class="der"><b>$ 31.7</b></span></div>
+          </div>
+        </div>
       </div>
     </article>
 
@@ -639,6 +709,21 @@ details[open] summary::marker{color:var(--naranja)}
           <li>El capital se calcula con tus precios: por GB o por capítulo.</li>
           <li>Las copias “conocido” y del explorador no alteran el capital.</li>
         </ul>
+        <div class="demo">
+          <div class="barra-demo"><div class="puntos"><i></i><i></i><i></i></div><span class="titulo-demo">Reporte · diciembre 2026</span></div>
+          <div class="cuerpo">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px">
+              <b>9,61 GB · 9 copias</b><span class="chip ok">Capital $ 192.3</span>
+            </div>
+            <div class="mini-cal">
+              <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
+              <b>1</b><b>2</b><b>3</b><b>4</b><b>5</b><b>6</b><b>7</b>
+              <b>8</b><b>9</b><b class="din">10</b><b class="on">11</b><b>12</b><b>13</b><b>14</b>
+              <b>15</b><b>16</b><b>17</b><b>18</b><b>19</b><b>20</b><b>21</b>
+            </div>
+            <div class="fila-demo" style="border:0;padding-top:10px"><span>10 de diciembre</span><span class="der"><b>$ 192.3</b> · 9 copias</span></div>
+          </div>
+        </div>
       </div>
     </article>
 
@@ -653,6 +738,17 @@ details[open] summary::marker{color:var(--naranja)}
           <li>Si cambia la IP del PC, vuelve a escanear el QR.</li>
           <li>Los pedidos aparecen en <b>Usuarios y pedidos</b>, listos para copiar.</li>
         </ul>
+        <div class="demo" style="background:transparent;border:0;box-shadow:none">
+          <div class="telefono">
+            <div class="cam"></div>
+            <h5>Catálogo</h5>
+            <div class="fila-demo"><b>comedia</b><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>drama</b><span class="der">$ 10</span></div>
+            <div class="fila-demo"><b>terror</b><span class="der">$ 10</span></div>
+            <div class="fila-demo" style="border:0"><span class="chip ok">3 en el carrito</span><span class="der"><b>$ 30</b></span></div>
+            <div class="acciones-demo"><span class="p" style="width:100%;text-align:center">Enviar pedido al PC</span></div>
+          </div>
+        </div>
       </div>
     </article>
 
@@ -689,6 +785,19 @@ details[open] summary::marker{color:var(--naranja)}
           <li><b>Dirección móvil</b>: oculta por defecto; el ojo la muestra y Copiar la lleva al portapapeles.</li>
           <li><b>Bitácora</b>: primer arranque del día, cierres y conexiones; se puede guardar un mes en <code>.txt</code>.</li>
         </ul>
+        <div class="demo">
+          <div class="barra-demo"><div class="puntos"><i></i><i></i><i></i></div><span class="titulo-demo">Ajustes · Precios de venta</span></div>
+          <div class="cuerpo">
+            <div class="panel-precios">
+              <div class="fila-demo"><b>Precio por GB</b><span class="der"><span class="chip">20 $</span></span></div>
+              <div class="fila-demo"><b>Películas (cada una)</b><span class="der">10 $</span></div>
+              <div class="fila-demo"><b>Series (por capítulo)</b><span class="der">10 $</span></div>
+              <div class="fila-demo"><b>Novelas (por capítulo)</b><span class="der">10 $</span></div>
+              <div class="fila-demo"><b>Show / Reality (por capítulo)</b><span class="der">10 $</span></div>
+            </div>
+            <div style="margin-top:10px;font-size:11.5px;color:var(--tinta2)">Se guarda solo · Restablecer precios</div>
+          </div>
+        </div>
       </div>
     </article>
 
