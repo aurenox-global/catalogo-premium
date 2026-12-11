@@ -11,6 +11,7 @@ Tus clientes piden desde el móvil y tú lo ves al instante.
 [![Version](https://img.shields.io/badge/version-0.3.53-22a06b?style=flat-square)](#versiones)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0a7cd6?style=flat-square)](#requisitos)
 [![Android](https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square)](#requisitos)
+[![WhatsApp](https://img.shields.io/badge/Grupo-WhatsApp-25d366?style=flat-square&logo=whatsapp&logoColor=white)](https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x)
 
 [Descargar para PC](https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo_Premium.zip) ·
 [Descargar APK](https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo.apk) ·
@@ -165,11 +166,14 @@ Los archivos deben ser vídeo o audio (mp4, mkv, avi, mov, m4a, mp3, wav, flac�
 También se detectan dentro de subcarpetas.
 </details>
 
-## Soporte
+## Comunidad y soporte
 
+- 💬 **Grupo de WhatsApp:** [Unirse al grupo](https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x)
 - 🌐 Guía completa: https://aurenox-global.github.io/catalogo-premium/
 - 🐞 Incidencias: [Issues](https://github.com/aurenox-global/catalogo-premium/issues)
 - ✉️ Contacto comercial: a través del proveedor de tu licencia
+
+> En el grupo se publican avisos de nuevas versiones y se resuelven dudas de uso.
 
 ## Créditos
 
