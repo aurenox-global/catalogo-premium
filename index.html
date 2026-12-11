@@ -11,8 +11,8 @@
   --tarjeta:#ffffff;
   --texto:#1c2333;
   --tenue:#6b7791;
-  --acento:#3f7cf6;
-  --acento2:#7fb0ff;
+  --acento:#7c5cff;
+  --acento2:#b39ddb;
   --verde:#22a06b;
   --naranja:#f0923c;
   --rojo:#e35d6a;
@@ -24,21 +24,21 @@
   --codigo:#f1f5fc;
 }
 html[data-tema="oscuro"]{
-  --fondo:#0e1524;
-  --fondo2:#0a1120;
-  --tarjeta:#151e31;
+  --fondo:#0d0820;
+  --fondo2:#090417;
+  --tarjeta:#1a1136;
   --texto:#e8eefb;
   --tenue:#94a3bd;
-  --acento:#5b93ff;
-  --acento2:#7fb0ff;
+  --acento:#a78bfa;
+  --acento2:#c4b5fd;
   --verde:#3ecf94;
   --naranja:#ffab5c;
   --rojo:#ff7a86;
-  --borde:#243149;
+  --borde:#2e2154;
   --sombra:0 18px 40px rgba(0,0,0,.45);
   --sombra2:0 6px 16px rgba(0,0,0,.3);
   --nav:rgba(21,30,49,.82);
-  --codigo:#0f1828;
+  --codigo:#160d2e;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
@@ -69,7 +69,7 @@ a:hover{text-decoration:underline}
 .logo-img{width:30px;height:30px;border-radius:8px;display:block}
 .logo{
   width:30px;height:30px;border-radius:9px;
-  background:linear-gradient(140deg,var(--acento),#4fb4a0);
+  background:linear-gradient(140deg,#8f6bff,#4fd1a5);
   display:grid;place-items:center;color:#fff;font-size:14px;font-weight:800
 }
 .topbar .der{margin-left:auto;display:flex;align-items:center;gap:8px}
@@ -89,7 +89,7 @@ header.hero{padding:58px 0 30px}
 }
 .dot{width:9px;height:9px;border-radius:50%;background:var(--verde);box-shadow:0 0 0 4px color-mix(in srgb, var(--verde) 20%, transparent)}
 h1{font-size:clamp(34px,5vw,56px);line-height:1.06;letter-spacing:-1.8px;margin:20px 0 14px;font-weight:800}
-h1 span{background:linear-gradient(92deg,var(--acento),#4fb4a0);-webkit-background-clip:text;background-clip:text;color:transparent}
+h1 span{background:linear-gradient(92deg,#8f6bff,#c4b5fd);-webkit-background-clip:text;background-clip:text;color:transparent}
 .lead{font-size:19px;color:var(--tenue);max-width:660px}
 .hero-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:26px}
 .btn{
@@ -107,7 +107,7 @@ h1 span{background:linear-gradient(92deg,var(--acento),#4fb4a0);-webkit-backgrou
 .metrica b{display:block;font-size:22px;letter-spacing:-.5px}
 .metrica span{font-size:12px;color:var(--tenue)}
 nav.toc{
-  position:sticky;top:60px;z-index:40;margin:26px 0 26px;
+  position:sticky;top:58px;max-width:100%;z-index:40;margin:26px 0 26px;
   background:var(--nav);backdrop-filter:blur(14px);
   border:1px solid var(--borde);border-radius:22px;box-shadow:var(--sombra2);
   padding:8px;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none
@@ -207,14 +207,50 @@ footer b{color:var(--texto)}
 }
 .arriba.vis{opacity:1;pointer-events:auto}
 .arriba:hover{transform:translateY(-2px);text-decoration:none}
+
+.tabla-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:18px}
+.tabla-scroll table{min-width:520px}
+@media(max-width:900px){
+  h1{font-size:38px;letter-spacing:-1.2px}
+  .lead{font-size:17px}
+  .hero{padding:40px 0 20px}
+  .card{padding:20px}
+  section{margin:46px 0}
+  h2{font-size:26px}
+}
+@media(max-width:760px){
+  .wrap{padding:0 16px}
+  .topbar .in{padding:8px 16px;gap:10px}
+  .marca{font-size:14px}
+  .g2,.g3{grid-template-columns:1fr}
+  .metricas{grid-template-columns:repeat(2,1fr);gap:10px}
+  .metrica{padding:12px 14px}
+  .metrica b{font-size:18px}
+  nav.toc{top:54px;border-radius:16px;padding:6px}
+  nav.toc a{padding:8px 11px;font-size:12.5px}
+  h1{font-size:32px}
+  h2{font-size:23px}
+  .hero-actions .btn{width:100%}
+  .mock{font-size:12px;border-radius:16px}
+  pre{font-size:11.5px}
+  .cal div{height:38px;font-size:11px}
+  .arriba{right:12px;bottom:12px;width:42px;height:42px}
+}
+@media(max-width:480px){
+  h1{font-size:28px}
+  .badge{font-size:11.5px;padding:6px 11px}
+  .card{padding:16px;border-radius:20px}
+  .tbtn.desc{padding:0 11px;font-size:12px}
+  .cal div{height:34px;font-size:10px}
+}
 @media (prefers-reduced-motion: reduce){
   *{animation:none!important;transition:none!important}
   .reveal{opacity:1;transform:none}
 }
 
 </style>
-<link rel="icon" href="icono.ico" sizes="any">
-<link rel="apple-touch-icon" href="icono.ico">
+<link rel="icon" href="icono.png" type="image/png">
+<link rel="apple-touch-icon" href="icono.png">
 <meta name="description" content="Guía completa de Catálogo Premium: instala la app en PC y Android, organiza tus películas y series y cópialas al USB con progreso real.">
 <meta name="theme-color" content="#3f7cf6">
 <meta property="og:type" content="website">
@@ -237,7 +273,7 @@ footer b{color:var(--texto)}
 
 <div class="topbar">
   <div class="in">
-    <div class="marca"><img src="icono.ico" alt="" class="logo-img"> Catálogo Premium</div>
+    <div class="marca"><img src="icono.png" alt="Catálogo Premium" class="logo-img"> Catálogo Premium</div>
     <div class="der">
       <button class="tbtn" id="btnTema" title="Cambiar tema" aria-label="Cambiar tema">🌙</button>
       <a class="tbtn desc" href="#descargas">Descargar</a>
@@ -677,13 +713,13 @@ footer b{color:var(--texto)}
   <details><summary>¿Dónde están mis datos?</summary><p>En <code>%LOCALAPPDATA%\YoanPC\CatalogoRust</code>: catálogo, licencia, historial y bitácora. Haz copia de esa carpeta de vez en cuando.</p></details>
 
   <h3 style="margin-top:30px">Tabla rápida</h3>
-  <table>
+  <div class="tabla-scroll"><table>
     <tr><th>Síntoma</th><th>Causa habitual</th><th>Solución</th></tr>
     <tr><td>No suena la notificación</td><td>Sonido del sistema apagado</td><td>Activa los sonidos de notificación de Windows</td></tr>
     <tr><td>El pedido sigue pendiente</td><td>No se completó la copia</td><td>Vuelve a copiarlo o cancélalo</td></tr>
     <tr><td>Precio a 0</td><td>Copia marcada como conocido o explorador</td><td>Es correcto: esas no se cobran</td></tr>
     <tr><td>La ventana no aparece</td><td>Está minimizada en la bandeja</td><td>Doble clic en el icono junto al reloj</td></tr>
-  </table>
+  </table></div>
 </section>
 
 <section>
