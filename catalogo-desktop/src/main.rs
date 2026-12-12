@@ -874,6 +874,7 @@ impl App {
         set_tema_global(tema);
         aplicar_estilo(&cc.egui_ctx, tema);
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
+        let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
         let abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
         let abrir_telefonos = std::env::args().any(|a| a == "--telefonos");
@@ -974,7 +975,7 @@ impl App {
             integridad_ok,
             bajo_debug,
             carpeta_input: String::new(),
-            mostrar_carpeta: false,
+            mostrar_carpeta: abrir_carpetas,
             mostrar_ajustes: abrir_ajustes,
             mostrar_pedidos: false,
             pedidos: Vec::new(),
@@ -1699,12 +1700,7 @@ impl eframe::App for App {
                         }
                         ui.add_space(4.0);
                         if icono(ui, "+").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.carpeta_pendiente = Some(dir);
-                                self.mostrar_categoria = true;
-                            } else {
-                                self.mostrar_carpeta = true;
-                            }
+                            self.mostrar_carpeta = true;
                         }
                         ui.add_space(4.0);
                         if icono_usb(ui).clicked() {
@@ -2467,6 +2463,14 @@ capitulos={}
                 ui.add(egui::TextEdit::singleline(&mut self.carpeta_input).desired_width(460.0));
                 ui.label("Categoría:");
                 ui.add(egui::TextEdit::singleline(&mut self.categoria_nueva).desired_width(220.0));
+                if ui.button("Elegir carpeta…").clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        let txt = dir.display().to_string();
+                        self.carpeta_input = txt.clone();
+                        self.carpeta_pendiente = Some(dir);
+                        self.mostrar_categoria = true;
+                    }
+                }
                 if ui.button("Escanear").clicked() {
                     let ruta = PathBuf::from(normalizar_ruta(self.carpeta_input.trim()));
                     if ruta.is_dir() {
@@ -2490,18 +2494,26 @@ capitulos={}
                                     .color(t_tenue()),
                             );
                         }
-                        for r in raices {
-                            ui.horizontal(|ui| {
-                                if ui.small_button("Quitar").clicked() {
-                                    quitar = Some((r.id, r.ruta.clone()));
+                        egui::ScrollArea::vertical()
+                            .max_height(210.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for r in raices {
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Quitar").clicked() {
+                                            quitar = Some((r.id, r.ruta.clone()));
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  ·  {}",
+                                                r.categoria, r.ruta
+                                            ))
+                                            .small()
+                                            .color(t_tenue()),
+                                        );
+                                    });
                                 }
-                                ui.label(
-                                    egui::RichText::new(format!("{}  ·  {}", r.categoria, r.ruta))
-                                        .small()
-                                        .color(t_tenue()),
-                                );
                             });
-                        }
                     }
                 }
                 if let Some((id, ruta)) = quitar {
