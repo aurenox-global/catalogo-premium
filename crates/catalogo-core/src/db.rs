@@ -1,0 +1,534 @@
+//! Persistencia SQLite del catálogo, pedidos y configuración.
+
+use anyhow::Result;
+use rusqlite::{params, Connection, Row};
+
+#[derive(Debug, Clone)]
+pub struct MediaItem {
+    pub id: i64,
+    pub titulo: String,
+    pub ruta: String,
+    pub imagen: Option<String>,
+    pub categoria: String,
+    pub genero: String,
+    pub anio: Option<i32>,
+    pub temporada: Option<i32>,
+    pub subcategoria: Option<String>,
+    pub peso: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Root {
+    pub id: i64,
+    pub ruta: String,
+    pub categoria: String,
+    pub genero: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PedidoItem {
+    pub media_id: i64,
+    pub titulo: String,
+    pub ruta: String,
+    pub peso: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Copia {
+    pub id: i64,
+    pub importe: f64,
+    pub tipo: String,
+    pub fecha: f64,
+    pub usb: String,
+    pub bytes: i64,
+    pub articulos: i64,
+    pub pedido_id: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pedido {
+    pub id: i64,
+    pub usuario: String,
+    pub capacidad: i64,
+    pub total: i64,
+    pub creado: f64,
+    pub estado: String,
+    pub copiado_en: f64,
+    pub items: Vec<PedidoItem>,
+}
+
+pub struct Db {
+    pub conn: Connection,
+}
+
+impl Db {
+    pub fn open(ruta: &str) -> Result<Self> {
+        let conn = Connection::open(ruta)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        let db = Db { conn };
+        db.crear_tablas()?;
+        // Bases antiguas: la columna del importe se añade sin perder datos.
+        let _ = db
+            .conn
+            .execute("ALTER TABLE copias ADD COLUMN importe REAL NOT NULL DEFAULT 0", []);
+        Ok(db)
+    }
+
+    fn crear_tablas(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS media (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                titulo TEXT,
+                ruta TEXT UNIQUE,
+                imagen TEXT,
+                categoria TEXT,
+                genero TEXT,
+                anio INTEGER,
+                temporada INTEGER,
+                subcategoria TEXT,
+                agregado REAL,
+                peso INTEGER DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS raices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ruta TEXT UNIQUE,
+                categoria TEXT,
+                genero TEXT,
+                agregado REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_titulo ON media(titulo);
+            CREATE INDEX IF NOT EXISTS idx_media_genero ON media(genero);
+            CREATE INDEX IF NOT EXISTS idx_media_categoria ON media(categoria);
+            CREATE INDEX IF NOT EXISTS idx_media_agregado ON media(agregado);
+            CREATE INDEX IF NOT EXISTS idx_media_temporada ON media(temporada);
+            CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT);
+            CREATE TABLE IF NOT EXISTS copia_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                copia_id INTEGER,
+                titulo TEXT,
+                peso INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS copias (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha REAL,
+                usb TEXT,
+                bytes INTEGER,
+                articulos INTEGER,
+                pedido_id INTEGER,
+                tipo TEXT DEFAULT 'copia',
+                importe REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS pedidos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario TEXT,
+                capacidad INTEGER,
+                total INTEGER,
+                creado REAL,
+                estado TEXT
+            );
+            CREATE TABLE IF NOT EXISTS pedido_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pedido_id INTEGER,
+                media_id INTEGER,
+                titulo TEXT,
+                ruta TEXT,
+                peso INTEGER
+            );",
+        )?;
+        let columnas = [("peso", "INTEGER DEFAULT 0")];
+        let existentes: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(media)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (nombre, tipo) in columnas {
+            if !existentes.iter().any(|c| c == nombre) {
+                self.conn
+                    .execute(&format!("ALTER TABLE media ADD COLUMN {} {}", nombre, tipo), [])?;
+            }
+        }
+        let cols_ped: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(pedidos)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let cols_cop: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(copias)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !cols_cop.is_empty() && !cols_cop.iter().any(|c| c == "tipo") {
+            self.conn
+                .execute("ALTER TABLE copias ADD COLUMN tipo TEXT DEFAULT 'copia'", [])?;
+        }
+        if !cols_ped.iter().any(|c| c == "copiado_en") {
+            self.conn
+                .execute("ALTER TABLE pedidos ADD COLUMN copiado_en REAL DEFAULT 0", [])?;
+        }
+        Ok(())
+    }
+
+    pub fn agregar_media(
+        &self,
+        titulo: &str,
+        ruta: &str,
+        imagen: Option<&str>,
+        categoria: &str,
+        genero: &str,
+        anio: Option<i32>,
+        temporada: Option<i32>,
+        subcategoria: Option<&str>,
+        peso: i64,
+    ) -> Result<bool> {
+        let existente: Option<(i64, i64)> = self
+            .conn
+            .query_row("SELECT id, peso FROM media WHERE ruta = ?", params![ruta], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .ok();
+        if let Some((id, peso_actual)) = existente {
+            if peso > 0 && peso != peso_actual {
+                self.conn
+                    .execute("UPDATE media SET peso = ? WHERE id = ?", params![peso, id])?;
+            }
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT INTO media (titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, agregado, peso)
+             VALUES (?,?,?,?,?,?,?,?,?,?)",
+            params![titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, now(), peso],
+        )?;
+        Ok(true)
+    }
+
+    pub fn agregar_raiz(&self, ruta: &str, categoria: &str, genero: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO raices (ruta, categoria, genero, agregado) VALUES (?,?,?,?)",
+            params![ruta, categoria, genero, now()],
+        )?;
+        Ok(())
+    }
+
+    fn fila_media(row: &Row) -> rusqlite::Result<MediaItem> {
+        Ok(MediaItem {
+            id: row.get(0)?,
+            titulo: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ruta: row.get(2)?,
+            imagen: row.get(3)?,
+            categoria: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            genero: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            anio: row.get(6)?,
+            temporada: row.get(7)?,
+            subcategoria: row.get(8)?,
+            peso: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+        })
+    }
+
+    pub fn media(&self) -> Result<Vec<MediaItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso
+             FROM media ORDER BY titulo COLLATE NOCASE",
+        )?;
+        let items = stmt
+            .query_map([], Self::fila_media)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
+
+    pub fn raices(&self) -> Result<Vec<Root>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, ruta, categoria, genero FROM raices ORDER BY id")?;
+        let items = stmt
+            .query_map([], |r| {
+                Ok(Root {
+                    id: r.get(0)?,
+                    ruta: r.get(1)?,
+                    categoria: r.get(2)?,
+                    genero: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
+
+    pub fn get_config(&self, clave: &str) -> Result<Option<String>> {
+        let v = self
+            .conn
+            .query_row("SELECT valor FROM config WHERE clave = ?", params![clave], |r| r.get(0))
+            .ok();
+        Ok(v)
+    }
+
+    pub fn set_config(&self, clave: &str, valor: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO config (clave, valor) VALUES (?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+            params![clave, valor],
+        )?;
+        Ok(())
+    }
+
+    pub fn borrar_media(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM media WHERE id = ?", params![id])?;
+        Ok(())
+    }
+
+    /// items: (media_id, titulo, ruta, peso)
+    pub fn crear_pedido(
+        &self,
+        usuario: &str,
+        capacidad: i64,
+        items: &[(i64, String, String, i64)],
+    ) -> Result<i64> {
+        let total: i64 = items.iter().map(|i| i.3).sum();
+        self.conn.execute(
+            "INSERT INTO pedidos (usuario, capacidad, total, creado, estado) VALUES (?,?,?,?,?)",
+            params![usuario, capacidad, total, now(), "pendiente"],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (media_id, titulo, ruta, peso) in items {
+            self.conn.execute(
+                "INSERT INTO pedido_items (pedido_id, media_id, titulo, ruta, peso) VALUES (?,?,?,?,?)",
+                params![id, media_id, titulo, ruta, peso],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn pedidos(&self) -> Result<Vec<Pedido>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, usuario, capacidad, total, creado, estado, copiado_en FROM pedidos ORDER BY id DESC",
+        )?;
+        let base: Vec<Pedido> = stmt
+            .query_map([], |r| {
+                Ok(Pedido {
+                    id: r.get(0)?,
+                    usuario: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    capacidad: r.get(2)?,
+                    total: r.get(3)?,
+                    creado: r.get(4)?,
+                    estado: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    copiado_en: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                    items: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut salida = Vec::with_capacity(base.len());
+        let mut items_stmt = self.conn.prepare(
+            "SELECT media_id, titulo, ruta, peso FROM pedido_items WHERE pedido_id = ? ORDER BY id",
+        )?;
+        for mut p in base {
+            let items = items_stmt
+                .query_map(params![p.id], |r| {
+                    Ok(PedidoItem {
+                        media_id: r.get(0)?,
+                        titulo: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        ruta: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        peso: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            p.items = items;
+            salida.push(p);
+        }
+        Ok(salida)
+    }
+
+    pub fn set_ruta(&self, id: i64, ruta: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE media SET ruta = ? WHERE id = ?", params![ruta, id])?;
+        Ok(())
+    }
+
+    pub fn set_raiz_ruta(&self, id: i64, ruta: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE raices SET ruta = ? WHERE id = ?", params![ruta, id])?;
+        Ok(())
+    }
+
+    pub fn set_peso(&self, id: i64, peso: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE media SET peso = ? WHERE id = ?", params![peso, id])?;
+        Ok(())
+    }
+
+    pub fn marcar_pedido(&self, id: i64, estado: &str) -> Result<()> {
+        if estado == "copiado" {
+            self.conn.execute(
+                "UPDATE pedidos SET estado = ?, copiado_en = ? WHERE id = ?",
+                params![estado, now(), id],
+            )?;
+        } else {
+            self.conn
+                .execute("UPDATE pedidos SET estado = ? WHERE id = ?", params![estado, id])?;
+        }
+        Ok(())
+    }
+
+    pub fn registrar_copia(
+        &self,
+        fecha: f64,
+        usb: &str,
+        bytes: i64,
+        articulos: i64,
+        pedido_id: Option<i64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id) VALUES (?,?,?,?,?)",
+            params![fecha, usb, bytes, articulos, pedido_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn migrar_copias_desde_pedidos(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id)
+             SELECT p.copiado_en, 'USB', p.total,
+                    (SELECT COUNT(*) FROM pedido_items i WHERE i.pedido_id = p.id),
+                    p.id
+             FROM pedidos p
+             WHERE p.estado = 'copiado' AND COALESCE(p.copiado_en,0) > 0
+               AND NOT EXISTS (SELECT 1 FROM copias c WHERE c.pedido_id = p.id)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn copia_items(&self, copia_id: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT titulo, peso FROM copia_items WHERE copia_id = ? ORDER BY id")?;
+        let filas = stmt
+            .query_map(params![copia_id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn registrar_copia_detalle(
+        &self,
+        fecha: f64,
+        usb: &str,
+        bytes: i64,
+        articulos: i64,
+        pedido_id: Option<i64>,
+        items: &[(String, i64)],
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id, tipo) VALUES (?,?,?,?,?,'copia')",
+            params![fecha, usb, bytes, articulos, pedido_id],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (titulo, peso) in items {
+            self.conn.execute(
+                "INSERT INTO copia_items (copia_id, titulo, peso) VALUES (?,?,?)",
+                params![id, titulo, peso],
+            )?;
+        }
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn registrar_copia_tipo(
+        &self,
+        fecha: f64,
+        usb: &str,
+        bytes: i64,
+        articulos: i64,
+        pedido_id: Option<i64>,
+        tipo: &str,
+        importe: f64,
+        items: &[(String, i64)],
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id, tipo, importe) VALUES (?,?,?,?,?,?,?)",
+            params![fecha, usb, bytes, articulos, pedido_id, tipo, importe],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (titulo, peso) in items {
+            self.conn.execute(
+                "INSERT INTO copia_items (copia_id, titulo, peso) VALUES (?,?,?)",
+                params![id, titulo, peso],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn registrar_copia_explorador(
+        &self,
+        fecha: f64,
+        usb: &str,
+        bytes: i64,
+        importe: f64,
+        items: &[(String, i64)],
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id, tipo, importe) VALUES (?,?,?,?,NULL,'explorador',?)",
+            params![fecha, usb, bytes, items.len() as i64, importe],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (titulo, peso) in items {
+            self.conn.execute(
+                "INSERT INTO copia_items (copia_id, titulo, peso) VALUES (?,?,?)",
+                params![id, titulo, peso],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn copias(&self) -> Result<Vec<Copia>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, fecha, usb, bytes, articulos, pedido_id, COALESCE(tipo,'copia'), COALESCE(importe,0) FROM copias ORDER BY id DESC",
+        )?;
+        let filas = stmt
+            .query_map([], |r| {
+                Ok(Copia {
+                    id: r.get(0)?,
+                    tipo: r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "copia".into()),
+                    fecha: r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+                    usb: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    bytes: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    articulos: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    pedido_id: r.get(5)?,
+                    importe: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn eliminar_pedido(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pedido_items WHERE pedido_id = ?", params![id])?;
+        self.conn
+            .execute("DELETE FROM pedidos WHERE id = ?", params![id])?;
+        Ok(())
+    }
+
+    pub fn pedidos_pendientes(&self) -> Result<Vec<Pedido>> {
+        Ok(self
+            .pedidos()?
+            .into_iter()
+            .filter(|p| p.estado != "copiado")
+            .collect())
+    }
+
+    pub fn pedidos_copiados(&self) -> Result<Vec<Pedido>> {
+        Ok(self
+            .pedidos()?
+            .into_iter()
+            .filter(|p| p.estado == "copiado")
+            .collect())
+    }
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}

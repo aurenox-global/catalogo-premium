@@ -1,0 +1,89 @@
+# Catálogo Rust (v0.2.1)
+
+Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
+generador de licencias y (en curso) app Android.
+
+## Componentes
+
+- crates/catalogo-core — modelos, SQLite, escaneo de carpetas, detección de
+  título/año/temporada/género y verificación de licencias Ed25519.
+- catalogo-desktop — app de escritorio con egui (Windows/Linux).
+- licencia — generador de licencias del dueño (CLI; GUI en curso).
+- android/ — app Android y generador de licencias Android (Kotlin + Compose).
+
+## Compilar
+
+    cargo build --release
+
+El binario de escritorio queda en target/release/Catalogo (o Catalogo.exe).
+
+En Windows, para que no abra consola, compilar en release (ya lleva
+windows_subsystem = "windows").
+
+## Licencias
+
+1. Genera el par de claves UNA vez:
+
+       licencia keygen --dir keys
+
+2. Copia keys/public.key junto al ejecutable (o define CATALOGO_PUBKEY al compilar).
+3. El cliente abre la app, copia su CÓDIGO DE EQUIPO y te lo manda.
+4. Emites la licencia:
+
+       licencia issue --machine CODIGO --days 365 --owner "Cliente" --out lic.txt
+
+5. El cliente pega lic.txt en la ventana de licencia.
+
+La clave privada (keys/private.key) no se distribuye nunca.
+
+## Estado
+
+- [x] Núcleo y escaneo
+- [x] Escritorio v0.1 (rejilla, búsqueda, filtro, licencia, prueba 2 días)
+- [x] Generador CLI
+- [x] Generador con ventana (Windows)
+- [x] App Android del catálogo (APK debug y release)
+- [x] App Android del generador (APK debug y release)
+- [x] Servidor móvil / QR en Rust
+
+## Servidor y QR para telefonos
+
+La app de escritorio arranca sola un servidor en el puerto 8765 (o el siguiente
+libre) y muestra en Ajustes y QR la direccion protegida por clave:
+
+    http://IP-DE-LA-PC:8765/k/CLAVE/
+
+- El telefono debe estar en la misma WiFi.
+- El QR se puede escanear con la camara o abrir la URL en el navegador.
+- La app Android tambien acepta esa URL como servidor del catalogo.
+- Sirve el catalogo en vivo (catalogo.json), la pagina movil y las portadas.
+
+## Iconos
+
+- Windows: assets/icono.ico incrustado en el .exe (via windres).
+- Android: mipmap-*/ic_launcher.png y ic_launcher_round.png en ambas apps.
+
+## Lector de QR en Android
+
+La app Android incluye escaner con camara (ZXing, funciona sin internet).
+En Ajustes o en la pantalla de licencia, pulsa Escanear QR y apunta al QR que
+muestra la app de escritorio; la URL del servidor se guarda automaticamente.
+
+## App Android (v0.2)
+
+- Sin licencia ni prueba: abre directo al catalogo.
+- UI rediseñada: cabecera, buscador, tarjetas, detalle y ajustes en hoja inferior.
+- Conexion por QR (ZXing) o direccion manual, con boton Probar.
+- El generador Android valida que la clave privada corresponda a la app.
+
+## En otra PC
+
+1. Copia la carpeta dist.
+2. Ejecuta una vez Preparar_red.bat (acepta UAC): abre los puertos 8765-8774 y
+   pone la red WiFi en Privada.
+3. Abre Catalogo.exe y añade las carpetas. Mantenlo abierto mientras uses el móvil.
+4. Escanea el QR desde la app Android.
+
+Cada PC tiene su propia base de datos y su código de equipo para la licencia.
+El teléfono puede apuntar a cualquier PC escaneando su QR.
+

@@ -1,0 +1,1335 @@
+package com.yoanpc.catalogo
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import coil.compose.AsyncImage
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val VERSION_APP = BuildConfig.VERSION_NAME
+
+private object Paleta {
+    var fondo = Color(0xFF0B0B10)
+    var panel = Color(0xFF16161E)
+    var panel2 = Color(0xFF1E1E28)
+    var borde = Color(0xFF2A2A38)
+    var morado = Color(0xFF7C5CFF)
+    var verde = Color(0xFF39D98A)
+    var rojo = Color(0xFFFF7B7B)
+    var texto = Color(0xFFF2F2F5)
+    var tenue = Color(0xFF9A9AAB)
+
+    fun aplicar(tema: String) {
+        when (tema) {
+            "cinema" -> {
+                fondo = Color(0xFF070709); panel = Color(0xFF121216); panel2 = Color(0xFF1A1A20)
+                borde = Color(0xFF26262D); morado = Color(0xFFFF5B4A); verde = Color(0xFF39D98A)
+                rojo = Color(0xFFFF7B7B); texto = Color(0xFFF6F6F7); tenue = Color(0xFF8C8C96)
+            }
+            "coloros" -> {
+                fondo = Color(0xFFF4F6F9); panel = Color(0xFFFFFFFF); panel2 = Color(0xFFEEF2F8)
+                borde = Color(0xFFE3E8EF); morado = Color(0xFF2B6BFF); verde = Color(0xFF18A06A)
+                rojo = Color(0xFFD94848); texto = Color(0xFF1B2330); tenue = Color(0xFF6B7480)
+            }
+            else -> {
+                fondo = Color(0xFF0B0B10); panel = Color(0xFF16161E); panel2 = Color(0xFF1E1E28)
+                borde = Color(0xFF2A2A38); morado = Color(0xFF7C5CFF); verde = Color(0xFF39D98A)
+                rojo = Color(0xFFFF7B7B); texto = Color(0xFFF2F2F5); tenue = Color(0xFF9A9AAB)
+            }
+        }
+    }
+}
+
+private val Fondo: Color get() = Paleta.fondo
+private val Panel: Color get() = Paleta.panel
+private val Panel2: Color get() = Paleta.panel2
+private val Borde: Color get() = Paleta.borde
+private val Morado: Color get() = Paleta.morado
+private val Verde: Color get() = Paleta.verde
+private val Rojo: Color get() = Paleta.rojo
+private val Texto: Color get() = Paleta.texto
+private val Tenue: Color get() = Paleta.tenue
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val prefs = remember { Prefs(applicationContext) }
+            var tema by remember { mutableStateOf(prefs.tema.ifBlank { "aurora" }) }
+            Paleta.aplicar(tema)
+            val claro = tema == "coloros"
+            SideEffect {
+                val c = WindowCompat.getInsetsController(window, window.decorView)
+                c.isAppearanceLightStatusBars = claro
+                c.isAppearanceLightNavigationBars = claro
+            }
+            val esquema = if (claro) {
+                lightColorScheme(
+                    primary = Morado, background = Fondo, surface = Panel,
+                    onPrimary = Color.White, onBackground = Texto, onSurface = Texto
+                )
+            } else {
+                darkColorScheme(
+                    primary = Morado, background = Fondo, surface = Panel,
+                    onPrimary = Color.White, onBackground = Texto, onSurface = Texto
+                )
+            }
+            MaterialTheme(colorScheme = esquema) {
+                key(tema) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = Fondo) {
+                        CatalogoApp(tema) { nuevo ->
+                            prefs.tema = nuevo
+                            tema = nuevo
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun normalizarUrl(t: String): String {
+    val s = t.trim()
+    return if (s.startsWith("http://") || s.startsWith("https://")) s else "http://" + s
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val scope = rememberCoroutineScope()
+
+    var servidor by remember { mutableStateOf(prefs.servidor) }
+    var catalogo by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var error by remember { mutableStateOf("") }
+    var cargando by remember { mutableStateOf(false) }
+    var buscar by remember { mutableStateOf("") }
+    var categoria by remember { mutableStateOf("Todas") }
+    var genero by remember { mutableStateOf("Todos") }
+    var verAjustes by remember { mutableStateOf(false) }
+    var seleccion by remember { mutableStateOf<Item?>(null) }
+    var aviso by remember { mutableStateOf("") }
+    var usuario by remember { mutableStateOf(prefs.usuario) }
+    var verCarrito by remember { mutableStateOf(false) }
+    var pidiendoNombre by remember { mutableStateOf(false) }
+    var nombreInput by remember { mutableStateOf("") }
+    var carrito by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var capacidadGb by remember { mutableStateOf(prefs.capacidadGb) }
+    var capsItem by remember { mutableStateOf<Item?>(null) }
+    var capsLista by remember { mutableStateOf<List<Capitulo>>(emptyList()) }
+    var capsCargando by remember { mutableStateOf(false) }
+    var capsSel by remember { mutableStateOf<Map<Long, Set<String>>>(emptyMap()) }
+    var elegirCapacidad by remember { mutableStateOf(prefs.capacidadGb <= 0) }
+    var enviando by remember { mutableStateOf(false) }
+    var verRegistro by remember { mutableStateOf(false) }
+
+    fun recargar() {
+        if (servidor.isBlank()) return
+        Registro.add("Recargar catalogo: " + servidor)
+        cargando = true
+        error = ""
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Api.cargar(servidor) }
+            catalogo = r.first
+            error = r.second
+            cargando = false
+            if (r.second.isBlank()) {
+                aviso = ""
+                Registro.add("OK: " + r.first.size + " titulos")
+            } else {
+                Registro.add("Fallo: " + r.second.replace("\n", " | "))
+            }
+        }
+    }
+
+    fun toggleCarrito(item: Item) {
+        if (carrito.contains(item.id)) {
+            carrito = carrito - item.id
+            capsSel = capsSel - item.id
+            return
+        }
+        if (servidor.isNotBlank()) {
+            capsCargando = true
+            capsItem = item
+            capsLista = emptyList()
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { Api.capitulos(servidor, item.id) }
+                capsCargando = false
+                if (r.second.isBlank() && r.first.size > 1) {
+                    capsLista = r.first
+                } else {
+                    val cap = capacidadGb.toLong() * 1_000_000_000L
+                    val total = catalogo.filter { carrito.contains(it.id) }.sumOf { it.peso }
+                    if (cap > 0 && total + item.peso > cap) {
+                        aviso = "No cabe en la capacidad elegida"
+                    } else {
+                        carrito = carrito + item.id
+                        capsSel = capsSel - item.id
+                    }
+                    capsItem = null
+                }
+            }
+            return
+        }
+        val cap = capacidadGb.toLong() * 1_000_000_000L
+        val total = catalogo.filter { carrito.contains(it.id) }.sumOf { it.peso }
+        if (cap > 0 && total + item.peso > cap) {
+            aviso = "No cabe en la capacidad elegida"
+            return
+        }
+        carrito = carrito + item.id
+    }
+
+    val escaner = rememberLauncherForActivityResult(ScanContract()) { res ->
+        val texto = res.contents
+        Registro.add("QR leido: " + (texto ?: "(vacio)"))
+        if (!texto.isNullOrBlank()) {
+            val url = normalizarUrl(texto)
+            servidor = url
+            prefs.servidor = url
+            aviso = "Conectando con " + url
+            recargar()
+        }
+    }
+
+    val categorias = remember(catalogo) {
+        val lista = ArrayList<String>()
+        lista.add("Todas")
+        CATEGORIAS_FIJAS.filter { it != "Todas" }.forEach { lista.add(it) }
+        catalogo.map { it.categoria }
+            .filter { it.isNotBlank() && !lista.contains(it) }
+            .distinct()
+            .sorted()
+            .forEach { lista.add(it) }
+        lista
+    }
+
+    val generos = remember(catalogo) {
+        val lista = ArrayList<String>()
+        lista.add("Todos")
+        GENEROS_FIJOS.forEach { lista.add(it) }
+        catalogo.map { it.genero }
+            .filter { it.isNotBlank() && !lista.contains(it) }
+            .distinct()
+            .sorted()
+            .forEach { lista.add(it) }
+        lista
+    }
+
+    LaunchedEffect(categorias) {
+        if (!categorias.contains(categoria)) categoria = "Todas"
+    }
+
+    LaunchedEffect(generos) {
+        if (!generos.contains(genero)) genero = "Todos"
+    }
+
+    LaunchedEffect(Unit) {
+        Registro.add("App iniciada. Android " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")") 
+        Registro.add("Servidor guardado: '" + servidor + "'")
+        if (servidor.isNotBlank() && catalogo.isEmpty()) recargar()
+    }
+
+    val fondo = Brush.verticalGradient(listOf(Color(0xFF171226), Fondo))
+    Box(modifier = Modifier.fillMaxSize().background(fondo)) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Cabecera(
+                conectado = error.isBlank() && catalogo.isNotEmpty(),
+                onAjustes = { verAjustes = true },
+                onEscanear = { escaner.launch(opcionesEscaner()) },
+                onLista = {
+                    if (usuario.isBlank()) {
+                        nombreInput = ""
+                        pidiendoNombre = true
+                    } else {
+                        verCarrito = true
+                    }
+                }
+            )
+
+            if (servidor.isBlank()) {
+                Bienvenida(
+                    onEscanear = { escaner.launch(opcionesEscaner()) },
+                    onManual = { verAjustes = true }
+                )
+            } else {
+                Buscador(buscar) { buscar = it }
+                if (catalogo.isNotEmpty() && categorias.size > 1) {
+                    FiltroCategorias(categorias, categoria) { categoria = it }
+                }
+                if (catalogo.isNotEmpty()) {
+                    FiltroGenero(generos, genero) { genero = it }
+                }
+                Estado(catalogo.size, error, cargando, onReintentar = { recargar() })
+
+                when {
+                    cargando && catalogo.isEmpty() -> Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) { CircularProgressIndicator(color = Morado) }
+
+                    error.isNotBlank() && catalogo.isEmpty() -> ErrorCard(
+                        mensaje = error,
+                        onReintentar = { recargar() },
+                        onAjustes = { verAjustes = true },
+                        onVerRegistro = { verRegistro = true }
+                    )
+
+                    else -> {
+                        val lista = catalogo.filter {
+                            (categoria == "Todas" || it.categoria == categoria) &&
+                                (genero == "Todos" || it.genero == genero) &&
+                                (buscar.isBlank() || it.titulo.lowercase().contains(buscar.lowercase()))
+                        }
+                        if (lista.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("🎬", fontSize = 40.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        if (catalogo.isEmpty()) "El catálogo está vacío"
+                                        else "Sin resultados para \"" + buscar + "\"",
+                                        color = Tenue,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(150.dp),
+                                contentPadding = PaddingValues(18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                items(lista) { item ->
+                                    Tarjeta(
+                                        item = item,
+                                        enLista = carrito.contains(item.id),
+                                        onClick = { seleccion = item },
+                                        onToggle = { toggleCarrito(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (capsCargando) {
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = { },
+            containerColor = Panel,
+            title = { Text("Buscando capítulos…", color = Texto) },
+            text = { Text("Consultando la carpeta en el PC.") }
+        )
+    }
+
+    capsItem?.let { item ->
+        DialogoCapitulos(
+            titulo = item.titulo,
+            capitulos = capsLista,
+            onConfirmar = { rels ->
+                val pesoCaps = capsLista.filter { rels.contains(it.rel) }.sumOf { it.peso }
+                val cap = capacidadGb.toLong() * 1_000_000_000L
+                val total = catalogo.filter { carrito.contains(it.id) }.sumOf { it.peso }
+                if (cap > 0 && total + pesoCaps > cap) {
+                    aviso = "No cabe en la capacidad elegida"
+                } else {
+                    carrito = carrito + item.id
+                    capsSel = capsSel + (item.id to rels)
+                }
+                capsItem = null
+                capsLista = emptyList()
+            },
+            onCancelar = {
+                capsItem = null
+                capsLista = emptyList()
+            }
+        )
+    }
+
+    if (elegirCapacidad) {
+        DialogoCapacidad(
+            actual = capacidadGb,
+            onElegir = {
+                capacidadGb = it
+                prefs.capacidadGb = it
+                elegirCapacidad = false
+            }
+        )
+    }
+
+    if (verAjustes) {
+        Ajustes(
+            servidor = servidor,
+            tema = tema,
+            onTema = onTema,
+            onEscanear = {
+                verAjustes = false
+                escaner.launch(opcionesEscaner())
+            },
+            onGuardar = { nueva ->
+                servidor = normalizarUrl(nueva)
+                prefs.servidor = servidor
+                verAjustes = false
+                recargar()
+            },
+            onCerrar = { verAjustes = false },
+            onVerRegistro = {
+                verAjustes = false
+                verRegistro = true
+            }
+        )
+    }
+
+    if (verRegistro) {
+        RegistroDialog { verRegistro = false }
+    }
+
+    if (verCarrito) {
+        val hoja = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { verCarrito = false },
+            sheetState = hoja,
+            containerColor = Panel
+        ) {
+            Carrito(
+                catalogo = catalogo,
+                carrito = carrito,
+                capacidadGb = capacidadGb,
+                usuario = usuario,
+                enviando = enviando,
+                onCapacidad = { capacidadGb = it; prefs.capacidadGb = it },
+                onQuitar = { carrito = carrito - it },
+                onEnviar = {
+                    if (servidor.isBlank()) {
+                        aviso = "Configura el servidor primero"
+                    } else if (capacidadGb <= 0) {
+                        aviso = "Elige la capacidad de la USB"
+                    } else {
+                        enviando = true
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) {
+                                Api.enviarPedido(
+                                    servidor,
+                                    usuario,
+                                    capacidadGb.toLong() * 1_000_000_000L,
+                                    carrito.toList(),
+                                    capsSel.filterKeys { carrito.contains(it) }
+                                        .mapValues { it.value.toList() }
+                                )
+                            }
+                            enviando = false
+                            if (r.first) {
+                                carrito = emptySet()
+                                capsSel = emptyMap()
+                                verCarrito = false
+                                aviso = "Pedido enviado al PC como " + usuario
+                            } else {
+                                aviso = "No se pudo enviar: " + r.second
+                            }
+                        }
+                    }
+                },
+                onVolver = { verCarrito = false }
+            )
+        }
+    }
+
+    if (pidiendoNombre) {
+        AlertDialog(
+            onDismissRequest = { pidiendoNombre = false },
+            title = { Text("¿Cómo te llamas?") },
+            text = {
+                Column {
+                    Text(
+                        "Se usará como nombre del pedido en el PC. Se recomienda el nombre de la USB.",
+                        color = Tenue,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = nombreInput,
+                        onValueChange = { nombreInput = it },
+                        label = { Text("Nombre") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Morado,
+                            unfocusedBorderColor = Borde,
+                            focusedContainerColor = Panel2,
+                            unfocusedContainerColor = Panel2
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = nombreInput.trim()
+                    if (n.isBlank()) {
+                        aviso = "Escribe un nombre"
+                    } else {
+                        usuario = n
+                        prefs.usuario = n
+                        pidiendoNombre = false
+                        verCarrito = true
+                    }
+                }) { Text("Continuar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pidiendoNombre = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+
+
+    seleccion?.let { item ->
+        val estado = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { seleccion = null },
+            sheetState = estado,
+            containerColor = Panel
+        ) {
+            Detalle(
+                item = item,
+                enLista = carrito.contains(item.id),
+                onToggle = { toggleCarrito(item) },
+                onCerrar = { seleccion = null }
+            )
+        }
+    }
+
+    if (aviso.isNotBlank()) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(18.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Surface(color = Panel2, shape = RoundedCornerShape(14.dp)) {
+                Text(
+                    aviso,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    fontSize = 12.sp,
+                    color = Texto
+                )
+            }
+        }
+    }
+}
+
+fun opcionesEscaner(): ScanOptions =
+    ScanOptions()
+        .setPrompt("Escanea el QR de Catálogo Premium")
+        .setBeepEnabled(false)
+        .setOrientationLocked(false)
+
+@Composable
+fun Cabecera(
+    conectado: Boolean,
+    onAjustes: () -> Unit,
+    onEscanear: () -> Unit,
+    onLista: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("CATÁLOGO", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(7.dp).clip(CircleShape)
+                        .background(if (conectado) Verde else Tenue)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (conectado) "Conectado" else "Tu videoteca",
+                    fontSize = 12.sp,
+                    color = Tenue
+                )
+            }
+        }
+        BotonIcono("💾", onLista)
+        Spacer(Modifier.width(8.dp))
+        BotonIcono("QR", onEscanear)
+        Spacer(Modifier.width(8.dp))
+        BotonIcono("⚙", onAjustes)
+    }
+}
+
+@Composable
+fun BotonIcono(texto: String, onClick: () -> Unit) {
+    Surface(
+        color = Panel2,
+        shape = CircleShape,
+        modifier = Modifier.size(42.dp).clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(texto, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Texto)
+        }
+    }
+}
+
+@Composable
+fun Buscador(valor: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = valor,
+        onValueChange = onChange,
+        placeholder = { Text("Buscar película o serie", color = Tenue) },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = Panel,
+            unfocusedContainerColor = Panel,
+            focusedBorderColor = Morado,
+            unfocusedBorderColor = Borde
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)
+    )
+}
+
+val CATEGORIAS_FIJAS = listOf("Todas", "Peliculas", "Series", "Novelas", "Show", "Reality Show")
+
+val GENEROS_FIJOS = listOf(
+    "Accion Peleas", "Terror Tiburon", "Series Coreanas", "Series Juveniles",
+    "Suspenso y Thriller", "Policial y Crimen", "Brasileñas Colombianas",
+    "Clasicas de Cantantes", "Carreras de Auto", "Baile y Musical",
+    "Belico y Guerra", "Ciencia Ficcion", "Infantil y Muñes", "Accion",
+    "Animacion", "Aventura", "Biografico", "Catastrofe", "Comando", "Comedia",
+    "Deporte", "Documental", "Drama", "Fantasia", "Historico", "India",
+    "Juvenil", "Misterio", "Novelas", "Oeste", "Romance", "Series", "Terror",
+    "Suspense", "Belica", "Musical", "Infantil", "Anime", "Western",
+    "Mexicanas", "Turcas"
+)
+
+@Composable
+fun FiltroGenero(generos: List<String>, seleccionado: String, onSelect: (String) -> Unit) {
+    var abierto by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Panel)
+                .clickable { abierto = true }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(seleccionado, fontSize = 12.sp, color = if (seleccionado == "Todos") Tenue else Morado)
+            Spacer(Modifier.width(8.dp))
+            Text("▾", fontSize = 12.sp, color = Tenue)
+        }
+        DropdownMenu(
+            expanded = abierto,
+            onDismissRequest = { abierto = false },
+            modifier = Modifier.heightIn(max = 420.dp).background(Panel)
+        ) {
+            generos.forEach { g ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            g,
+                            fontSize = 13.sp,
+                            color = if (g == seleccionado) Morado else Texto
+                        )
+                    },
+                    onClick = {
+                        onSelect(g)
+                        abierto = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun FiltroCategorias(
+    categorias: List<String>,
+    seleccionada: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        categorias.forEach { c ->
+            FilterChip(
+                selected = c == seleccionada,
+                onClick = { onSelect(c) },
+                label = { Text(c, fontSize = 12.sp) },
+                shape = RoundedCornerShape(10.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Panel,
+                    labelColor = Tenue,
+                    selectedContainerColor = Morado,
+                    selectedLabelColor = Color.White
+                )
+            )
+        }
+    }
+}
+
+@Composable
+fun Estado(total: Int, error: String, cargando: Boolean, onReintentar: () -> Unit) {
+    if (error.isNotBlank()) return
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            when {
+                cargando -> "Actualizando…"
+                total == 0 -> "Sin títulos"
+                else -> total.toString() + " títulos"
+            },
+            fontSize = 12.sp,
+            color = Tenue
+        )
+        Spacer(Modifier.weight(1f))
+        if (cargando) CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            strokeWidth = 2.dp,
+            color = Morado
+        )
+    }
+}
+
+@Composable
+fun Tarjeta(
+    item: Item,
+    enLista: Boolean,
+    onClick: () -> Unit,
+    onToggle: () -> Unit
+) {
+    Card(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel)
+    ) {
+        Column {
+            if (!item.portada.isNullOrBlank()) {
+                AsyncImage(
+                    model = item.portada,
+                    contentDescription = item.titulo,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(210.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(210.dp).background(Panel2),
+                    contentAlignment = Alignment.Center
+                ) { Text("🎞", fontSize = 28.sp, color = Tenue) }
+            }
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        item.titulo,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(meta(item) + " · " + fmtPeso(item.peso), fontSize = 11.sp, color = Tenue)
+                }
+                TextButton(onClick = onToggle) {
+                    Text(
+                        if (enLista) "✓" else "+",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (enLista) Verde else Morado
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun meta(item: Item): String {
+    val partes = ArrayList<String>(2)
+    if (item.anio != null) partes.add(item.anio.toString())
+    if (item.temporada != null) partes.add("T" + item.temporada) else if (item.genero.isNotBlank()) partes.add(item.genero)
+    return partes.joinToString(" · ")
+}
+
+@Composable
+fun Detalle(
+    item: Item,
+    enLista: Boolean,
+    onToggle: () -> Unit,
+    onCerrar: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+    ) {
+        if (!item.portada.isNullOrBlank()) {
+            AsyncImage(
+                model = item.portada,
+                contentDescription = item.titulo,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(16.dp))
+            )
+            Spacer(Modifier.height(14.dp))
+        }
+        Text(item.titulo, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(meta(item) + " · " + fmtPeso(item.peso), color = Tenue, fontSize = 13.sp)
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onToggle,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (enLista) Panel2 else Morado
+            )
+        ) { Text(if (enLista) "QUITAR DE MI LISTA" else "AÑADIR A MI LISTA") }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = onCerrar,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel2)
+        ) { Text("Cerrar", color = Texto) }
+    }
+}
+
+fun fmtPeso(n: Long): String {
+    return when {
+        n >= 1_000_000_000L -> String.format("%.2f GB", n / 1_000_000_000.0)
+        n >= 1_000_000L -> String.format("%.1f MB", n / 1_000_000.0)
+        else -> String.format("%.0f KB", (n / 1_000.0).coerceAtLeast(1.0))
+    }
+}
+
+@Composable
+fun Carrito(
+    catalogo: List<Item>,
+    carrito: Set<Long>,
+    capacidadGb: Int,
+    usuario: String,
+    enviando: Boolean,
+    onCapacidad: (Int) -> Unit,
+    onQuitar: (Long) -> Unit,
+    onEnviar: () -> Unit,
+    onVolver: () -> Unit
+) {
+    val seleccionados = catalogo.filter { carrito.contains(it.id) }
+    val total = seleccionados.sumOf { it.peso }
+    val cap = capacidadGb.toLong() * 1_000_000_000L
+    val frac = if (cap > 0) (total.toFloat() / cap.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onVolver) { Text("← Volver", color = Morado) }
+            Spacer(Modifier.weight(1f))
+            Text(usuario, color = Tenue, fontSize = 12.sp)
+        }
+        Text("Mi lista", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Elige la capacidad de la USB", color = Tenue, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (gb in listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)) {
+                FilterChip(
+                    selected = capacidadGb == gb,
+                    onClick = { onCapacidad(gb) },
+                    label = { Text(if (gb >= 1024) "1 TB" else gb.toString() + "G", fontSize = 11.sp) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Panel,
+                        labelColor = Tenue,
+                        selectedContainerColor = Morado,
+                        selectedLabelColor = Color.White
+                    )
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (seleccionados.isEmpty()) {
+            Text(
+                "La lista está vacía. Toca + en una película o serie.",
+                color = Tenue,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 24.dp)
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                seleccionados.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.titulo, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(fmtPeso(item.peso), fontSize = 11.sp, color = Tenue)
+                        }
+                        TextButton(onClick = { onQuitar(item.id) }) {
+                            Text("Quitar", color = Rojo, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            fmtPeso(total) + " de " + (if (capacidadGb > 0) fmtPeso(cap) else "sin capacidad"),
+            fontSize = 12.sp,
+            color = Tenue
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Borde)
+        ) {
+            Box(
+                Modifier.fillMaxWidth(frac).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Morado)
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onEnviar,
+            enabled = seleccionados.isNotEmpty() && capacidadGb > 0 && !enviando,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Morado)
+        ) {
+            Text(if (enviando) "ENVIANDO..." else "ENVIAR PEDIDO AL PC", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun ErrorCard(
+    mensaje: String,
+    onReintentar: () -> Unit,
+    onAjustes: () -> Unit,
+    onVerRegistro: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("📡", fontSize = 38.sp)
+        Spacer(Modifier.height(10.dp))
+        Text("No se pudo conectar", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            mensaje,
+            color = Tenue,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Comprueba que Catalogo.exe esté abierto en la PC y que el firewall permita el puerto.",
+            color = Tenue,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        )
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = onReintentar,
+            colors = ButtonDefaults.buttonColors(containerColor = Morado)
+        ) { Text("Reintentar") }
+        TextButton(onClick = onAjustes) { Text("Cambiar dirección o escanear QR", color = Morado) }
+        TextButton(onClick = onVerRegistro) { Text("Ver registro / copiar error", color = Tenue) }
+    }
+}
+
+@Composable
+fun Bienvenida(onEscanear: () -> Unit, onManual: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("🎬", fontSize = 54.sp)
+        Spacer(Modifier.height(14.dp))
+        Text("Conecta tu catálogo", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Abre la app de escritorio, entra en Ajustes y QR, y escanea el código con este teléfono.",
+            color = Tenue,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Spacer(Modifier.height(26.dp))
+        Button(
+            onClick = onEscanear,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Morado)
+        ) { Text("ESCANEAR QR") }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onManual, modifier = Modifier.fillMaxWidth()) {
+            Text("Escribir dirección", color = Texto)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Ajustes(
+    servidor: String,
+    tema: String,
+    onTema: (String) -> Unit,
+    onEscanear: () -> Unit,
+    onGuardar: (String) -> Unit,
+    onCerrar: () -> Unit,
+    onVerRegistro: () -> Unit
+) {
+    val estado = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var texto by remember { mutableStateOf(servidor) }
+    var probando by remember { mutableStateOf(false) }
+    var prueba by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    ModalBottomSheet(
+        onDismissRequest = onCerrar,
+        sheetState = estado,
+        containerColor = Panel
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 30.dp)
+        ) {
+            Text("Conexión", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Catálogo v" + VERSION_APP, fontSize = 11.sp, color = Tenue)
+            Spacer(Modifier.height(14.dp))
+            Text("Tema visual", color = Tenue, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "aurora" to "Aurora",
+                    "cinema" to "Cinema",
+                    "coloros" to "ColorOS"
+                ).forEach { (k, nombre) ->
+                    val sel = tema == k
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (sel) Morado else Panel2,
+                        modifier = Modifier.weight(1f).clickable { onTema(k) }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                nombre,
+                                fontSize = 12.sp,
+                                color = if (sel) Color.White else Texto,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Creador: Yoan", fontSize = 12.sp, color = Tenue)
+            Text("Desarrollador: Aurenox", fontSize = 12.sp, color = Tenue)
+            Text("Cuba", fontSize = 12.sp, color = Tenue)
+            Spacer(Modifier.height(14.dp))
+            Text("Dirección del servidor del catálogo", color = Tenue, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = texto,
+                onValueChange = { texto = it },
+                placeholder = { Text("http://192.168.1.10:8765/k/CLAVE", color = Tenue) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Morado,
+                    unfocusedBorderColor = Borde,
+                    focusedContainerColor = Panel2,
+                    unfocusedContainerColor = Panel2
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onEscanear,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Escanear QR", color = Texto) }
+                OutlinedButton(
+                    onClick = {
+                        probando = true
+                        prueba = ""
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { Api.cargar(normalizarUrl(texto)) }
+                            probando = false
+                            prueba = if (r.second.isBlank())
+                                "OK · " + r.first.size + " títulos"
+                            else r.second
+                        }
+                    },
+                    enabled = !probando,
+                    modifier = Modifier.weight(1f)
+                ) { Text(if (probando) "Probando…" else "Probar", color = Texto) }
+            }
+            if (prueba.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    prueba,
+                    fontSize = 12.sp,
+                    color = if (prueba.startsWith("OK")) Verde else Rojo
+                )
+            }
+            TextButton(onClick = onVerRegistro) { Text("Ver registro / copiar error", color = Tenue) }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { onGuardar(texto) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Morado)
+            ) { Text("GUARDAR Y CONECTAR") }
+        }
+    }
+}
+
+@Composable
+fun RegistroDialog(onCerrar: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = { Text("Registro de conexión") },
+        text = {
+            Box(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                SelectionContainer {
+                    Text(
+                        Registro.texto(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Texto
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("registro", Registro.texto()))
+            }) { Text("Copiar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCerrar) { Text("Cerrar") }
+        }
+    )
+}
+
+@Composable
+fun DialogoCapacidad(actual: Int, onElegir: (Int) -> Unit) {
+    val opciones = listOf(8, 16, 32, 64, 128, 256, 512)
+    AlertDialog(
+        onDismissRequest = { },
+        containerColor = Panel,
+        title = { Text("Capacidad de tu USB", color = Texto, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text(
+                    "Elige el tamaño para ajustar lo que puedes pedir.",
+                    color = Tenue,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    opciones.chunked(3).forEach { fila ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            fila.forEach { gb ->
+                                FilterChip(
+                                    selected = actual == gb,
+                                    onClick = { onElegir(gb) },
+                                    label = { Text(gb.toString() + " GB", fontSize = 12.sp) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Panel2,
+                                        labelColor = Tenue,
+                                        selectedContainerColor = Morado,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onElegir(actual.coerceAtLeast(16)) }) {
+                Text("Usar " + actual.coerceAtLeast(16) + " GB", color = Morado)
+            }
+        }
+    )
+}
+
+@Composable
+fun DialogoCapitulos(
+    titulo: String,
+    capitulos: List<Capitulo>,
+    onConfirmar: (Set<String>) -> Unit,
+    onCancelar: () -> Unit
+) {
+    var marcados by remember(capitulos) {
+        mutableStateOf(capitulos.map { it.rel }.toSet())
+    }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        containerColor = Panel,
+        title = {
+            Column {
+                Text(titulo, color = Texto, fontWeight = FontWeight.Bold)
+                Text(
+                    capitulos.size.toString() + " capítulos · " +
+                        fmtPeso(marcados.map { rel -> capitulos.first { it.rel == rel }.peso }.sum()),
+                    color = Tenue,
+                    fontSize = 11.sp
+                )
+            }
+        },
+        text = {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { marcados = capitulos.map { it.rel }.toSet() }) {
+                        Text("Todos", color = Morado, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { marcados = emptySet() }) {
+                        Text("Ninguno", color = Tenue, fontSize = 12.sp)
+                    }
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(capitulos) { c ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    marcados = if (marcados.contains(c.rel)) {
+                                        marcados - c.rel
+                                    } else {
+                                        marcados + c.rel
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = marcados.contains(c.rel),
+                                onCheckedChange = { on ->
+                                    marcados = if (on) marcados + c.rel else marcados - c.rel
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = Morado)
+                            )
+                            Text(c.titulo, color = Texto, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text(fmtPeso(c.peso), color = Tenue, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirmar(marcados) },
+                enabled = marcados.isNotEmpty()
+            ) {
+                Text("Añadir " + marcados.size, color = Morado, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar", color = Tenue) }
+        }
+    )
+}

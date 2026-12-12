@@ -1,6 +1,18 @@
 target/
 android/.gradle/
 android/**/build/
-keys/private.key
-dist/*.exe
-dist/*.apk
+android/build/
+android/.cxx/
+android/local.properties
+android/keystore.jks
+android/keystore.properties
+*.jks
+*.keystore
+keys/
+dist/
+backups/
+*.zip
+*.exe
+*.apk
+Nueva carpeta/
+web offline/

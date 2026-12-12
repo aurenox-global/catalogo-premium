@@ -1,0 +1,415 @@
+//! Servidor HTTP para los teléfonos (LAN) + catálogo JSON.
+
+use crate::db::Db;
+use crate::scan::{normalizar_ruta, peso_carpeta};
+use std::path::Path as Ruta;
+use anyhow::Result;
+use serde_json::json;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const HTML: &str = r#"<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Catálogo</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#121216;color:#f2f2f5;font-family:system-ui,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;background:#1a1a21;padding:14px 16px;display:flex;gap:12px;align-items:center;z-index:2}
+h1{font-size:18px;margin:0;letter-spacing:.5px}
+#q{flex:1;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:9px 12px;font-size:14px}
+main{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;padding:14px}
+.card{background:#1a1a21;border-radius:12px;overflow:hidden;cursor:pointer}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;background:#22222c}
+.ph{width:100%;aspect-ratio:2/3;display:flex;align-items:center;justify-content:center;color:#78788c;font-size:11px;background:#22222c}
+.t{padding:8px;font-size:13px;font-weight:600;line-height:1.25}
+.m{padding:0 8px 9px;font-size:11px;color:#9a9aab}
+.empty{padding:60px 20px;text-align:center;color:#9a9aab}
+</style></head><body>
+<header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."></header>
+<main id="g"></main>
+<script>
+let datos=[];
+function pinta(){
+  const f=document.getElementById('q').value.toLowerCase();
+  const g=document.getElementById('g');
+  const lista=datos.filter(x=>(x.titulo||'').toLowerCase().includes(f));
+  if(!lista.length){g.innerHTML='<div class="empty">Sin resultados</div>';return}
+  g.innerHTML=lista.map(x=>{
+    const meta=[x.anio||'',x.temporada?('T'+x.temporada):(x.genero||'')].filter(Boolean).join(' · ');
+    const img=x.portada_url?('<img loading="lazy" src="'+x.portada_url+'">'):'<div class="ph">SIN PORTADA</div>';
+    return '<div class="card" onclick="alert(\''+String(x.titulo).replace(/'/g,"\\'")+'\')">'+img+'<div class="t">'+(x.titulo||'')+'</div><div class="m">'+meta+'</div></div>';
+  }).join('');
+}
+fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pinta()}).catch(()=>{
+  document.getElementById('g').innerHTML='<div class="empty">No se pudo cargar el catálogo</div>';
+});
+document.getElementById('q').addEventListener('input',pinta);
+</script></body></html>"#;
+
+pub struct ServidorMovil {
+    pub puerto: u16,
+    pub token: String,
+    pub base: String,
+}
+
+/// IP local de la LAN (sin enviar tráfico real).
+pub fn ip_local() -> String {
+    let sock = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(_) => return "127.0.0.1".into(),
+    };
+    if sock.connect("8.8.8.8:80").is_err() {
+        return "127.0.0.1".into();
+    }
+    sock.local_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+pub fn token_nuevo() -> String {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let semilla = format!("{}-{}-{}", t, std::process::id(), ip_local());
+    let mut h = [0u8; 32];
+    let mut x: u64 = 0xcbf29ce484222325;
+    for (i, b) in semilla.bytes().enumerate() {
+        x ^= b as u64;
+        x = x.wrapping_mul(0x100000001b3);
+        h[i % 32] = (x >> ((i % 8) * 8)) as u8;
+    }
+    h.iter()
+        .take(8)
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>()
+}
+
+/// Arranca el servidor en un hilo. Devuelve el puerto real y la URL base.
+pub fn iniciar(db_path: String, token: String, puerto: u16, negocio: String) -> Result<ServidorMovil> {
+    let mut listener = None;
+    let mut usado = puerto;
+    for p in puerto..puerto + 10 {
+        match TcpListener::bind(("0.0.0.0", p)) {
+            Ok(l) => {
+                listener = Some(l);
+                usado = p;
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let listener = listener.ok_or_else(|| anyhow::anyhow!("no hay puerto libre"))?;
+    let base = format!("http://{}:{}/k/{}/", ip_local(), usado, token);
+    let base2 = base.clone();
+    let token2 = token.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let db = db_path.clone();
+            let tk = token2.clone();
+            let ng = negocio.clone();
+            let bs = base2.clone();
+            thread::spawn(move || {
+                let _ = atender(stream, &db, &tk, &ng, &bs);
+            });
+        }
+    });
+    Ok(ServidorMovil { puerto: usado, token, base })
+}
+
+fn responder(stream: &mut TcpStream, estado: &str, tipo: &str, cuerpo: &[u8]) -> std::io::Result<()> {
+    let cabecera = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        estado,
+        tipo,
+        cuerpo.len()
+    );
+    stream.write_all(cabecera.as_bytes())?;
+    stream.write_all(cuerpo)?;
+    stream.flush()
+}
+
+fn leer_peticion(stream: &mut TcpStream) -> Result<String> {
+    let mut datos: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 8192];
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        datos.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = datos.windows(4).position(|w| w == b"\r\n\r\n") {
+            let cabecera = String::from_utf8_lossy(&datos[..pos]).to_lowercase();
+            let largo = cabecera
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if datos.len() >= pos + 4 + largo {
+                break;
+            }
+        }
+        if datos.len() > 262_144 {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&datos).to_string())
+}
+
+fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, base: &str) -> Result<()> {
+    let peticion = leer_peticion(&mut stream)?;
+    if peticion.is_empty() {
+        return Ok(());
+    }
+    let (cabecera, cuerpo) = peticion
+        .split_once("\r\n\r\n")
+        .map(|(a, b)| (a, b))
+        .unwrap_or((peticion.as_str(), ""));
+    let linea = cabecera.lines().next().unwrap_or("");
+    let mut partes = linea.split_whitespace();
+    let metodo = partes.next().unwrap_or("");
+    let ruta = partes.next().unwrap_or("/");
+    let ruta = ruta.split('?').next().unwrap_or("/");
+    let prefijo = format!("/k/{}/", token);
+
+    if ruta == "/" {
+        let html = format!("<meta http-equiv=refresh content=\"0;url={}\">", base);
+        return responder(&mut stream, "302 Found", "text/html; charset=utf-8", html.as_bytes())
+            .map_err(Into::into);
+    }
+    if !ruta.starts_with(&prefijo) {
+        return responder(&mut stream, "404 Not Found", "text/plain", b"no").map_err(Into::into);
+    }
+
+    if metodo == "POST" && ruta == format!("{}orden", prefijo) {
+        let valor: serde_json::Value = match serde_json::from_str(cuerpo) {
+            Ok(v) => v,
+            Err(_) => {
+                return responder(&mut stream, "400 Bad Request", "text/plain", b"json invalido")
+                    .map_err(Into::into)
+            }
+        };
+        let usuario = valor["usuario"].as_str().unwrap_or("").trim().to_string();
+        let capacidad = valor["capacidad"].as_i64().unwrap_or(0);
+        let ids: Vec<i64> = valor["ids"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+        if usuario.is_empty() || ids.is_empty() {
+            return responder(&mut stream, "400 Bad Request", "text/plain", b"faltan datos")
+                .map_err(Into::into);
+        }
+        let db = Db::open(db_path)?;
+        let todos = db.media()?;
+        let seleccion = valor["seleccion"].as_array().cloned().unwrap_or_default();
+        let mut items = Vec::new();
+        if !seleccion.is_empty() {
+            for sel in &seleccion {
+                let mid = sel["id"].as_i64().unwrap_or(0);
+                let Some(m) = todos.iter().find(|m| m.id == mid) else {
+                    continue;
+                };
+                let base_ruta = PathBuf::from(normalizar_ruta(&m.ruta));
+                if let Some(rels) = sel["rels"].as_array() {
+                    for r in rels {
+                        let rel = r.as_str().unwrap_or("");
+                        if rel.is_empty() {
+                            continue;
+                        }
+                        let archivo = base_ruta.join(rel);
+                        if !archivo.is_file() {
+                            continue;
+                        }
+                        let peso = std::fs::metadata(&archivo)
+                            .map(|m| m.len() as i64)
+                            .unwrap_or(0);
+                        let titulo = archivo
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| m.titulo.clone());
+                        items.push((
+                            m.id,
+                            titulo,
+                            archivo.to_string_lossy().to_string(),
+                            peso,
+                        ));
+                    }
+                }
+            }
+        } else {
+            for id in ids {
+                if let Some(m) = todos.iter().find(|m| m.id == id) {
+                    items.push((m.id, m.titulo.clone(), m.ruta.clone(), m.peso));
+                }
+            }
+        }
+        if items.is_empty() {
+            return responder(&mut stream, "400 Bad Request", "text/plain", b"sin items")
+                .map_err(Into::into);
+        }
+        let total: i64 = items.iter().map(|i| i.3).sum();
+        let id = db.crear_pedido(&usuario, capacidad, &items)?;
+        let cuerpo = json!({"ok": true, "id": id, "total": total}).to_string();
+        return responder(&mut stream, "200 OK", "application/json; charset=utf-8", cuerpo.as_bytes())
+            .map_err(Into::into);
+    }
+
+    if metodo != "GET" {
+        return responder(&mut stream, "405 Method Not Allowed", "text/plain", b"no")
+            .map_err(Into::into);
+    }
+
+    let rel = &ruta[prefijo.len()..];
+    if rel.is_empty() || rel == "index.html" {
+        return responder(&mut stream, "200 OK", "text/html; charset=utf-8", HTML.as_bytes())
+            .map_err(Into::into);
+    }
+    if rel == "catalogo.json" {
+        let db = Db::open(db_path)?;
+        let items = db.media()?;
+        let lista: Vec<_> = items
+            .iter()
+            .map(|m| {
+                let p = peso_carpeta(Ruta::new(&normalizar_ruta(&m.ruta)));
+                if p != m.peso {
+                    let _ = db.set_peso(m.id, p);
+                }
+                let peso = p;
+                json!({
+                    "id": m.id,
+                    "titulo": m.titulo,
+                    "anio": m.anio,
+                    "genero": m.genero,
+                    "temporada": m.temporada,
+                    "categoria": m.categoria,
+                    "peso": peso,
+                    "portada_url": m.imagen.as_ref().map(|_| format!("{}p/{}", base, m.id)),
+                })
+            })
+            .collect();
+        let cuerpo = json!({
+            "app": "catalogo-rust",
+            "version": crate::VERSION,
+            "total": lista.len(),
+            "negocio": negocio,
+            "items": lista,
+        })
+        .to_string();
+        return responder(&mut stream, "200 OK", "application/json; charset=utf-8", cuerpo.as_bytes())
+            .map_err(Into::into);
+    }
+    if let Some(id_txt) = rel.strip_prefix("capitulos/") {
+        if let Ok(id) = id_txt.parse::<i64>() {
+            let db = Db::open(db_path)?;
+            if let Some(item) = db.media()?.into_iter().find(|m| m.id == id) {
+                let base_ruta = normalizar_ruta(&item.ruta);
+                let caps = listar_capitulos(&base_ruta);
+                let lista: Vec<_> = caps
+                    .iter()
+                    .map(|(rel, titulo, peso)| {
+                        json!({"rel": rel, "titulo": titulo, "peso": peso})
+                    })
+                    .collect();
+                let cuerpo = json!({
+                    "ok": true,
+                    "titulo": item.titulo,
+                    "total": lista.len(),
+                    "items": lista,
+                })
+                .to_string();
+                return responder(&mut stream, "200 OK", "application/json; charset=utf-8", cuerpo.as_bytes())
+                    .map_err(Into::into);
+            }
+        }
+        return responder(&mut stream, "404 Not Found", "text/plain", b"no")
+            .map_err(Into::into);
+    }
+    if let Some(id_txt) = rel.strip_prefix("p/") {
+        if let Ok(id) = id_txt.parse::<i64>() {
+            let db = Db::open(db_path)?;
+            if let Some(item) = db.media()?.into_iter().find(|m| m.id == id) {
+                if let Some(ruta) = item.imagen {
+                    if let Ok(bytes) = std::fs::read(Path::new(&ruta)) {
+                        let tipo = match Path::new(&ruta)
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.to_lowercase())
+                            .as_deref()
+                        {
+                            Some("png") => "image/png",
+                            Some("webp") => "image/webp",
+                            _ => "image/jpeg",
+                        };
+                        return responder(&mut stream, "200 OK", tipo, &bytes).map_err(Into::into);
+                    }
+                }
+            }
+        }
+    }
+    responder(&mut stream, "404 Not Found", "text/plain", b"no").map_err(Into::into)
+}
+
+fn es_media(nombre: &str) -> bool {
+    if crate::parse::es_video(nombre) {
+        return true;
+    }
+    let ext = Path::new(nombre)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "opus" | "wma" | "aiff"
+    )
+}
+
+fn listar_capitulos(ruta: &str) -> Vec<(String, String, i64)> {
+    fn recorrer(dir: &Path, base: &Path, prof: u32, out: &mut Vec<(String, String, i64)>) {
+        if prof > 4 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut hijos: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        hijos.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        for p in hijos {
+            if p.is_dir() {
+                recorrer(&p, base, prof + 1, out);
+                continue;
+            }
+            let nombre = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !es_media(&nombre) {
+                continue;
+            }
+            let peso = std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(0);
+            let rel = p
+                .strip_prefix(base)
+                .map(|r| r.to_string_lossy().to_string())
+                .unwrap_or_else(|_| nombre.clone());
+            let titulo = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| nombre.clone());
+            out.push((rel, titulo, peso));
+        }
+    }
+    let mut salida = Vec::new();
+    let base = Path::new(ruta);
+    if base.is_dir() {
+        recorrer(base, base, 0, &mut salida);
+    }
+    salida
+}
+
+/// Mantiene vivo el handle del hilo (no hace falta unirse).
+pub type _Handle = Arc<()>;

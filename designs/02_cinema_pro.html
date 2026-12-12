@@ -1,0 +1,52 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Cinema Pro</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:Inter,Segoe UI,sans-serif;background:#070709;color:#f6f6f7;height:100vh;overflow:hidden}
+header{display:flex;align-items:center;gap:30px;padding:20px 34px;border-bottom:1px solid #17171b}
+.brand{font-weight:900;letter-spacing:4px;font-size:19px}.brand span{font-size:10px;color:#ff6b5a;letter-spacing:1px;margin-left:5px}
+nav{display:flex;gap:24px;color:#8c8c96;font-weight:600;font-size:13px}nav b{color:#fff;position:relative}nav b:after{content:"";position:absolute;left:0;right:0;bottom:-20px;height:2px;background:#ff5b4a}
+.search{margin-left:auto;width:280px;padding:9px 14px;border-radius:10px;background:#121216;border:1px solid #202026;color:#bbb}
+.user{padding:9px 14px;border-radius:9px;background:#17171c;border:1px solid #24242b;font-size:13px;font-weight:600}
+main{padding:22px 34px;height:calc(100vh - 74px);overflow:auto}
+.toolbar{display:flex;align-items:center;gap:16px;color:#8c8c96;font-size:13px;margin-bottom:16px}.toolbar .chip{padding:6px 12px;border:1px solid #24242b;border-radius:8px;color:#c9c9d2}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:16px}
+.card{position:relative;border-radius:14px;overflow:hidden;background:#111}
+.poster{position:relative;aspect-ratio:2/3}.poster img{width:100%;height:100%;object-fit:cover;display:block;transition:.5s}.card:hover img{transform:scale(1.04)}
+.shade{position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.95) 0%,rgba(0,0,0,.25) 40%,transparent 65%)}
+.poster h3{position:absolute;left:14px;right:14px;bottom:30px;margin:0;font-size:15px;font-weight:700;z-index:2}.poster p{position:absolute;left:14px;bottom:13px;margin:0;font-size:11px;color:#b8b8c2;z-index:2}
+.size{position:absolute;top:10px;right:10px;background:rgba(0,0,0,.6);padding:4px 8px;border-radius:6px;font-size:10px;border:1px solid rgba(255,255,255,.15);z-index:2}
+.card button{position:absolute;top:10px;left:10px;width:30px;height:30px;border-radius:50%;border:0;background:#ff5b4a;color:#fff;font-size:17px;z-index:2;opacity:0;transition:.2s}.card:hover button{opacity:1}
+.panel{position:fixed;width:390px;background:#121216;border:1px solid #22222a;border-radius:14px;box-shadow:0 25px 60px rgba(0,0,0,.6);padding:14px}
+.users{left:30px;bottom:26px}.copy{right:30px;bottom:26px}
+.ph{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:13px}.ph span{font-size:10px;color:#8c8c96}
+.row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid #1d1d23;font-size:12px}.avatar{width:28px;height:28px;border-radius:50%;background:#ff5b4a;display:grid;place-items:center;font-size:10px;font-weight:700}
+.row small{display:block;color:#8c8c96}.row em{color:#39d98a;font-style:normal;font-size:10px;margin-left:auto}.row button{background:#1a1a20;border:1px solid #26262e;color:#fff;border-radius:6px;padding:5px 8px;font-size:10px}
+.detail{margin-top:8px;padding-top:10px;border-top:1px solid #1d1d23;font-size:12px}.detail span{display:block;color:#8c8c96;margin:3px 0 6px}.detail ul{list-style:none;padding:0;margin:0 0 10px}.detail li{display:flex;justify-content:space-between;padding:3px 0}.detail i{font-style:normal;color:#8c8c96}
+.primary{width:100%;padding:9px;border:0;border-radius:8px;background:#ff5b4a;color:#fff;font-weight:700}
+.muted{color:#8c8c96;font-size:12px;margin:0 0 8px}.bar{height:9px;border-radius:4px;background:#232329;overflow:hidden}.bar span{display:block;height:100%;background:linear-gradient(90deg,#ff5b4a,#ffb14a)}
+.meta{font-size:12px;color:#8c8c96;margin-top:6px}.meta b{color:#fff}.actions{display:flex;gap:8px;margin-top:10px}.actions button{flex:1;padding:8px;border-radius:7px;border:1px solid #2a2a33;background:#1a1a20;color:#fff}
+</style></head><body>
+<header><div class="brand">CATÁLOGO <span>0.2.1</span></div><nav><b>Películas</b><span>Series</span><span>Novelas</span><span>Show</span><span>Reality Show</span></nav><input class="search" placeholder="Buscar película o serie"><div class="user">👤 Usuarios</div></header>
+<main><div class="toolbar"><span class="chip">Todas</span><span class="chip">Todos los géneros</span><span style="margin-left:auto">5 títulos</span></div><div class="grid">
+      <article class="card"><div class="poster"><img src="assets/p1.jpg" alt=""><div class="shade"></div><span class="size">994.4 MB</span><h3>AMERICAN GASTER</h3><p>Acción · 2026</p><button>+</button></div></article>
+      <article class="card"><div class="poster"><img src="assets/p2.jpg" alt=""><div class="shade"></div><span class="size">962 KB</span><h3>comedia</h3><p>Comedia · 2026</p><button>+</button></div></article>
+      <article class="card"><div class="poster"><img src="assets/p3.jpg" alt=""><div class="shade"></div><span class="size">415 KB</span><h3>comedia</h3><p>Series · 2026</p><button>+</button></div></article>
+      <article class="card"><div class="poster"><img src="assets/p4.jpg" alt=""><div class="shade"></div><span class="size">360 KB</span><h3>drama</h3><p>Drama · 2026</p><button>+</button></div></article>
+      <article class="card"><div class="poster"><img src="assets/p5.jpg" alt=""><div class="shade"></div><span class="size">255 KB</span><h3>terror</h3><p>Terror · 2026</p><button>+</button></div></article></div></main>
+
+  <aside class="users panel">
+    <div class="ph"><b>Usuarios y pedidos</b><span>Actualizar</span></div>
+    <div class="row"><span class="avatar">U1</span><div><b>User1</b><small>995.2 MB · 3 artículos</small></div><em>copiado</em><button>Ver pedido</button></div>
+    <div class="row"><span class="avatar">U1</span><div><b>User1</b><small>994.4 MB · 1 artículo</small></div><em>copiado</em><button>Ver pedido</button></div>
+    <div class="detail"><b>Pedido de User1</b><span>Capacidad 8 GB · Total 995.2 MB</span>
+      <ul><li>AMERICAN GASTER <i>994.4 MB</i></li><li>comedia <i>415 KB</i></li><li>drama <i>360 KB</i></li></ul>
+      <button class="primary">📀 Copiar a USB</button>
+    </div>
+  </aside>
+  <aside class="copy panel">
+    <div class="ph"><b>Copiar a USB</b><span>—</span></div>
+    <p class="muted">Pedido de User1 · 995.2 MB · 3 artículos</p>
+    <div class="bar"><span style="width:62%"></span></div>
+    <div class="meta"><b>62%</b> · 617 MB / 995.2 MB</div>
+    <div class="meta">7.5 MB/s · ETA 0m 50s</div>
+    <div class="actions"><button>⏸ Pausar</button><button>⛔ Cancelar</button></div>
+  </aside>
+</body></html>

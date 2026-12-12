@@ -1,0 +1,52 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>ColorOS 17</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:"Google Sans",Inter,Segoe UI,sans-serif;color:#20242b;height:100vh;overflow:hidden;
+background:radial-gradient(70% 60% at 10% 0%,#dce8ff 0,transparent 60%),radial-gradient(60% 60% at 90% 10%,#ffe0ef 0,transparent 55%),radial-gradient(70% 60% at 50% 100%,#d9f7ee 0,transparent 60%),#f4f6f9}
+header{margin:18px 28px 0;padding:14px 20px;border-radius:26px;background:rgba(255,255,255,.66);backdrop-filter:blur(24px);display:flex;align-items:center;gap:24px;box-shadow:0 10px 30px rgba(40,60,110,.08);border:1px solid rgba(255,255,255,.8)}
+.brand{font-weight:800;font-size:20px;color:#1b2330}.brand span{font-size:11px;font-weight:600;color:#2b6bff;background:#e7efff;padding:3px 8px;border-radius:999px;margin-left:8px}
+nav{display:flex;gap:4px;background:#eef1f6;border-radius:999px;padding:4px}nav button{border:0;background:transparent;padding:8px 16px;border-radius:999px;font-size:13px;font-weight:600;color:#606976}nav .active{background:#fff;color:#111;box-shadow:0 4px 12px rgba(30,50,90,.12)}
+.search{margin-left:auto;width:310px;padding:11px 18px;border-radius:999px;border:1px solid #e3e8ef;background:#fff;color:#7b8491;font-size:13px}
+.user{padding:11px 16px;border-radius:999px;background:#2b6bff;color:#fff;font-weight:700;font-size:13px;box-shadow:0 8px 20px rgba(43,107,255,.3)}
+main{padding:22px 28px;height:calc(100vh - 96px);overflow:auto}
+.toolbar{display:flex;align-items:center;gap:10px;color:#6b7480;font-size:13px;margin-bottom:16px}.toolbar .chip{background:rgba(255,255,255,.8);padding:8px 14px;border-radius:999px;border:1px solid #e6ebf2;box-shadow:0 4px 10px rgba(40,60,110,.05)}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:20px}
+.card{position:relative;background:rgba(255,255,255,.82);border-radius:30px;padding:10px;box-shadow:0 14px 34px rgba(40,60,110,.1);border:1px solid #fff;transition:.3s}.card:hover{transform:translateY(-4px);box-shadow:0 22px 46px rgba(40,60,110,.16)}
+.poster{position:relative;aspect-ratio:2/3;border-radius:24px;overflow:hidden}.poster img{width:100%;height:100%;object-fit:cover;display:block}
+.size{position:absolute;left:10px;bottom:10px;background:rgba(255,255,255,.88);color:#1d2530;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;backdrop-filter:blur(8px)}
+.info{padding:10px 8px 12px}.info h3{margin:0;font-size:14px;color:#1b2330}.info p{margin:3px 0 0;font-size:11px;color:#7b8491}
+.card button{position:absolute;right:14px;bottom:16px;width:34px;height:34px;border-radius:50%;border:0;background:#e7efff;color:#2b6bff;font-size:20px;font-weight:700;box-shadow:0 6px 14px rgba(43,107,255,.18)}
+.panel{position:fixed;width:390px;background:rgba(255,255,255,.86);backdrop-filter:blur(30px);border:1px solid #fff;border-radius:28px;box-shadow:0 24px 60px rgba(40,60,110,.18);padding:16px}
+.users{left:30px;bottom:26px}.copy{right:30px;bottom:26px}
+.ph{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:13px}.ph span{font-size:11px;color:#2b6bff;font-weight:600}
+.row{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #eef1f6;font-size:12px}.avatar{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#2b6bff,#59c7ff);display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff}
+.row small{display:block;color:#7b8491}.row em{color:#18a06a;font-style:normal;font-size:10px;margin-left:auto;background:#e7f8f0;padding:3px 7px;border-radius:999px}.row button{background:#eef3ff;border:0;color:#2b6bff;border-radius:999px;padding:6px 10px;font-size:10px;font-weight:600}
+.detail{margin-top:8px;padding-top:10px;border-top:1px solid #eef1f6;font-size:12px}.detail span{display:block;color:#7b8491;margin:3px 0 6px}.detail ul{list-style:none;padding:0;margin:0 0 10px}.detail li{display:flex;justify-content:space-between;padding:3px 0}.detail i{font-style:normal;color:#7b8491}
+.primary{width:100%;padding:11px;border:0;border-radius:16px;background:#2b6bff;color:#fff;font-weight:700;box-shadow:0 8px 18px rgba(43,107,255,.28)}
+.muted{color:#7b8491;font-size:12px;margin:0 0 8px}.bar{height:10px;border-radius:999px;background:#e7ecf3;overflow:hidden}.bar span{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2b6bff,#57c7ff,#39d98a)}
+.meta{font-size:12px;color:#7b8491;margin-top:7px}.meta b{color:#1b2330}.actions{display:flex;gap:8px;margin-top:10px}.actions button{flex:1;padding:9px;border-radius:14px;border:0;background:#eef2f8;color:#2b3542;font-weight:600}
+</style></head><body>
+<header><div class="brand">Catálogo <span>0.2.1</span></div><nav><button class="active">Películas</button><button>Series</button><button>Novelas</button><button>Show</button></nav><input class="search" placeholder="Buscar película o serie"><div class="user">Usuarios</div></header>
+<main><div class="toolbar"><span class="chip">Todas</span><span class="chip">Todos los géneros</span><span style="margin-left:auto">5 títulos</span></div><div class="grid">
+      <article class="card"><div class="poster"><img src="assets/p1.jpg" alt=""><span class="size">994.4 MB</span></div><div class="info"><h3>AMERICAN GASTER</h3><p>Acción · 2026</p></div><button>+</button></article>
+      <article class="card"><div class="poster"><img src="assets/p2.jpg" alt=""><span class="size">962 KB</span></div><div class="info"><h3>comedia</h3><p>Comedia · 2026</p></div><button>+</button></article>
+      <article class="card"><div class="poster"><img src="assets/p3.jpg" alt=""><span class="size">415 KB</span></div><div class="info"><h3>comedia</h3><p>Series · 2026</p></div><button>+</button></article>
+      <article class="card"><div class="poster"><img src="assets/p4.jpg" alt=""><span class="size">360 KB</span></div><div class="info"><h3>drama</h3><p>Drama · 2026</p></div><button>+</button></article>
+      <article class="card"><div class="poster"><img src="assets/p5.jpg" alt=""><span class="size">255 KB</span></div><div class="info"><h3>terror</h3><p>Terror · 2026</p></div><button>+</button></article></div></main>
+
+  <aside class="users panel">
+    <div class="ph"><b>Usuarios y pedidos</b><span>Actualizar</span></div>
+    <div class="row"><span class="avatar">U1</span><div><b>User1</b><small>995.2 MB · 3 artículos</small></div><em>copiado</em><button>Ver pedido</button></div>
+    <div class="row"><span class="avatar">U1</span><div><b>User1</b><small>994.4 MB · 1 artículo</small></div><em>copiado</em><button>Ver pedido</button></div>
+    <div class="detail"><b>Pedido de User1</b><span>Capacidad 8 GB · Total 995.2 MB</span>
+      <ul><li>AMERICAN GASTER <i>994.4 MB</i></li><li>comedia <i>415 KB</i></li><li>drama <i>360 KB</i></li></ul>
+      <button class="primary">📀 Copiar a USB</button>
+    </div>
+  </aside>
+  <aside class="copy panel">
+    <div class="ph"><b>Copiar a USB</b><span>—</span></div>
+    <p class="muted">Pedido de User1 · 995.2 MB · 3 artículos</p>
+    <div class="bar"><span style="width:62%"></span></div>
+    <div class="meta"><b>62%</b> · 617 MB / 995.2 MB</div>
+    <div class="meta">7.5 MB/s · ETA 0m 50s</div>
+    <div class="actions"><button>⏸ Pausar</button><button>⛔ Cancelar</button></div>
+  </aside>
+</body></html>
