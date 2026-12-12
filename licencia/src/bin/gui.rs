@@ -271,6 +271,18 @@ impl eframe::App for Gen {
                 if ui.button("Copiar al portapapeles").clicked() {
                     ui.ctx().copy_text(self.token.clone());
                 }
+                if ui.button("💾 Guardar licencia como archivo…").clicked() {
+                    if let Some(destino) = rfd::FileDialog::new()
+                        .set_file_name("license.key")
+                        .add_filter("Licencia", &["key", "txt"])
+                        .save_file()
+                    {
+                        match std::fs::write(&destino, self.token.trim()) {
+                            Ok(_) => self.estado = format!("Licencia guardada en {}", destino.display()),
+                            Err(e) => self.estado = format!("No se pudo guardar: {e}"),
+                        }
+                    }
+                }
             }
         });
     }

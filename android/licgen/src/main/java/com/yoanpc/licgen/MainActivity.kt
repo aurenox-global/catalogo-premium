@@ -345,6 +345,19 @@ fun Generador() {
                 )
             ) { Text("GENERAR LICENCIA", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
 
+            val guardarArchivo = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/octet-stream")
+            ) { uri ->
+                if (uri != null) {
+                    try {
+                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(token.toByteArray()) }
+                        mensaje = "Licencia guardada como archivo."
+                    } catch (e: Exception) {
+                        mensaje = "No se pudo guardar: " + (e.message ?: "")
+                    }
+                }
+            }
+
             if (token.isNotBlank()) {
                 Spacer(Modifier.height(16.dp))
                 Seccion("Licencia para el cliente") {
@@ -386,6 +399,12 @@ fun Generador() {
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Texto)
                         ) { Text("Compartir") }
+                        OutlinedButton(
+                            onClick = { guardarArchivo.launch("license.key") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Texto)
+                        ) { Text("Archivo") }
                     }
                 }
             }
