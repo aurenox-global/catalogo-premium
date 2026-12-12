@@ -101,7 +101,7 @@ fn escribir_archivo(inicio: i64, ultima: i64) {
 
 #[cfg(target_os = "windows")]
 fn leer_registro() -> Option<(i64, i64)> {
-    let salida = std::process::Command::new("reg")
+    let salida = catalogo_core::proc::comando("reg")
         .args(["query", CLAVE_REG, "/v", "trial"])
         .output()
         .ok()?;
@@ -127,7 +127,7 @@ fn leer_registro() -> Option<(i64, i64)> {
 #[cfg(target_os = "windows")]
 fn escribir_registro(inicio: i64, ultima: i64) {
     let valor = firmar(inicio, ultima);
-    let _ = std::process::Command::new("reg")
+    let _ = catalogo_core::proc::comando("reg")
         .args([
             "add",
             CLAVE_REG,

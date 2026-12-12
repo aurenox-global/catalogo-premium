@@ -289,7 +289,7 @@ pub fn formatear(unidad: &str) -> Result<(), String> {
     if limpio.len() != 2 || !limpio.ends_with(':') {
         return Err("unidad no valida".into());
     }
-    let salida = std::process::Command::new("cmd")
+    let salida = catalogo_core::proc::comando("cmd")
         .args([
             "/C",
             "format",
@@ -482,7 +482,7 @@ pub fn expulsar(letra: &str) -> Result<(), String> {
         "$ErrorActionPreference='Stop'; $sh=New-Object -ComObject Shell.Application;          $d=$sh.Namespace(17).ParseName('{}');          if ($d) {{ $d.InvokeVerb('Eject'); Start-Sleep -Milliseconds 800 }}          else {{ throw 'unidad no encontrada' }}",
         limpio
     );
-    let salida = std::process::Command::new("powershell")
+    let salida = catalogo_core::proc::comando("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
         .output()
         .map_err(|e| e.to_string())?;

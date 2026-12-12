@@ -20,7 +20,7 @@ fn hostname() -> String {
 }
 
 fn windows_machine_guid() -> Option<String> {
-    let out = std::process::Command::new("reg")
+    let out = crate::proc::comando("reg")
         .args(["query", r"HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"])
         .output()
         .ok()?;

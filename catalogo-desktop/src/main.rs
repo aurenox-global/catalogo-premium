@@ -3,6 +3,7 @@
 //! Catálogo Rust - app de escritorio (Windows/Linux).
 //! v0.1.0
 
+mod arranque;
 mod bitacora;
 mod guardia;
 mod monitor;
@@ -537,6 +538,8 @@ fn icono_ventana() -> std::sync::Arc<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    arranque::instalar();
+    arranque::log(&format!("--- main: inicio v{} ---", catalogo_core::VERSION));
     let opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
@@ -545,10 +548,37 @@ fn main() -> eframe::Result<()> {
             .with_icon(icono_ventana()),
         ..Default::default()
     };
-    eframe::run_native(
+    let resultado = eframe::run_native(
         "CatalogoPremium",
         opciones,
         Box::new(|cc| Ok(Box::new(App::nuevo(cc)))),
+    );
+    if let Err(e) = &resultado {
+        arranque::log(&format!("main: no se pudo abrir la ventana: {:?}", e));
+        arranque::aviso(
+            "Catálogo Premium",
+            &mensaje_error_ventana(&format!("{:?}", e)),
+        );
+    }
+    arranque::log("main: fin");
+    resultado
+}
+
+/// Mensaje claro cuando falla el arranque gráfico (lo más común en otros PCs).
+fn mensaje_error_ventana(detalle: &str) -> String {
+    let minus = detalle.to_lowercase();
+    let pista = if minus.contains("opengl") || minus.contains("creation") || minus.contains("glow") {
+        "Tu tarjeta gráfica no admite OpenGL 3.3 (pasa en equipos antiguos,\n\
+         máquinas virtuales y escritorio remoto).\n\
+         Actualiza el controlador de vídeo del fabricante.\n\n"
+    } else {
+        ""
+    };
+    format!(
+        "No se pudo abrir la ventana de Catálogo Premium.\n\n{}{}\n\nDetalle guardado en:\n{}",
+        pista,
+        detalle,
+        arranque::ruta_log().display()
     )
 }
 
@@ -694,8 +724,14 @@ struct App {
 impl App {
     fn nuevo(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let t_arranque = std::time::Instant::now();
 
         let db = Db::open(&ruta_db().display().to_string()).ok();
+        arranque::log(if db.is_some() {
+            "app: base de datos abierta"
+        } else {
+            "app: base de datos NO se pudo abrir"
+        });
         tray::iniciar();
 
         {
@@ -750,6 +786,11 @@ impl App {
             }
         }
         let items = db.as_ref().and_then(|d| d.media().ok()).unwrap_or_default();
+        arranque::log(&format!(
+            "app: {} elementos, rutas y pesos revisados en {} ms",
+            items.len(),
+            t_arranque.elapsed().as_millis()
+        ));
 
         let (licencia, trial) = estado_licencia();
         let trial_manipulado = trial_manipulado_flag();
@@ -794,6 +835,11 @@ impl App {
 
         let (mon_tx, mon_rx) = std::sync::mpsc::channel();
         monitor::iniciar(mon_tx.clone());
+        arranque::log(&format!(
+            "app: lista en {} ms (servidor: {})",
+            t_arranque.elapsed().as_millis(),
+            if url_movil.is_empty() { "no" } else { "sí" }
+        ));
 
         App {
             db,
@@ -3761,7 +3807,7 @@ capitulos={}
                         self.abrir_carpeta_ex(ruta.clone());
                     } else {
                         #[cfg(target_os = "windows")]
-                        let _ = std::process::Command::new("cmd")
+                        let _ = catalogo_core::proc::comando("cmd")
                             .args(["/C", "start", "", &ruta.to_string_lossy()])
                             .spawn();
                     }
@@ -5933,7 +5979,7 @@ fn alternar_autostart(activar: bool) -> Result<(), String> {
         exe.display(),
         exe.parent().map(|p| p.display().to_string()).unwrap_or_default()
     );
-    let salida = std::process::Command::new("powershell")
+    let salida = catalogo_core::proc::comando("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
         .output()
         .map_err(|e| e.to_string())?;
@@ -5967,7 +6013,7 @@ fn url_encode(s: &str) -> String {
 fn abrir_url(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = catalogo_core::proc::comando("cmd")
             .args(["/C", "start", "", url])
             .spawn();
     }
@@ -5981,7 +6027,7 @@ fn abrir_whatsapp(texto: &str) {
     let url = format!("https://wa.me/?text={}", url_encode(texto));
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = catalogo_core::proc::comando("cmd")
             .args(["/C", "start", "", &url])
             .spawn();
     }

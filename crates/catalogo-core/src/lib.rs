@@ -4,6 +4,7 @@ pub mod db;
 pub mod license;
 pub mod machine;
 pub mod parse;
+pub mod proc;
 pub mod scan;
 pub mod server;
 
