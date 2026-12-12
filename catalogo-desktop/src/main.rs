@@ -537,30 +537,129 @@ fn icono_ventana() -> std::sync::Arc<egui::IconData> {
     }
 }
 
+/// Motor gráfico de este proceso.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motor {
+    Glow,
+    Wgpu,
+    Warp,
+}
+
+impl Motor {
+    fn desde_args() -> Self {
+        if std::env::args().any(|a| a == "--warp") {
+            Motor::Warp
+        } else if std::env::args().any(|a| a == "--wgpu") {
+            Motor::Wgpu
+        } else {
+            Motor::Glow
+        }
+    }
+
+    fn nombre(self) -> &'static str {
+        match self {
+            Motor::Glow => "OpenGL",
+            Motor::Wgpu => "DirectX",
+            Motor::Warp => "DirectX por software",
+        }
+    }
+
+    /// Siguiente motor a probar si este falla.
+    fn siguiente(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Motor::Glow => Some(("--wgpu", "DirectX")),
+            Motor::Wgpu => Some(("--warp", "DirectX por software")),
+            Motor::Warp => None,
+        }
+    }
+}
+
 /// Opciones comunes de la ventana.
-fn opciones_ventana() -> eframe::NativeOptions {
-    eframe::NativeOptions {
+fn opciones_ventana(motor: Motor) -> eframe::NativeOptions {
+    let mut opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([900.0, 520.0])
             .with_title("Catálogo Premium")
             .with_icon(icono_ventana()),
         ..Default::default()
+    };
+    match motor {
+        Motor::Glow => opciones.renderer = eframe::Renderer::Glow,
+        Motor::Wgpu => opciones.renderer = eframe::Renderer::Wgpu,
+        Motor::Warp => {
+            opciones.renderer = eframe::Renderer::Wgpu;
+            if let Some(config) = configuracion_warp() {
+                opciones.wgpu_options = config;
+            }
+        }
     }
+    opciones
+}
+
+/// Configura DirectX con el adaptador por software de Windows (WARP).
+fn configuracion_warp() -> Option<eframe::egui_wgpu::WgpuConfiguration> {
+    use eframe::wgpu;
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+        ..Default::default()
+    });
+    let adaptador = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        force_fallback_adapter: true,
+        compatible_surface: None,
+    }))
+    .ok()?;
+    let (device, queue) = pollster::block_on(
+        adaptador.request_device(&wgpu::DeviceDescriptor {
+            label: Some("catalogo-warp"),
+            ..Default::default()
+        }),
+    )
+    .ok()?;
+    arranque::log(&format!("wgpu: respaldo {:?}", adaptador.get_info()));
+    Some(eframe::egui_wgpu::WgpuConfiguration {
+        wgpu_setup: eframe::egui_wgpu::WgpuSetup::Existing(
+            eframe::egui_wgpu::WgpuSetupExisting {
+                instance,
+                adapter: adaptador,
+                device,
+                queue,
+            },
+        ),
+        ..Default::default()
+    })
 }
 
 fn main() -> eframe::Result<()> {
     arranque::instalar();
-    arranque::log(&format!("--- main: inicio v{} ---", catalogo_core::VERSION));
+    let motor = Motor::desde_args();
+    arranque::log(&format!(
+        "--- main: inicio v{} ({}) ---",
+        catalogo_core::VERSION,
+        motor.nombre()
+    ));
 
     let resultado = eframe::run_native(
         "CatalogoPremium",
-        opciones_ventana(),
+        opciones_ventana(motor),
         Box::new(|cc| Ok(Box::new(App::nuevo(cc)))),
     );
 
     if let Err(e) = &resultado {
-        arranque::log(&format!("main: fallo la ventana: {:?}", e));
+        arranque::log(&format!("main: fallo con {}: {:?}", motor.nombre(), e));
+        // El bucle de eventos no se puede recrear en el mismo proceso, así que
+        // el siguiente motor se prueba lanzando otro proceso.
+        if let Some((arg, nombre)) = motor.siguiente() {
+            if let Ok(exe) = std::env::current_exe() {
+                arranque::log(&format!("main: probando {} ({})", nombre, arg));
+                let _ = catalogo_core::proc::comando(&exe.to_string_lossy())
+                    .arg(arg)
+                    .spawn();
+                return Ok(());
+            }
+        }
         arranque::aviso(
             "Catálogo Premium",
             &mensaje_error_ventana(&format!("{:?}", e)),
@@ -731,6 +830,18 @@ impl App {
     fn nuevo(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let t_arranque = std::time::Instant::now();
+
+        if let Some(gl) = &cc.gl {
+            use eframe::glow::HasContext;
+            unsafe {
+                arranque::log(&format!(
+                    "gl: {} | {} | {}",
+                    gl.get_parameter_string(eframe::glow::VENDOR),
+                    gl.get_parameter_string(eframe::glow::RENDERER),
+                    gl.get_parameter_string(eframe::glow::VERSION)
+                ));
+            }
+        }
 
         let db = Db::open(&ruta_db().display().to_string()).ok();
         arranque::log(if db.is_some() {
@@ -1857,6 +1968,15 @@ impl App {
                     if pill(ui, "Abrir carpeta", false).clicked() {
                         abrir_carpeta(&item.ruta);
                     }
+                    if pill(ui, "Quitar del catálogo", false).clicked() {
+                        if let Some(db) = &self.db {
+                            let _ = db.borrar_media(item.id);
+                        }
+                        self.recargar();
+                        self.visor = None;
+                        self.estado =
+                            "Título quitado del catálogo (el archivo sigue en el disco).".into();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(format!(
@@ -2339,7 +2459,7 @@ capitulos={}
 
     fn ventana_carpeta(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_carpeta;
-        egui::Window::new("Añadir carpeta")
+        egui::Window::new("Carpetas del catálogo")
             .open(&mut abierta)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -2356,6 +2476,42 @@ capitulos={}
                     } else {
                         self.estado = "Esa carpeta no existe.".into();
                     }
+                }
+
+                ui.separator();
+                ui.label("Carpetas incluidas (los archivos del disco no se tocan):");
+                let mut quitar: Option<(i64, String)> = None;
+                if let Some(db) = &self.db {
+                    if let Ok(raices) = db.raices() {
+                        if raices.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Ninguna todavía.")
+                                    .small()
+                                    .color(t_tenue()),
+                            );
+                        }
+                        for r in raices {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Quitar").clicked() {
+                                    quitar = Some((r.id, r.ruta.clone()));
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("{}  ·  {}", r.categoria, r.ruta))
+                                        .small()
+                                        .color(t_tenue()),
+                                );
+                            });
+                        }
+                    }
+                }
+                if let Some((id, ruta)) = quitar {
+                    if let Some(db) = &self.db {
+                        let _ = db.borrar_raiz(id);
+                        let n = db.borrar_media_de_ruta(&ruta).unwrap_or(0);
+                        self.estado =
+                            format!("Carpeta quitada: {} títulos fuera del catálogo.", n);
+                    }
+                    self.recargar();
                 }
             });
         self.mostrar_carpeta = abierta;

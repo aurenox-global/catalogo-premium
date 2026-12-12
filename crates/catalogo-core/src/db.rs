@@ -273,6 +273,44 @@ impl Db {
         Ok(())
     }
 
+    /// Borra una carpeta raíz (sin tocar los archivos del disco).
+    pub fn borrar_raiz(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM raices WHERE id = ?", params![id])?;
+        Ok(())
+    }
+
+    /// Quita del catálogo todo lo que esté dentro de esa ruta.
+    /// Devuelve cuántos títulos se quitaron; los archivos no se tocan.
+    pub fn borrar_media_de_ruta(&self, raiz: &str) -> Result<usize> {
+        let base = raiz
+            .trim()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        if base.is_empty() {
+            return Ok(0);
+        }
+        let barra = format!("{}\\", base);
+        let barra_unix = format!("{}/", base);
+        let mut stmt = self.conn.prepare("SELECT id, ruta FROM media")?;
+        let filas = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let mut quitados = 0usize;
+        for (id, ruta) in filas {
+            let r = ruta.to_lowercase();
+            if r == base || r.starts_with(&barra) || r.starts_with(&barra_unix) {
+                self.conn
+                    .execute("DELETE FROM media WHERE id = ?", params![id])?;
+                quitados += 1;
+            }
+        }
+        Ok(quitados)
+    }
+
     /// items: (media_id, titulo, ruta, peso)
     pub fn crear_pedido(
         &self,

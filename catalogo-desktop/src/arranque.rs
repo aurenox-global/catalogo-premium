@@ -65,6 +65,7 @@ pub fn aviso(titulo: &str, texto: &str) {
     eprintln!("{}: {}", titulo, texto);
 }
 
+
 /// Instala el gancho de pánico: guarda el error y lo muestra.
 pub fn instalar() {
     let anterior = std::panic::take_hook();
