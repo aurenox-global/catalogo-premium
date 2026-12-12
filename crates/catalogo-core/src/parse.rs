@@ -154,9 +154,63 @@ fn limpiar(texto: &str) -> String {
 
 /// Busca un póster en la carpeta (nombre exacto conocido o primera imagen).
 pub fn buscar_portada(carpeta: &Path) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(carpeta).ok()?;
+    // Primero la propia carpeta, luego sus subcarpetas: en las series la
+    // portada suele estar dentro de la temporada.
+    if let Some(p) = portada_en(carpeta) {
+        return Some(p);
+    }
+    let mut nivel1: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(carpeta) {
+        for e in rd.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                nivel1.push(e.path());
+            }
+        }
+    }
+    for d in &nivel1 {
+        if let Some(p) = portada_en(d) {
+            return Some(p);
+        }
+    }
+    for d in &nivel1 {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    if let Some(p) = portada_en(&e.path()) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn portada_en_subcarpeta() {
+        let base = std::env::temp_dir().join("catalogo_prueba_portada");
+        let _ = std::fs::remove_dir_all(&base);
+        let temp = base.join("Temporada 1");
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("poster.jpg"), b"x").unwrap();
+        std::fs::write(temp.join("cap1.mp4"), b"x").unwrap();
+        assert!(buscar_portada(&base).is_some(), "debe encontrar la portada dentro de la temporada");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Imagen de portada dentro de una carpeta concreta (sin bajar más).
+fn portada_en(dir: &Path) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
     let mut candidatos: Vec<std::path::PathBuf> = Vec::new();
     for e in entries.flatten() {
+        if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
         let nombre = e.file_name().to_string_lossy().to_lowercase();
         if es_portada(&nombre) {
             return Some(e.path());

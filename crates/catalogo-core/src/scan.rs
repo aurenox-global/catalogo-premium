@@ -49,8 +49,12 @@ pub fn scan_dir(
         let genero = detectar_genero(&carpeta.display().to_string(), None)
             .or_else(|| detectar_genero(&nombre, Some(genero_defecto)))
             .unwrap_or_else(|| genero_defecto.to_string());
-        let portada = buscar_portada(&carpeta).map(|p| p.display().to_string());
         let ruta = carpeta.display().to_string();
+        // Si ya está, no se recalculan portada ni peso (mucho más rápido).
+        if db.ruta_existe(&ruta) {
+            continue;
+        }
+        let portada = buscar_portada(&carpeta).map(|p| p.display().to_string());
         let peso = peso_carpeta(&carpeta);
 
         match db.agregar_media(

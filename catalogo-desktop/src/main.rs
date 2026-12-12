@@ -896,10 +896,9 @@ impl App {
                     if nr != m.ruta {
                         let _ = d.set_ruta(m.id, &nr);
                     }
-                    let peso = peso_carpeta(Path::new(&nr));
-                    if peso != m.peso {
-                        let _ = d.set_peso(m.id, peso);
-                    }
+                    // El peso se calcula al escanear la carpeta, no en cada
+                    // arranque: recorrer cientos de carpetas al abrir hacía
+                    // que la app tardara y calentara la CPU.
                 }
             }
         }
@@ -1148,6 +1147,18 @@ impl App {
         for r in raices {
             if let Ok(s) = scan_dir(db, Path::new(&r.ruta), &r.categoria, r.genero.as_deref()) {
                 total += s.nuevos;
+            }
+        }
+        // Portadas que falten, incluidas las que están dentro de subcarpetas.
+        if let Ok(lista) = db.media() {
+            for m in lista {
+                if m.imagen.is_none() {
+                    if let Some(p) =
+                        catalogo_core::parse::buscar_portada(Path::new(&m.ruta))
+                    {
+                        let _ = db.set_imagen(m.id, &p.display().to_string());
+                    }
+                }
             }
         }
         self.estado = format!("Actualizado: {total} nuevos.");
@@ -1747,6 +1758,7 @@ impl eframe::App for App {
                 })
                 .cloned()
                 .collect();
+            let total_filtrado = items.len();
             if !self.es_premium() {
                 items.truncate(DEMO_MAX);
             }
@@ -1758,6 +1770,19 @@ impl eframe::App for App {
                     ui.label("Pulsa + Añadir carpeta y elige dónde tienes las películas.");
                 });
                 return;
+            }
+
+            if total_filtrado > items.len() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
+                        items.len(),
+                        total_filtrado
+                    ))
+                    .size(11.0)
+                    .color(paleta(tema_actual()).aviso),
+                );
+                ui.add_space(4.0);
             }
 
             ui.horizontal(|ui| {

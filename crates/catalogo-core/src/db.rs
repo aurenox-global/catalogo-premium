@@ -268,6 +268,13 @@ impl Db {
         Ok(())
     }
 
+    /// true si esa ruta ya está en el catálogo.
+    pub fn ruta_existe(&self, ruta: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM media WHERE ruta = ?", params![ruta], |_| Ok(()))
+            .is_ok()
+    }
+
     pub fn borrar_media(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM media WHERE id = ?", params![id])?;
         Ok(())
@@ -381,6 +388,12 @@ impl Db {
     pub fn set_raiz_ruta(&self, id: i64, ruta: &str) -> Result<()> {
         self.conn
             .execute("UPDATE raices SET ruta = ? WHERE id = ?", params![ruta, id])?;
+        Ok(())
+    }
+
+    pub fn set_imagen(&self, id: i64, imagen: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE media SET imagen = ? WHERE id = ?", params![imagen, id])?;
         Ok(())
     }
 
