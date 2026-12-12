@@ -537,24 +537,30 @@ fn icono_ventana() -> std::sync::Arc<egui::IconData> {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    arranque::instalar();
-    arranque::log(&format!("--- main: inicio v{} ---", catalogo_core::VERSION));
-    let opciones = eframe::NativeOptions {
+/// Opciones comunes de la ventana.
+fn opciones_ventana() -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([900.0, 520.0])
             .with_title("Catálogo Premium")
             .with_icon(icono_ventana()),
         ..Default::default()
-    };
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    arranque::instalar();
+    arranque::log(&format!("--- main: inicio v{} ---", catalogo_core::VERSION));
+
     let resultado = eframe::run_native(
         "CatalogoPremium",
-        opciones,
+        opciones_ventana(),
         Box::new(|cc| Ok(Box::new(App::nuevo(cc)))),
     );
+
     if let Err(e) = &resultado {
-        arranque::log(&format!("main: no se pudo abrir la ventana: {:?}", e));
+        arranque::log(&format!("main: fallo la ventana: {:?}", e));
         arranque::aviso(
             "Catálogo Premium",
             &mensaje_error_ventana(&format!("{:?}", e)),
