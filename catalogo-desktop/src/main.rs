@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use sysinfo::Disks;
 
 const TRIAL_DIAS: i64 = 2;
-const DEMO_MAX: usize = 12;
+const DEMO_MAX: usize = 30;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -2427,7 +2427,7 @@ capitulos={}
                         ui.colored_label(p.error, "La prueba terminó. Activa tu licencia.");
                     }
                     ui.add_space(4.0);
-                    ui.label("Pega aquí la clave que te envió el vendedor:");
+                    ui.label("Pega aquí la clave que te envió el vendedor, o importa el archivo:");
                     ui.add(
                         egui::TextEdit::multiline(&mut self.clave_input)
                             .desired_rows(3)
@@ -2436,7 +2436,7 @@ capitulos={}
                     if ui.button("ACTIVAR").clicked() {
                         self.activar_clave();
                     }
-                    if ui.button("📂 Cargar license.key…").clicked() {
+                    if ui.button("📂 Importar licencia desde archivo…").clicked() {
                         pedir_archivo = true;
                     }
                 }
@@ -2453,7 +2453,8 @@ capitulos={}
 
         if pedir_archivo {
             if let Some(ruta) = rfd::FileDialog::new()
-                .add_filter("Licencia", &["key"])
+                .add_filter("Licencia", &["key", "txt", "lic"])
+                .add_filter("Todos los archivos", &["*"])
                 .pick_file()
             {
                 match std::fs::read_to_string(&ruta) {
