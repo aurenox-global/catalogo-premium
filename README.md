@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.2.1)
+# Catálogo Rust (v0.3.83)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -16,6 +16,14 @@ generador de licencias y (en curso) app Android.
     cargo build --release
 
 El binario de escritorio queda en target/release/Catalogo (o Catalogo.exe).
+
+Para PC de 32 bits (Windows x86), instala el target y compila:
+
+    rustup target add i686-pc-windows-gnu
+    cargo build --release --target i686-pc-windows-gnu
+
+El resultado es target/i686-pc-windows-gnu/release/Catalogo.exe.
+Se sella aparte y se distribuye como Catalogo32.exe + Catalogo32.sig.
 
 En Windows, para que no abra consola, compilar en release (ya lleva
 windows_subsystem = "windows").

@@ -673,7 +673,7 @@ fun Buscador(valor: String, onChange: (String) -> Unit) {
     )
 }
 
-val CATEGORIAS_FIJAS = listOf("Todas", "Peliculas", "Series", "Novelas", "Show", "Reality Show")
+val CATEGORIAS_FIJAS = listOf("Todas", "Peliculas", "Series", "Novelas", "Show", "Reality Show", "Anime", "Animados")
 
 val GENEROS_FIJOS = listOf(
     "Accion Peleas", "Terror Tiburon", "Series Coreanas", "Series Juveniles",

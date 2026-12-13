@@ -80,7 +80,7 @@ impl Precios {
             self.novelas
         } else if c.starts_with("reality") {
             self.reality
-        } else if c.starts_with("serie") {
+        } else if c.starts_with("serie") || c.starts_with("anime") || c.starts_with("animad") {
             self.series
         } else if c.starts_with("show") {
             self.show

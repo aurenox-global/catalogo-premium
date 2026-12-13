@@ -7,6 +7,7 @@ mod arranque;
 mod bitacora;
 mod guardia;
 mod monitor;
+mod portadas;
 mod precios;
 mod telefono;
 mod tray;
@@ -17,7 +18,7 @@ use catalogo_core::db::{Copia, Db, MediaItem, Pedido, PedidoItem};
 use usb::{Entrada, Unidad};
 use catalogo_core::license::{verify_for_machine, verifying_key_from_b64, Plan};
 use catalogo_core::machine;
-use catalogo_core::scan::{normalizar_ruta, peso_carpeta};
+use catalogo_core::scan::normalizar_ruta;
 use catalogo_core::scan_dir;
 use catalogo_core::server::{iniciar, token_nuevo};
 use precios::{Modo, Precios};
@@ -779,6 +780,9 @@ struct App {
     copia: Option<Arc<Mutex<CopiaEstado>>>,
     mostrar_categoria: bool,
     categoria_nueva: String,
+    anio_filtro: String,
+    portadas: portadas::Portadas,
+    scan_rx: Option<std::sync::mpsc::Receiver<Result<catalogo_core::scan::ScanStats, String>>>,
     zoom: f32,
     rect_barra: Option<egui::Rect>,
     compacto_barra: bool,
@@ -1051,6 +1055,9 @@ impl App {
             visor: None,
             zoom_visor: 1.0,
             categoria_nueva: "Peliculas".into(),
+            anio_filtro: "Todos".into(),
+            portadas: portadas::Portadas::nuevo(),
+            scan_rx: None,
             carpeta_pendiente: None,
             confirmar_cierre: false,
             cerrar_de_verdad: false,
@@ -1120,6 +1127,20 @@ impl App {
         }
     }
 
+    fn elegir_carpeta(&mut self, categoria: &str) {
+        if self.scan_rx.is_some() {
+            self.estado = "Espera a que termine el escaneo actual.".into();
+            return;
+        }
+        self.categoria_nueva = categoria.to_string();
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.carpeta_input = dir.display().to_string();
+            self.carpeta_pendiente = Some(dir);
+            self.mostrar_carpeta = false;
+            self.mostrar_categoria = true;
+        }
+    }
+
     fn anadir_carpeta(&mut self, ruta: &Path, categoria: &str) {
         let Some(db) = &self.db else { return };
         let ruta_txt = ruta.display().to_string();
@@ -1127,42 +1148,72 @@ impl App {
             self.estado = format!("Error al guardar la carpeta: {e}");
             return;
         }
-        match scan_dir(db, ruta, categoria, None) {
-            Ok(s) => {
-                self.estado = format!(
-                    "Escaneadas {} carpetas, {} nuevas.",
-                    s.carpetas, s.nuevos
-                );
-                self.recargar();
-            }
-            Err(e) => self.estado = format!("Error al escanear: {e}"),
+        if self.scan_rx.is_some() {
+            self.estado = "Ya hay un escaneo en curso.".into();
+            return;
         }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db_ruta = ruta_db().display().to_string();
+        let ruta = ruta.to_path_buf();
+        let categoria = categoria.to_string();
+        let _ = std::thread::Builder::new()
+            .name("escaneo-carpeta".into())
+            .spawn(move || {
+                let res = match Db::open(&db_ruta) {
+                    Ok(d) => scan_dir(&d, &ruta, &categoria, None).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send(res);
+            });
+        self.scan_rx = Some(rx);
+        self.estado = "Escaneando la carpeta en segundo plano…".into();
     }
 
     fn reescanear(&mut self) {
-        let (Some(db), raices) = (&self.db, self.db.as_ref().and_then(|d| d.raices().ok()).unwrap_or_default()) else {
+        if self.db.is_none() {
             return;
-        };
-        let mut total = 0usize;
-        for r in raices {
-            if let Ok(s) = scan_dir(db, Path::new(&r.ruta), &r.categoria, r.genero.as_deref()) {
-                total += s.nuevos;
-            }
         }
-        // Portadas que falten, incluidas las que están dentro de subcarpetas.
-        if let Ok(lista) = db.media() {
-            for m in lista {
-                if m.imagen.is_none() {
-                    if let Some(p) =
-                        catalogo_core::parse::buscar_portada(Path::new(&m.ruta))
-                    {
-                        let _ = db.set_imagen(m.id, &p.display().to_string());
+        if self.scan_rx.is_some() {
+            self.estado = "Ya hay un escaneo en curso.".into();
+            return;
+        }
+        let raices = self.db.as_ref().and_then(|d| d.raices().ok()).unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db_ruta = ruta_db().display().to_string();
+        let _ = std::thread::Builder::new()
+            .name("rescaneo".into())
+            .spawn(move || {
+                let mut total = catalogo_core::scan::ScanStats::default();
+                let res = (|| -> Result<(), String> {
+                    let db = Db::open(&db_ruta).map_err(|e| e.to_string())?;
+                    for r in &raices {
+                        if let Ok(s) = scan_dir(
+                            &db,
+                            Path::new(&r.ruta),
+                            &r.categoria,
+                            r.genero.as_deref(),
+                        ) {
+                            total.carpetas += s.carpetas;
+                            total.nuevos += s.nuevos;
+                            total.errores += s.errores;
+                        }
                     }
-                }
-            }
-        }
-        self.estado = format!("Actualizado: {total} nuevos.");
-        self.recargar();
+                    // Portadas que falten, incluidas las de subcarpetas.
+                    if let Ok(lista) = db.media() {
+                        for m in lista {
+                            if m.imagen.is_none() {
+                                if let Some(p) = catalogo_core::parse::buscar_portada(Path::new(&m.ruta)) {
+                                    let _ = db.set_imagen(m.id, &p.display().to_string());
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                let _ = tx.send(res.map(|_| total));
+            });
+        self.scan_rx = Some(rx);
+        self.estado = "Actualizando el catálogo en segundo plano…".into();
     }
 
     fn activar_clave(&mut self) {
@@ -1426,6 +1477,43 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmar_cierre = true;
         }
+        // Tecla +: elegir una carpeta del explorador para la categoría actual.
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| {
+                i.key_pressed(egui::Key::Plus)
+                    || (i.modifiers.shift && i.key_pressed(egui::Key::Equals))
+            })
+        {
+            let cat = if self.categoria_filtro == "Todas" {
+                "Peliculas".to_string()
+            } else {
+                self.categoria_filtro.clone()
+            };
+            self.elegir_carpeta(&cat);
+        }
+        self.portadas.procesar(ctx);
+        if self.portadas.pendientes() > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        if let Some(rx) = self.scan_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(s)) => {
+                    self.estado = format!(
+                        "Escaneo terminado: {} carpetas, {} nuevos, {} errores.",
+                        s.carpetas, s.nuevos, s.errores
+                    );
+                    self.recargar();
+                }
+                Ok(Err(e)) => self.estado = format!("Error al escanear: {e}"),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.scan_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.estado = "El escaneo se interrumpió.".into();
+                }
+            }
+        }
         if let Some(rx) = self.monitor_rx.take() {
             let mut seguir = true;
             loop {
@@ -1670,18 +1758,10 @@ impl eframe::App for App {
                         {
                             self.mostrar_licencia = true;
                         }
-                        ui.add_space(14.0);
-                        let mut fin_pestanas = ui.cursor().left();
-                        for cat in ["Peliculas", "Series", "Novelas", "Show", "Reality Show"] {
-                            if pestana(ui, cat, self.categoria_filtro == cat) {
-                                self.categoria_filtro = cat.to_string();
-                            }
-                            fin_pestanas = ui.cursor().left();
-                            ui.add_space(6.0);
-                        }
+                        ui.add_space(10.0);
                         let ancho_grupo = 348.0;
                         let x_grupo = pill.right() - 16.0 - ancho_grupo;
-                        ui.add_space((x_grupo - fin_pestanas).max(10.0));
+                        ui.add_space((x_grupo - ui.cursor().left()).max(10.0));
                         let rect_grupo = egui::Rect::from_min_max(
                             egui::pos2(pill.right() - 16.0 - ancho_grupo, zona.top()),
                             egui::pos2(pill.right() - 16.0, zona.bottom()),
@@ -1748,22 +1828,53 @@ impl eframe::App for App {
             }
 
             let filtro = self.busqueda.to_lowercase();
-            let mut items: Vec<MediaItem> = self
+            // Solo se guardan índices: clonar miles de fichas cada frame era
+            // una de las causas de que la UI fuera lenta.
+            let base: Vec<usize> = self
                 .items
                 .iter()
-                .filter(|m| {
+                .enumerate()
+                .filter(|(_, m)| {
                     (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
                         && (self.genero_filtro == "Todos" || m.genero == self.genero_filtro)
                         && (self.categoria_filtro == "Todas" || m.categoria == self.categoria_filtro)
                 })
-                .cloned()
+                .map(|(i, _)| i)
                 .collect();
-            let total_filtrado = items.len();
+            let mut anios: Vec<i32> = base
+                .iter()
+                .filter_map(|i| self.items[*i].anio)
+                .collect();
+            anios.sort_unstable();
+            anios.dedup();
+            if self.anio_filtro != "Todos" && self.anio_filtro != "Sin año" {
+                let sigue = self
+                    .anio_filtro
+                    .parse::<i32>()
+                    .map(|a| anios.contains(&a))
+                    .unwrap_or(false);
+                if !sigue {
+                    self.anio_filtro = "Todos".into();
+                }
+            }
+            let hay_sin_anio = base.iter().any(|i| self.items[*i].anio.is_none());
+            let mut idx: Vec<usize> = base
+                .into_iter()
+                .filter(|i| match self.anio_filtro.as_str() {
+                    "Todos" => true,
+                    "Sin año" => self.items[*i].anio.is_none(),
+                    otro => self.items[*i]
+                        .anio
+                        .map(|a| a.to_string() == otro)
+                        .unwrap_or(false),
+                })
+                .collect();
+            let total_filtrado = idx.len();
             if !self.es_premium() {
-                items.truncate(DEMO_MAX);
+                idx.truncate(DEMO_MAX);
             }
 
-            if items.is_empty() {
+            if idx.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
                     ui.label(egui::RichText::new("Todavía no hay nada en el catálogo.").size(18.0));
@@ -1772,11 +1883,11 @@ impl eframe::App for App {
                 return;
             }
 
-            if total_filtrado > items.len() {
+            if total_filtrado > idx.len() {
                 ui.label(
                     egui::RichText::new(format!(
                         "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
-                        items.len(),
+                        idx.len(),
                         total_filtrado
                     ))
                     .size(11.0)
@@ -1789,6 +1900,44 @@ impl eframe::App for App {
                 if chip(ui, "Todas", self.categoria_filtro == "Todas") {
                     self.categoria_filtro = "Todas".to_string();
                 }
+                // Las 7 principales caben en una fila; el resto va en "Más".
+                for c in catalogo_core::parse::CATEGORIAS.iter().take(7) {
+                    if chip(ui, c, self.categoria_filtro == *c) {
+                        self.categoria_filtro = (*c).to_string();
+                    }
+                }
+                let extras = &catalogo_core::parse::CATEGORIAS[7..];
+                let en_extras = extras.contains(&self.categoria_filtro.as_str());
+                let etiqueta = if en_extras {
+                    self.categoria_filtro.clone()
+                } else {
+                    "Más".to_string()
+                };
+                egui::ComboBox::from_id_salt("cats_extra")
+                    .selected_text(egui::RichText::new(etiqueta).size(12.0).color(t_tenue()))
+                    .show_ui(ui, |ui| {
+                        for c in extras {
+                            ui.selectable_value(&mut self.categoria_filtro, c.to_string(), *c);
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                let etiqueta_anio = if self.anio_filtro == "Todos" {
+                    "Todos los años".to_string()
+                } else {
+                    self.anio_filtro.clone()
+                };
+                egui::ComboBox::from_id_salt("anio_pill")
+                    .selected_text(egui::RichText::new(etiqueta_anio).size(12.0).color(t_tenue()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.anio_filtro, "Todos".to_string(), "Todos los años");
+                        for a in anios.iter().rev() {
+                            ui.selectable_value(&mut self.anio_filtro, a.to_string(), a.to_string());
+                        }
+                        if hay_sin_anio {
+                            ui.selectable_value(&mut self.anio_filtro, "Sin año".to_string(), "Sin año");
+                        }
+                    });
                 ui.add_space(8.0);
                 let etiqueta = if self.genero_filtro == "Todos" {
                     "Todos los géneros".to_string()
@@ -1813,31 +1962,54 @@ impl eframe::App for App {
                 }
                 ui.add_space(12.0);
                 ui.label(
-                    egui::RichText::new(format!("{} títulos", items.len()))
+                    egui::RichText::new(format!("{} títulos", idx.len()))
                         .size(11.0)
                         .color(t_tenue()),
                 );
             });
+            if self.scan_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(&self.estado)
+                            .size(11.0)
+                            .color(paleta(tema_actual()).aviso),
+                    );
+                });
+            }
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let ancho_disp = ui.available_width();
-                // Sin zoom: 10 portadas por fila. Con el zoom al maximo: 5.
-                let objetivo = (10.0 / self.zoom.max(0.7)).floor().max(1.0) as usize;
-                let caben = (((ancho_disp + 14.0) / 100.0).floor() as usize).max(1);
-                let cols = objetivo.min(caben).clamp(1, 10);
-                let ancho = ((ancho_disp - (cols as f32 - 1.0) * 14.0) / cols as f32).max(96.0);
-                egui::Grid::new("rejilla")
-                    .num_columns(cols)
-                    .spacing([14.0, 18.0])
-                    .show(ui, |ui| {
-                        for (i, item) in items.iter().enumerate() {
-                            self.tarjeta(ui, item, ancho);
-                            if (i + 1) % cols == 0 {
-                                ui.end_row();
+            let ancho_disp = (ui.available_width() - 12.0).max(200.0);
+            // Sin zoom: 10 portadas por fila. Con el zoom al maximo: 5.
+            let objetivo = (10.0 / self.zoom.max(0.7)).floor().max(1.0) as usize;
+            let caben = (((ancho_disp + 14.0) / 100.0).floor() as usize).max(1);
+            let cols = objetivo.min(caben).clamp(1, 10);
+            let ancho = ((ancho_disp - (cols as f32 - 1.0) * 14.0) / cols as f32).max(96.0);
+            let alto_img = (ancho * 1.50).max(140.0);
+            let alto_total = alto_img + 64.0;
+            let filas = (idx.len() + cols - 1) / cols;
+            // Solo se dibujan las filas visibles: con miles de títulos esto
+            // mantiene la respuesta fluida incluso en PCs de 32 bits.
+            egui::ScrollArea::vertical().show_rows(
+                ui,
+                alto_total + 18.0,
+                filas,
+                |ui, rango| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for fila in rango {
+                        ui.horizontal(|ui| {
+                            for c in 0..cols {
+                                let k = fila * cols + c;
+                                if k >= idx.len() {
+                                    break;
+                                }
+                                let item = self.items[idx[k]].clone();
+                                self.tarjeta(ui, &item, ancho);
                             }
-                        }
-                    });
-            });
+                        });
+                        ui.add_space(18.0);
+                    }
+                },
+            );
         });
 
         if self.mostrar_licencia {
@@ -2045,14 +2217,10 @@ impl App {
             egui::vec2(ancho_carta - 12.0, alto_img - 12.0),
         );
         if let Some(imagen) = &item.imagen {
-            let uri = format!("file://{}", imagen.replace('\\', "/"));
+            self.portadas.solicitar(imagen);
             let mut pintada = false;
-            if let Ok(egui::load::TexturePoll::Ready { texture }) = ui.ctx().try_load_texture(
-                &uri,
-                egui::TextureOptions::LINEAR,
-                egui::load::SizeHint::default(),
-            ) {
-                let tam = texture.size;
+            if let Some(texture) = self.portadas.texture(imagen) {
+                let tam = texture.size_vec2();
                 let rel_img = tam.x / tam.y.max(1.0);
                 let rel_rect = zona_img.width() / zona_img.height().max(1.0);
                 let uv = if rel_img > rel_rect {
@@ -2074,7 +2242,7 @@ impl App {
                         egui::CornerRadius::same(14),
                         egui::Color32::WHITE,
                     )
-                    .with_texture(texture.id, uv),
+                    .with_texture(texture.id(), uv),
                 );
                 pintada = true;
             }
@@ -2571,13 +2739,13 @@ capitulos={}
                     );
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for c in ["Peliculas", "Series", "Novelas", "Show", "Reality Show", "Musica", "Documentales", "Infantil"] {
+                ui.horizontal_wrapped(|ui| {
+                    for c in catalogo_core::parse::CATEGORIAS {
                         if ui
-                            .selectable_label(self.categoria_nueva == c, c)
+                            .selectable_label(self.categoria_nueva == *c, *c)
                             .clicked()
                         {
-                            self.categoria_nueva = c.to_string();
+                            self.categoria_nueva = (*c).to_string();
                         }
                     }
                 });
@@ -5597,7 +5765,7 @@ capitulos={}
                                 });
                             ui.label(
                                 egui::RichText::new(
-                                    "Series, Novelas, Show y Reality se cobran por capítulo: el precio se multiplica por los capítulos que copies. Las películas se cobran por título.",
+                                    "Series, Anime, Animados, Novelas, Show y Reality se cobran por capítulo: el precio se multiplica por los capítulos que copies. Las películas se cobran por título.",
                                 )
                                 .size(10.0)
                                 .color(t_tenue()),

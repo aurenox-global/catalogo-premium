@@ -1,5 +1,5 @@
-param([string]$Salida = "C:\Users\zota\AppData\Local\Temp\cat.png")
-$p = Get-Process Catalogo -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending | Select-Object -First 1
+param([string]$Salida = "C:\Users\zota\AppData\Local\Temp\cat.png", [string]$Proceso = "Catalogo")
+$p = Get-Process $Proceso -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending | Select-Object -First 1
 if (-not $p) { Write-Output "no corre"; exit }
 Add-Type @"
 using System;

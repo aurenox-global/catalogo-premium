@@ -2,6 +2,20 @@
 
 use std::path::Path;
 
+/// Categorías que puede tener una carpeta del catálogo.
+pub const CATEGORIAS: &[&str] = &[
+    "Peliculas",
+    "Series",
+    "Novelas",
+    "Show",
+    "Reality Show",
+    "Anime",
+    "Animados",
+    "Musica",
+    "Documentales",
+    "Infantil",
+];
+
 pub const GENEROS: &[&str] = &[
     "Accion Peleas", "Terror Tiburon", "Series Coreanas", "Series Juveniles",
     "Suspenso y Thriller", "Policial y Crimen", "Brasileñas Colombianas",
