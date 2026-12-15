@@ -267,11 +267,43 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
         val texto = res.contents
         Registro.add("QR leido: " + (texto ?: "(vacio)"))
         if (!texto.isNullOrBlank()) {
-            val url = normalizarUrl(texto)
-            servidor = url
-            prefs.servidor = url
-            aviso = "Conectando con " + url
-            recargar()
+            // El QR nuevo trae varias direcciones (CATALOGO1|url1|url2|...).
+            val candidatos = if (texto.startsWith("CATALOGO1|")) {
+                texto.removePrefix("CATALOGO1|").split("|")
+                    .map { normalizarUrl(it) }.filter { it.isNotBlank() }
+            } else {
+                listOf(normalizarUrl(texto))
+            }
+            if (candidatos.isNotEmpty()) {
+                servidor = candidatos[0]
+                prefs.servidor = candidatos[0]
+                aviso = "Conectando…"
+                cargando = true
+                error = ""
+                scope.launch {
+                    var ok = false
+                    var ultimoError = ""
+                    for (u in candidatos) {
+                        Registro.add("Probando " + u)
+                        val r = withContext(Dispatchers.IO) { Api.cargar(u) }
+                        if (r.second.isBlank()) {
+                            servidor = u
+                            prefs.servidor = u
+                            catalogo = r.first
+                            aviso = "Conectado a " + u
+                            ok = true
+                            break
+                        } else {
+                            ultimoError = r.second
+                        }
+                    }
+                    cargando = false
+                    if (!ok) {
+                        error = ultimoError.ifBlank { "No se pudo conectar con el PC" }
+                        aviso = "No se pudo conectar. Revisa que estén en la misma WiFi."
+                    }
+                }
+            }
         }
     }
 
@@ -297,6 +329,28 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
             .sorted()
             .forEach { lista.add(it) }
         lista
+    }
+
+    // Al abrir un título, si falta la reseña y el teléfono tiene internet,
+    // se completa con Wikipedia (la PC también las envía cuando las tiene).
+    LaunchedEffect(seleccion?.id) {
+        val actual = seleccion ?: return@LaunchedEffect
+        if (actual.sinopsis.isBlank()) {
+            val esPeli = actual.categoria.equals("Peliculas", true) ||
+                actual.categoria.equals("Documentales", true)
+            val info = withContext(Dispatchers.IO) {
+                runCatching { Api.infoWikipedia(actual.titulo, actual.anio, esPeli) }.getOrNull()
+            }
+            if (info != null) {
+                val nuevo = actual.copy(
+                    sinopsis = info.sinopsis,
+                    elenco = info.elenco,
+                    portada = actual.portada ?: info.portada
+                )
+                catalogo = catalogo.map { if (it.id == nuevo.id) nuevo else it }
+                if (seleccion?.id == nuevo.id) seleccion = nuevo
+            }
+        }
     }
 
     LaunchedEffect(categorias) {
@@ -803,10 +857,24 @@ fun Tarjeta(
                     modifier = Modifier.fillMaxWidth().height(210.dp)
                 )
             } else {
+                val tono = ((item.titulo.hashCode() and 0x7fffffff) % 360).toFloat()
+                val fondo = Color.hsv(tono, 0.42f, 0.34f)
+                val iniciales = item.titulo.split(" ")
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .mapNotNull { w -> w.firstOrNull { ch -> ch.isLetterOrDigit() }?.uppercaseChar() }
+                    .joinToString("")
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(210.dp).background(Panel2),
+                    modifier = Modifier.fillMaxWidth().height(210.dp).background(fondo),
                     contentAlignment = Alignment.Center
-                ) { Text("🎞", fontSize = 28.sp, color = Tenue) }
+                ) {
+                    Text(
+                        iniciales.ifBlank { "🎞" },
+                        fontSize = if (iniciales.isBlank()) 28.sp else 42.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Texto.copy(alpha = 0.85f)
+                    )
+                }
             }
             Row(
                 modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
@@ -865,6 +933,24 @@ fun Detalle(
         Text(item.titulo, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(meta(item) + " · " + fmtPeso(item.peso), color = Tenue, fontSize = 13.sp)
+        if (item.sinopsis.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text("Sinopsis", color = Morado, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(item.sinopsis, color = Texto, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        if (item.elenco.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text("Elenco", color = Morado, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(item.elenco, color = Texto, fontSize = 13.sp, lineHeight = 18.sp)
+        } else if (item.sinopsis.isBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Sin reseña todavía. Conéctate a internet o al catálogo del PC para actualizarla.",
+                color = Tenue, fontSize = 12.sp
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Button(
             onClick = onToggle,

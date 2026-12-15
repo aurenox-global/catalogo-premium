@@ -15,6 +15,9 @@ pub struct MediaItem {
     pub temporada: Option<i32>,
     pub subcategoria: Option<String>,
     pub peso: i64,
+    pub sinopsis: String,
+    pub elenco: String,
+    pub meta_estado: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +90,11 @@ impl Db {
                 temporada INTEGER,
                 subcategoria TEXT,
                 agregado REAL,
-                peso INTEGER DEFAULT 0
+                peso INTEGER DEFAULT 0,
+                sinopsis TEXT DEFAULT '',
+                elenco TEXT DEFAULT '',
+                meta_estado INTEGER DEFAULT 0,
+                meta_buscado REAL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS raices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,7 +142,13 @@ impl Db {
                 peso INTEGER
             );",
         )?;
-        let columnas = [("peso", "INTEGER DEFAULT 0")];
+        let columnas = [
+            ("peso", "INTEGER DEFAULT 0"),
+            ("sinopsis", "TEXT DEFAULT ''"),
+            ("elenco", "TEXT DEFAULT ''"),
+            ("meta_estado", "INTEGER DEFAULT 0"),
+            ("meta_buscado", "REAL DEFAULT 0"),
+        ];
         let existentes: Vec<String> = self
             .conn
             .prepare("PRAGMA table_info(media)")?
@@ -221,12 +234,15 @@ impl Db {
             temporada: row.get(7)?,
             subcategoria: row.get(8)?,
             peso: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+            sinopsis: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+            elenco: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            meta_estado: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
         })
     }
 
     pub fn media(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado
              FROM media ORDER BY titulo COLLATE NOCASE",
         )?;
         let items = stmt
@@ -394,6 +410,15 @@ impl Db {
     pub fn set_imagen(&self, id: i64, imagen: &str) -> Result<()> {
         self.conn
             .execute("UPDATE media SET imagen = ? WHERE id = ?", params![imagen, id])?;
+        Ok(())
+    }
+
+    /// Guarda la reseña y el elenco obtenidos de internet.
+    pub fn set_meta(&self, id: i64, sinopsis: &str, elenco: &str, estado: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media SET sinopsis = ?, elenco = ?, meta_estado = ?, meta_buscado = ? WHERE id = ?",
+            params![sinopsis, elenco, estado, now(), id],
+        )?;
         Ok(())
     }
 

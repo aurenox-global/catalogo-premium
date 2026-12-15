@@ -36,7 +36,7 @@ pub fn iniciar(tx: Sender<Vec<Nuevo>>) {
         let mut previo: HashSet<(String, u64)> = HashSet::new();
         let mut primera = true;
         loop {
-            std::thread::sleep(Duration::from_secs(20));
+            std::thread::sleep(Duration::from_secs(60));
             let mut actual: HashSet<(String, u64)> = HashSet::new();
             let mut mapa: Vec<(String, PathBuf)> = Vec::new();
             for u in crate::usb::unidades() {

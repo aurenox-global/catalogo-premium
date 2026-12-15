@@ -5,6 +5,7 @@
 
 mod arranque;
 mod bitacora;
+mod enriquecer;
 mod guardia;
 mod monitor;
 mod portadas;
@@ -325,7 +326,11 @@ fn icono_usb(ui: &mut egui::Ui) -> egui::Response {
 
 fn boton_usuarios(ui: &mut egui::Ui, premium: bool, pendientes: usize) -> bool {
     let etiqueta = if premium { "Usuarios" } else { "Activar" };
-    let resp = pill(ui, etiqueta, true);
+    let resp = pill(ui, etiqueta, true).on_hover_text(if premium {
+        "Pedidos recibidos de los teléfonos"
+    } else {
+        "Activar licencia"
+    });
     if premium && pendientes > 0 {
         let texto = if pendientes > 99 {
             "99+".to_string()
@@ -380,7 +385,7 @@ fn chip(ui: &mut egui::Ui, texto: &str, activo: bool) -> bool {
     ui.painter().rect_filled(rect, 999.0, bg);
     ui.painter()
         .galley(rect.center() - gal.size() * 0.5, gal, fg);
-    resp.clicked()
+    resp.on_hover_text(format!("Filtrar por: {}", texto)).clicked()
 }
 
 fn pill_naranja(ui: &mut egui::Ui, texto: &str) -> egui::Response {
@@ -443,6 +448,12 @@ fn pill(ui: &mut egui::Ui, texto: &str, relleno: bool) -> egui::Response {
     ui.painter()
         .galley(rect.center() - gal.size() * 0.5, gal, fg);
     resp
+}
+
+fn icono_t(ui: &mut egui::Ui, texto: &str, ayuda: &str) -> egui::Response {
+    icono(ui, texto)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(ayuda)
 }
 
 fn icono(ui: &mut egui::Ui, texto: &str) -> egui::Response {
@@ -792,6 +803,8 @@ struct App {
     confirmar_cierre: bool,
     cerrar_de_verdad: bool,
     url_movil: String,
+    urls_movil: Vec<String>,
+    meta_rx: Option<std::sync::mpsc::Receiver<enriquecer::Cambio>>,
     negocio: String,
     maquina: String,
     tema: Tema,
@@ -847,7 +860,18 @@ impl App {
             }
         }
 
-        let db = Db::open(&ruta_db().display().to_string()).ok();
+        migrar_datos_portables();
+        let db = match Db::open(&ruta_db().display().to_string()) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                arranque::log(&format!("app: base de datos no se pudo abrir: {e}"));
+                // Base dañada (p. ej. corte de luz o antivirus): se aparta y se
+                // crea una nueva para que la app vuelva a abrir sin reinstalar.
+                let dañada = ruta_db().with_extension("db.danada");
+                let _ = std::fs::rename(ruta_db(), &dañada);
+                Db::open(&ruta_db().display().to_string()).ok()
+            }
+        };
         arranque::log(if db.is_some() {
             "app: base de datos abierta"
         } else {
@@ -879,7 +903,7 @@ impl App {
         aplicar_estilo(&cc.egui_ctx, tema);
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
         let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
-        let abrir_licencia = std::env::args().any(|a| a == "--licencia");
+        let mut abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
         let abrir_telefonos = std::env::args().any(|a| a == "--telefonos");
         let abrir_usb = std::env::args().any(|a| a == "--usb");
@@ -913,7 +937,11 @@ impl App {
             t_arranque.elapsed().as_millis()
         ));
 
-        let (licencia, trial) = estado_licencia();
+        let (licencia, trial, lic_msg) = estado_licencia_info();
+        arranque::log(&format!("licencia: {}", lic_msg));
+        if lic_msg.contains("caducada") {
+            abrir_licencia = true;
+        }
         let trial_manipulado = trial_manipulado_flag();
         let integridad_ok = guardia::integridad_ok();
         let bajo_debug = guardia::depurador();
@@ -945,14 +973,21 @@ impl App {
                 t
             });
         let maquina = machine::machine_code();
+        let mut urls_movil: Vec<String> = Vec::new();
         let url_movil = iniciar(
             ruta_db().display().to_string(),
             token,
             8765,
             negocio.clone(),
         )
-        .map(|s| s.base)
+        .map(|s| {
+            urls_movil = s.bases.clone();
+            s.base
+        })
         .unwrap_or_default();
+        std::thread::spawn(|| preparar_firewall());
+        let (meta_tx, meta_rx) = std::sync::mpsc::channel::<enriquecer::Cambio>();
+        enriquecer::iniciar(ruta_db().display().to_string(), carpeta_datos(), meta_tx);
 
         let (mon_tx, mon_rx) = std::sync::mpsc::channel();
         monitor::iniciar(mon_tx.clone());
@@ -1062,6 +1097,8 @@ impl App {
             confirmar_cierre: false,
             cerrar_de_verdad: false,
             url_movil,
+            urls_movil,
+            meta_rx: Some(meta_rx),
             negocio,
             maquina,
             tema,
@@ -1232,7 +1269,7 @@ impl App {
         let ahora = ahora();
         match verify_for_machine(self.clave_input.trim(), &public, &maquina, ahora) {
             Ok(lic) => {
-                if let Err(e) = std::fs::write(ruta_licencia(), &lic.token) {
+                if let Err(e) = guardar_licencia(&lic.token) {
                     self.estado = format!("No se pudo guardar la licencia: {e}");
                     return;
                 }
@@ -1495,6 +1532,42 @@ impl eframe::App for App {
         if self.portadas.pendientes() > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        if let Some(rx) = self.meta_rx.take() {
+            let mut seguir = true;
+            let mut imagenes: Vec<String> = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(c) => {
+                        let mut actualizado = None;
+                        if let Some(it) = self.items.iter_mut().find(|m| m.id == c.id) {
+                            it.sinopsis = c.sinopsis.clone();
+                            it.elenco = c.elenco.clone();
+                            if let Some(img) = &c.imagen {
+                                it.imagen = Some(img.clone());
+                                imagenes.push(img.clone());
+                            }
+                            actualizado = Some(it.clone());
+                        }
+                        if let Some(v) = actualizado {
+                            if self.visor.as_ref().map(|x| x.id) == Some(v.id) {
+                                self.visor = Some(v);
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        seguir = false;
+                        break;
+                    }
+                }
+            }
+            if seguir {
+                self.meta_rx = Some(rx);
+            }
+            for img in imagenes {
+                self.portadas.solicitar(&img);
+            }
+        }
         if let Some(rx) = self.scan_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(s)) => {
@@ -1638,9 +1711,11 @@ impl eframe::App for App {
             self.integridad_ok = guardia::integridad_ok();
             self.bajo_debug = guardia::depurador();
             if self.licencia.is_some() {
-                let (nueva, dias) = estado_licencia();
+                let (nueva, dias, _msj) = estado_licencia_info();
                 if nueva.is_none() {
                     self.estado = "La licencia ha caducado o dejó de ser válida.".into();
+                    // El aviso de licencia solo aparece cuando caduca.
+                    self.mostrar_licencia = true;
                 }
                 self.licencia = nueva;
                 self.trial_dias_restantes = dias;
@@ -1663,7 +1738,8 @@ impl eframe::App for App {
                 }
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        // Repintar poco cuando no hay actividad ahorra CPU y batería.
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
 
         {
             let p = paleta(tema_actual());
@@ -1754,6 +1830,7 @@ impl eframe::App for App {
                         }
                         if pill_color(ui, &texto_estado, color_estado)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Ver licencia, estado y fecha de vencimiento")
                             .clicked()
                         {
                             self.mostrar_licencia = true;
@@ -1786,11 +1863,11 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         campo_busqueda(ui, &mut self.busqueda, 130.0);
                         ui.add_space(8.0);
-                        if icono(ui, "⚙").clicked() {
+                        if icono_t(ui, "⚙", "Ajustes, precios y conexión móvil").clicked() {
                             self.mostrar_ajustes = true;
                         }
                         ui.add_space(4.0);
-                        if icono(ui, "+").clicked() {
+                        if icono_t(ui, "+", "Añadir carpeta al catálogo").clicked() {
                             self.mostrar_carpeta = true;
                         }
                         ui.add_space(4.0);
@@ -1799,7 +1876,7 @@ impl eframe::App for App {
                             self.mostrar_unidades = true;
                         }
                         ui.add_space(4.0);
-                        if icono(ui, "⟳").clicked() {
+                        if icono_t(ui, "⟳", "Reescanear carpetas").clicked() {
                             self.reescanear();
                         }
                             },
@@ -1874,7 +1951,7 @@ impl eframe::App for App {
                 idx.truncate(DEMO_MAX);
             }
 
-            if idx.is_empty() {
+            if self.items.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
                     ui.label(egui::RichText::new("Todavía no hay nada en el catálogo.").size(18.0));
@@ -1882,20 +1959,8 @@ impl eframe::App for App {
                 });
                 return;
             }
-
-            if total_filtrado > idx.len() {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
-                        idx.len(),
-                        total_filtrado
-                    ))
-                    .size(11.0)
-                    .color(paleta(tema_actual()).aviso),
-                );
-                ui.add_space(4.0);
-            }
-
+            // Las categorías se muestran siempre, aunque la categoría elegida
+            // esté vacía, para poder cambiar a otra sin quedarse atrapado.
             ui.horizontal(|ui| {
                 if chip(ui, "Todas", self.categoria_filtro == "Todas") {
                     self.categoria_filtro = "Todas".to_string();
@@ -1919,8 +1984,39 @@ impl eframe::App for App {
                         for c in extras {
                             ui.selectable_value(&mut self.categoria_filtro, c.to_string(), *c);
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text("Más categorías");
             });
+            if idx.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "No hay títulos en «{}» con este filtro.",
+                            self.categoria_filtro
+                        ))
+                        .size(16.0)
+                        .color(t_tenue()),
+                    );
+                    ui.label("Elige otra categoría arriba o añade una carpeta con +.");
+                });
+                return;
+            }
+
+            if total_filtrado > idx.len() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
+                        idx.len(),
+                        total_filtrado
+                    ))
+                    .size(11.0)
+                    .color(paleta(tema_actual()).aviso),
+                );
+                ui.add_space(4.0);
+            }
+
             ui.horizontal(|ui| {
                 let etiqueta_anio = if self.anio_filtro == "Todos" {
                     "Todos los años".to_string()
@@ -1953,11 +2049,11 @@ impl eframe::App for App {
                         }
                     });
                 ui.add_space(16.0);
-                if icono(ui, "−").clicked() {
+                if icono_t(ui, "−", "Alejar portadas").clicked() {
                     self.zoom = (self.zoom - 0.15).clamp(0.7, 1.8);
                 }
                 ui.add_space(4.0);
-                if icono(ui, "+").clicked() {
+                if icono_t(ui, "+", "Acercar portadas").clicked() {
                     self.zoom = (self.zoom + 0.15).clamp(0.7, 1.8);
                 }
                 ui.add_space(12.0);
@@ -2120,6 +2216,7 @@ impl App {
                     }),
             )
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(&item.titulo)
@@ -2128,14 +2225,14 @@ impl App {
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             self.visor = None;
                         }
                     });
                 });
                 ui.add_space(8.0);
                 let disp = ui.available_size();
-                let caja = egui::vec2(disp.x.max(120.0), (disp.y - 54.0).max(120.0));
+                let caja = egui::vec2(disp.x.max(120.0), (disp.y * 0.55).max(160.0));
                 if let Some(imagen) = &item.imagen {
                     let uri = format!("file://{}", imagen.replace('\\', "/"));
                     ui.vertical_centered(|ui| {
@@ -2147,14 +2244,7 @@ impl App {
                     });
                 } else {
                     let (r, _) = ui.allocate_exact_size(caja, egui::Sense::hover());
-                    ui.painter().rect_filled(r, 14.0, p.panel2);
-                    ui.painter().text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "SIN PORTADA",
-                        egui::FontId::proportional(14.0),
-                        p.tenue,
-                    );
+                    pintar_marcador(ui, r, &item.titulo);
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -2182,6 +2272,22 @@ impl App {
                         );
                     });
                 });
+                if !item.sinopsis.trim().is_empty() {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("Sinopsis").strong().size(12.0).color(p.acento));
+                    ui.label(
+                        egui::RichText::new(&item.sinopsis)
+                            .size(12.0)
+                            .color(p.texto),
+                    );
+                }
+                if !item.elenco.trim().is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Elenco").strong().size(12.0).color(p.acento));
+                    ui.label(egui::RichText::new(&item.elenco).size(12.0).color(p.texto));
+                }
+                });
             });
         if !abierta {
             self.visor = None;
@@ -2195,6 +2301,9 @@ impl App {
         let alto_total = alto_img + 64.0;
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
+        let resp_tarjeta = resp_tarjeta.on_hover_text(
+            "Clic: abrir carpeta · Clic derecho: detalles, sinopsis y elenco",
+        );
         let marco = egui::Rect::from_center_size(
             egui::pos2(celda.center().x, celda.center().y),
             egui::vec2(ancho_carta, alto_total),
@@ -2247,17 +2356,10 @@ impl App {
                 pintada = true;
             }
             if !pintada {
-                ui.painter().rect_filled(zona_img, 14.0, p.panel2);
+                pintar_marcador(ui, zona_img, &item.titulo);
             }
         } else {
-            ui.painter().rect_filled(zona_img, 14.0, p.panel2);
-            ui.painter().text(
-                zona_img.center(),
-                egui::Align2::CENTER_CENTER,
-                "SIN PORTADA",
-                egui::FontId::proportional(12.0),
-                p.tenue,
-            );
+            pintar_marcador(ui, zona_img, &item.titulo);
         }
 
         let etiqueta = fmt_bytes(item.peso as u64);
@@ -2323,11 +2425,13 @@ impl App {
 
         let centro = egui::pos2(marco.right() - 24.0, zona_img.bottom() + 22.0);
         let r_plus = egui::Rect::from_center_size(centro, egui::vec2(26.0, 26.0));
-        let resp_plus = ui.interact(
-            r_plus,
-            ui.id().with(("mas_carta", item.id)),
-            egui::Sense::click(),
-        );
+        let resp_plus = ui
+            .interact(
+                r_plus,
+                ui.id().with(("mas_carta", item.id)),
+                egui::Sense::click(),
+            )
+            .on_hover_text("Añadir a mi lista USB (o elegir capítulos)");
         let encima = resp_plus.hovered();
         ui.painter().circle_filled(
             centro,
@@ -2627,7 +2731,7 @@ capitulos={}
             {
                 match std::fs::read_to_string(&ruta) {
                     Ok(texto) if !texto.trim().is_empty() => {
-                        match std::fs::write(ruta_licencia(), texto.trim()) {
+                        match guardar_licencia(texto.trim()) {
                             Ok(_) => {
                                 let (lic, dias) = estado_licencia();
                                 self.licencia = lic;
@@ -2785,7 +2889,7 @@ capitulos={}
                             .color(t_texto()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -2957,7 +3061,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -3161,7 +3265,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -3707,7 +3811,7 @@ capitulos={}
                         .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4258,7 +4362,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4399,7 +4503,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4487,7 +4591,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4790,7 +4894,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4923,6 +5027,9 @@ capitulos={}
                             .as_ref()
                             .map(|i| i.titulo.clone()),
                         peso: c.peso,
+                        sinopsis: String::new(),
+                        elenco: String::new(),
+                        meta_estado: 0,
                     });
                 }
             }
@@ -4952,7 +5059,7 @@ capitulos={}
                             .color(p.texto),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                     });
@@ -4995,7 +5102,7 @@ capitulos={}
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if icono(ui, "✕").clicked() {
+                                        if icono_t(ui, "✕", "Cerrar").clicked() {
                                             quitar = Some(it.id);
                                         }
                                         ui.label(
@@ -5264,7 +5371,7 @@ capitulos={}
                             .color(t_texto()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icono(ui, "✕").clicked() {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
                             abierta = false;
                         }
                         if ui
@@ -5849,11 +5956,39 @@ capitulos={}
                                 }
                             });
                             ui.add_space(10.0);
-                            ui.vertical_centered(|ui| pintar_qr(ui, &self.url_movil, 260.0));
+                            let payload = if self.urls_movil.is_empty() {
+                                self.url_movil.clone()
+                            } else {
+                                payload_qr(&self.urls_movil)
+                            };
+                            ui.vertical_centered(|ui| pintar_qr(ui, &payload, 260.0));
                             ui.add_space(6.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "Escanea el QR con la cámara o abre la URL. La app Android también puede usar esta dirección.",
+                                    "Abre la app Android y pulsa QR: se conecta sola. Si hay varias redes, el QR incluye todas las direcciones.",
+                                )
+                                .small()
+                                .color(t_tenue()),
+                            );
+                            if self.urls_movil.len() > 1 {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new("Direcciones preparadas:")
+                                        .small()
+                                        .color(t_tenue()),
+                                );
+                                for u in &self.urls_movil {
+                                    ui.label(
+                                        egui::RichText::new(ocultar_url(u))
+                                            .small()
+                                            .color(t_tenue()),
+                                    );
+                                }
+                            }
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "El puerto del firewall se prepara automáticamente al abrir la app.",
                                 )
                                 .small()
                                 .color(t_tenue()),
@@ -5866,6 +6001,48 @@ capitulos={}
             self.guardar_precios();
         }
     }
+}
+
+/// Contenido del QR: incluye todas las direcciones para que el teléfono
+/// pruebe una por una hasta encontrar la que funciona.
+fn payload_qr(urls: &[String]) -> String {
+    format!("CATALOGO1|{}", urls.join("|"))
+}
+
+/// Marcador bonito para títulos sin portada: color según el nombre e iniciales.
+fn pintar_marcador(ui: &egui::Ui, rect: egui::Rect, titulo: &str) {
+    let mut hash: u32 = 2166136261;
+    for b in titulo.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let tono = (hash % 360) as f32;
+    let sat = 0.42 + ((hash >> 9) % 20) as f32 / 100.0;
+    let color: egui::Color32 = egui::ecolor::Hsva::new(tono / 360.0, sat, 0.30 + ((hash >> 15) % 15) as f32 / 100.0, 1.0).into();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 14.0, color);
+    let iniciales: String = titulo
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    if !iniciales.is_empty() {
+        painter.text(
+            rect.center() - egui::vec2(0.0, 6.0),
+            egui::Align2::CENTER_CENTER,
+            iniciales,
+            egui::FontId::proportional((rect.height() * 0.30).clamp(18.0, 70.0)),
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+        );
+    }
+    painter.text(
+        rect.center() + egui::vec2(0.0, (rect.height() * 0.17).min(38.0)),
+        egui::Align2::CENTER_CENTER,
+        "SIN PORTADA",
+        egui::FontId::proportional(10.0),
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 150),
+    );
 }
 
 fn pintar_qr(ui: &mut egui::Ui, texto: &str, lado: f32) {
@@ -5894,15 +6071,63 @@ fn pintar_qr(ui: &mut egui::Ui, texto: &str, lado: f32) {
     }
 }
 
-fn carpeta_datos() -> PathBuf {
+fn carpeta_local_antigua() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .or_else(|_| std::env::var("APPDATA"))
         .map(PathBuf::from)
         .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(|_| PathBuf::from("."));
-    let dir = base.join("YoanPC").join("CatalogoRust");
+    base.join("YoanPC").join("CatalogoRust")
+}
+
+fn escribible(dir: &Path) -> bool {
+    let _ = std::fs::create_dir_all(dir);
+    let prueba = dir.join(".escritura");
+    if std::fs::write(&prueba, b"ok").is_ok() {
+        let _ = std::fs::remove_file(&prueba);
+        true
+    } else {
+        false
+    }
+}
+
+/// Los datos viven en la carpeta pública del equipo para que la licencia y el
+/// catálogo sean los mismos con o sin permisos de administrador. Si esa
+/// carpeta no se puede escribir, se usa la del usuario.
+fn carpeta_datos() -> PathBuf {
+    if let Some(publica) = carpeta_publica() {
+        if escribible(&publica) {
+            return publica;
+        }
+    }
+    let local = carpeta_local_antigua();
+    if escribible(&local) {
+        return local;
+    }
+    let alterna = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("datos")))
+        .unwrap_or_else(|| std::env::temp_dir().join("CatalogoRust"));
+    let _ = std::fs::create_dir_all(&alterna);
+    alterna
+}
+
+/// Carpeta compartida entre usuarios (no requiere administrador).
+fn carpeta_publica() -> Option<PathBuf> {
+    let base = std::env::var("PUBLIC")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("PUBLIC_ROOT").map(PathBuf::from))
+        .or_else(|_| {
+            if cfg!(windows) {
+                Ok(PathBuf::from(r"C:\Users\Public"))
+            } else {
+                Err(())
+            }
+        })
+        .ok()?;
+    let dir = base.join("Documents").join("YoanPC").join("CatalogoRust");
     let _ = std::fs::create_dir_all(&dir);
-    dir
+    Some(dir)
 }
 
 fn ruta_db() -> PathBuf {
@@ -5913,22 +6138,90 @@ fn ruta_licencia() -> PathBuf {
     carpeta_datos().join("license.key")
 }
 
-/// Busca license.key en la carpeta de datos o junto al ejecutable.
+/// Lee la licencia de cualquier ubicación conocida. Antes se guardaba solo en
+/// el perfil del usuario que activaba (p. ej. administrador); ahora también
+/// se busca junto al ejecutable y en la carpeta pública del equipo.
 fn leer_licencia() -> Option<String> {
-    let mut rutas = vec![ruta_licencia()];
+    let mut rutas = vec![ruta_licencia(), carpeta_local_antigua().join("license.key")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             rutas.push(dir.join("license.key"));
         }
     }
+    if let Some(pub_dir) = carpeta_publica() {
+        rutas.push(pub_dir.join("license.key"));
+    }
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        rutas.push(PathBuf::from(pd).join("YoanPC").join("CatalogoRust").join("license.key"));
+    }
     for r in rutas {
         if let Ok(texto) = std::fs::read_to_string(&r) {
             if !texto.trim().is_empty() {
-                return Some(texto);
+                return Some(texto.trim().to_string());
             }
         }
     }
     None
+}
+
+/// Guarda la licencia en todas las ubicaciones posibles para que funcione
+/// igual con o sin permisos de administrador.
+fn guardar_licencia(texto: &str) -> Result<(), String> {
+    let mut ok = false;
+    let mut ultimo = String::new();
+    let mut destinos = vec![ruta_licencia()];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            destinos.push(dir.join("license.key"));
+        }
+    }
+    if let Some(pub_dir) = carpeta_publica() {
+        destinos.push(pub_dir.join("license.key"));
+    }
+    for d in destinos {
+        if let Some(padre) = d.parent() {
+            let _ = std::fs::create_dir_all(padre);
+        }
+        match std::fs::write(&d, texto.trim()) {
+            Ok(_) => ok = true,
+            Err(e) => ultimo = format!("{e}"),
+        }
+    }
+    if ok { Ok(()) } else { Err(ultimo) }
+}
+
+/// Si falta la base o la licencia en el perfil actual, la copia desde la
+/// carpeta de la app o la carpeta pública (usada por otra instalación).
+fn migrar_datos_portables() {
+    if !ruta_db().exists() {
+        let mut candidatos: Vec<PathBuf> = Vec::new();
+        candidatos.push(carpeta_local_antigua().join("catalogo.db"));
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidatos.push(dir.join("catalogo.db"));
+                candidatos.push(dir.join("datos").join("catalogo.db"));
+            }
+        }
+        if let Some(pub_dir) = carpeta_publica() {
+            candidatos.push(pub_dir.join("catalogo.db"));
+        }
+        for c in candidatos {
+            if c.is_file() {
+                if let Some(padre) = ruta_db().parent() {
+                    let _ = std::fs::create_dir_all(padre);
+                }
+                if std::fs::copy(&c, ruta_db()).is_ok() {
+                    arranque::log(&format!("app: base copiada desde {}", c.display()));
+                    break;
+                }
+            }
+        }
+    }
+    if !ruta_licencia().exists() {
+        if let Some(t) = leer_licencia() {
+            let _ = std::fs::write(ruta_licencia(), t.trim());
+        }
+    }
 }
 
 fn clave_publica() -> Option<String> {
@@ -5956,21 +6249,91 @@ fn trial_manipulado_flag() -> bool {
 }
 
 fn estado_licencia() -> (Option<catalogo_core::License>, i64) {
+    let (lic, dias, _) = estado_licencia_info();
+    (lic, dias)
+}
+
+fn estado_licencia_info() -> (Option<catalogo_core::License>, i64, String) {
     let ahora = ahora();
     let maquina = machine::machine_code();
-    if let (Some(pub_b64), Some(token)) = (clave_publica(), leer_licencia()) {
-        if let Ok(public) = verifying_key_from_b64(&pub_b64) {
-            if let Ok(lic) = verify_for_machine(token.trim(), &public, &maquina, ahora) {
-                if lic.payload.plan == Plan::Full {
-                    return (Some(lic), 0);
-                }
+    let mut motivo = String::from("sin licencia");
+    if let Some(pub_b64) = clave_publica() {
+        if let Some(token) = leer_licencia() {
+            match verifying_key_from_b64(&pub_b64) {
+                Ok(public) => match verify_for_machine(token.trim(), &public, &maquina, ahora) {
+                    Ok(lic) => {
+                        if lic.payload.plan == Plan::Full {
+                            return (Some(lic), 0, "licencia activa".into());
+                        }
+                        motivo = "licencia sin plan completo".into();
+                    }
+                    Err(_e) => {
+                        motivo = format!("licencia caducada o no válida ({_e})");
+                    }
+                },
+                Err(_) => motivo = "clave pública inválida".into(),
             }
+        } else {
+            motivo = "sin archivo de licencia".into();
         }
+    } else {
+        motivo = "sin clave pública".into();
     }
     // Prueba local endurecida (replicada, ligada al equipo y al reloj).
     let (dias, _manipulado) = trial_guard::estado();
-    (None, dias)
+    (None, dias, format!("{}; prueba {} día(s)", motivo, dias))
 }
+
+/// Abre el puerto del servidor móvil en el firewall una sola vez.
+/// Pide confirmación de administrador solo si la regla no existe.
+#[cfg(target_os = "windows")]
+fn preparar_firewall() {
+    let ok = catalogo_core::proc::comando("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            "name=Catalogo Premium (movil)",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if ok {
+        return;
+    }
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            operacion: *const u16,
+            archivo: *const u16,
+            parametros: *const u16,
+            directorio: *const u16,
+            mostrar: i32,
+        ) -> isize;
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let params = "advfirewall firewall add rule name=\"Catalogo Premium (movil)\" dir=in action=allow protocol=TCP localport=8765-8774 profile=any enable=yes";
+    unsafe {
+        ShellExecuteW(
+            0,
+            wide("runas").as_ptr(),
+            wide("netsh.exe").as_ptr(),
+            wide(params).as_ptr(),
+            std::ptr::null(),
+            0,
+        );
+    }
+    arranque::log("red: regla de firewall creada (o solicitada al usuario)");
+}
+
+#[cfg(not(target_os = "windows"))]
+fn preparar_firewall() {}
 
 fn ahora() -> i64 {
     std::time::SystemTime::now()

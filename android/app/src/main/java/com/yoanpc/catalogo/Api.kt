@@ -18,7 +18,15 @@ data class Item(
     val temporada: Int?,
     val portada: String?,
     val categoria: String,
-    val peso: Long
+    val peso: Long,
+    val sinopsis: String = "",
+    val elenco: String = ""
+)
+
+data class WikiInfo(
+    val sinopsis: String,
+    val elenco: String,
+    val portada: String?
 )
 
 object Api {
@@ -146,6 +154,99 @@ object Api {
         }
     }
 
+    /** Busca reseña, elenco y portada en Wikipedia (solo si hay internet). */
+    fun infoWikipedia(titulo: String, anio: Int?, esPelicula: Boolean): WikiInfo? {
+        var limpio = titulo.trim()
+        if (limpio.isBlank()) return null
+        val consultaBase = when {
+            esPelicula && anio != null -> limpio + " película " + anio
+            esPelicula -> limpio + " película"
+            else -> limpio + " serie"
+        }
+        for (idioma in listOf("es", "en")) {
+            val q = if (idioma == "es") consultaBase else if (esPelicula) limpio + " film" else limpio + " TV series"
+            try {
+                val busca = "https://" + idioma + ".wikipedia.org/w/api.php?action=query&format=json" +
+                    "&generator=search&gsrsearch=" + java.net.URLEncoder.encode(q, "UTF-8") +
+                    "&gsrlimit=3&prop=extracts|pageimages&exintro=1&explaintext=1" +
+                    "&piprop=thumbnail&pithumbsize=600&redirects=1"
+                val raiz = JSONObject(bajar(busca) ?: continue)
+                val pages = raiz.optJSONObject("query")?.optJSONObject("pages") ?: continue
+                val claves = pages.keys()
+                while (claves.hasNext()) {
+                    val p = pages.optJSONObject(claves.next()) ?: continue
+                    val extract = p.optString("extract", "").trim()
+                    if (extract.isBlank()) continue
+                    val nombrePagina = p.optString("title", "")
+                    val portada = p.optJSONObject("thumbnail")?.optString("source", "") ?: ""
+                    var elenco = ""
+                    try {
+                        val completa = "https://" + idioma + ".wikipedia.org/w/api.php?action=query&format=json" +
+                            "&prop=extracts&explaintext=1&titles=" +
+                            java.net.URLEncoder.encode(nombrePagina, "UTF-8") + "&redirects=1&exlimit=1"
+                        val r2 = JSONObject(bajar(completa) ?: "")
+                        val pages2 = r2.optJSONObject("query")?.optJSONObject("pages")
+                        if (pages2 != null) {
+                            val k2 = pages2.keys()
+                            if (k2.hasNext()) {
+                                val full = pages2.optJSONObject(k2.next())?.optString("extract", "") ?: ""
+                                elenco = elencoDe(full)
+                            }
+                        }
+                    } catch (_: Exception) { }
+                    var sin = extract
+                    if (sin.length > 700) sin = sin.substring(0, 700).trimEnd() + "…"
+                    return WikiInfo(sin, elenco, portada.ifBlank { null })
+                }
+            } catch (_: Exception) { }
+        }
+        return null
+    }
+
+    private fun bajar(url: String): String? {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 7000
+        conn.readTimeout = 12000
+        conn.requestMethod = "GET"
+        conn.useCaches = false
+        conn.setRequestProperty("User-Agent", "CatalogoPremium/0.3.84 (Android)")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun elencoDe(texto: String): String {
+        var dentro = false
+        val out = ArrayList<String>()
+        for (linea in texto.lines()) {
+            val l = linea.trim()
+            if (l.startsWith("==") && l.endsWith("==")) {
+                val nivel2 = !l.startsWith("===")
+                val h = l.trim('=').trim().lowercase()
+                if (nivel2) {
+                    if (h.startsWith("reparto") || h.startsWith("elenco") || h.startsWith("cast")) {
+                        dentro = true
+                        continue
+                    }
+                    if (dentro) break
+                }
+                continue
+            }
+            if (!dentro || l.isEmpty()) continue
+            val nombre = l.split(" como ")[0].split(" interpreta")[0].split(" : ")[0]
+                .trim().trim('.', ',', ':', ';')
+            if (nombre.split(" ").size < 2 || nombre.length > 60) continue
+            if (nombre.contains("[") || nombre.contains("(") || nombre.contains("»")) continue
+            if (!out.any { it.equals(nombre, true) }) out.add(nombre)
+            if (out.size >= 8) break
+        }
+        return out.joinToString(", ")
+    }
+
     private fun parsear(texto: String): List<Item> {
         val raiz = JSONObject(texto)
         val arr = raiz.optJSONArray("items") ?: raiz.optJSONArray("peliculas") ?: return emptyList()
@@ -168,7 +269,9 @@ object Api {
             }
             val categoria = o.optString("categoria", o.optString("category", ""))
             val peso = o.optLong("peso", 0L)
-            lista.add(Item(id, titulo, anio, genero, temporada, portada, categoria, peso))
+            val sinopsis = o.optString("sinopsis", "")
+            val elenco = o.optString("elenco", "")
+            lista.add(Item(id, titulo, anio, genero, temporada, portada, categoria, peso, sinopsis, elenco))
         }
         return lista
     }

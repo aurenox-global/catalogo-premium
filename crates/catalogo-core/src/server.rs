@@ -56,6 +56,8 @@ pub struct ServidorMovil {
     pub puerto: u16,
     pub token: String,
     pub base: String,
+    /// Direcciones alternativas por si el PC tiene varias redes o adaptadores.
+    pub bases: Vec<String>,
 }
 
 /// IP local de la LAN (sin enviar tráfico real).
@@ -70,6 +72,68 @@ pub fn ip_local() -> String {
     sock.local_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+/// Todas las IPv4 de la LAN (sin loopback ni enlaces locales).
+pub fn ips_locales() -> Vec<String> {
+    let mut salida: Vec<String> = Vec::new();
+    let principal = ip_local();
+    if principal != "127.0.0.1" {
+        salida.push(principal.clone());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct Fila {
+            dw_addr: u32,
+            dw_index: u32,
+            dw_mask: u32,
+            dw_bcast: u32,
+            dw_reasm: u32,
+            unused1: u16,
+            w_type: u16,
+        }
+        #[link(name = "iphlpapi")]
+        extern "system" {
+            fn GetIpAddrTable(tabla: *mut u8, tam: *mut u32, ordenar: i32) -> u32;
+        }
+        let mut tam = 0u32;
+        unsafe {
+            GetIpAddrTable(std::ptr::null_mut(), &mut tam, 0);
+            if tam > 0 {
+                // Vec<u32> garantiza alineación de 4 bytes para la API.
+                let mut buf: Vec<u32> = vec![0u32; (tam as usize + 3) / 4];
+                if GetIpAddrTable(buf.as_mut_ptr() as *mut u8, &mut tam, 0) == 0 {
+                    let n = buf[0] as usize;
+                    let bytes = buf.len() * 4;
+                    let inicio = buf.as_ptr() as usize + 4;
+                    for i in 0..n {
+                        let dir = inicio + i * std::mem::size_of::<Fila>();
+                        if dir + std::mem::size_of::<Fila>() > buf.as_ptr() as usize + bytes {
+                            break;
+                        }
+                        let f = std::ptr::read_unaligned(dir as *const Fila);
+                        if f.dw_mask == 0 {
+                            continue;
+                        }
+                        let b = f.dw_addr.to_ne_bytes();
+                        let ip = format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+                        if ip.starts_with("127.") || ip.starts_with("169.254.") || ip == "0.0.0.0" {
+                            continue;
+                        }
+                        if !salida.contains(&ip) {
+                            salida.push(ip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if salida.is_empty() {
+        salida.push(principal);
+    }
+    salida.truncate(4);
+    salida
 }
 
 pub fn token_nuevo() -> String {
@@ -107,6 +171,16 @@ pub fn iniciar(db_path: String, token: String, puerto: u16, negocio: String) -> 
     }
     let listener = listener.ok_or_else(|| anyhow::anyhow!("no hay puerto libre"))?;
     let base = format!("http://{}:{}/k/{}/", ip_local(), usado, token);
+    let mut bases: Vec<String> = Vec::new();
+    for ip in ips_locales() {
+        let u = format!("http://{}:{}/k/{}/", ip, usado, token);
+        if !bases.contains(&u) {
+            bases.push(u);
+        }
+    }
+    if bases.is_empty() {
+        bases.push(base.clone());
+    }
     let base2 = base.clone();
     let token2 = token.clone();
     thread::spawn(move || {
@@ -120,7 +194,7 @@ pub fn iniciar(db_path: String, token: String, puerto: u16, negocio: String) -> 
             });
         }
     });
-    Ok(ServidorMovil { puerto: usado, token, base })
+    Ok(ServidorMovil { puerto: usado, token, base, bases })
 }
 
 fn responder(stream: &mut TcpStream, estado: &str, tipo: &str, cuerpo: &[u8]) -> std::io::Result<()> {
@@ -171,6 +245,21 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
         .split_once("\r\n\r\n")
         .map(|(a, b)| (a, b))
         .unwrap_or((peticion.as_str(), ""));
+    let host_pet = cabecera
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("host") {
+                Some(v.trim())
+            } else {
+                None
+            }
+        })
+        .map(|h| h.to_string());
+    let base_pet = host_pet
+        .map(|h| format!("http://{}/k/{}/", h, token))
+        .filter(|b| !b.contains("/k//"))
+        .unwrap_or_else(|| base.to_string());
     let linea = cabecera.lines().next().unwrap_or("");
     let mut partes = linea.split_whitespace();
     let metodo = partes.next().unwrap_or("");
@@ -276,11 +365,17 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
         let lista: Vec<_> = items
             .iter()
             .map(|m| {
-                let p = peso_carpeta(Ruta::new(&normalizar_ruta(&m.ruta)));
-                if p != m.peso {
-                    let _ = db.set_peso(m.id, p);
-                }
-                let peso = p;
+                // El peso se calcula al escanear; recalcularlo aquí recorría
+                // todas las carpetas en cada petición del teléfono.
+                let peso = if m.peso > 0 {
+                    m.peso
+                } else {
+                    let p = peso_carpeta(Ruta::new(&normalizar_ruta(&m.ruta)));
+                    if p != m.peso {
+                        let _ = db.set_peso(m.id, p);
+                    }
+                    p
+                };
                 json!({
                     "id": m.id,
                     "titulo": m.titulo,
@@ -289,7 +384,9 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                     "temporada": m.temporada,
                     "categoria": m.categoria,
                     "peso": peso,
-                    "portada_url": m.imagen.as_ref().map(|_| format!("{}p/{}", base, m.id)),
+                    "sinopsis": m.sinopsis,
+                    "elenco": m.elenco,
+                    "portada_url": m.imagen.as_ref().map(|_| format!("{}p/{}", base_pet, m.id)),
                 })
             })
             .collect();

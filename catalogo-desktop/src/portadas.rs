@@ -7,11 +7,11 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 /// Ancho al que se guardan las miniaturas. Las tarjetas nunca miden más.
-const ANCHO_MINI: u32 = 300;
+const ANCHO_MINI: u32 = 260;
 #[cfg(target_pointer_width = "32")]
-const LIMITE: usize = 160;
+const LIMITE: usize = 110;
 #[cfg(not(target_pointer_width = "32"))]
-const LIMITE: usize = 320;
+const LIMITE: usize = 220;
 
 pub struct Portadas {
     cache: HashMap<String, egui::TextureHandle>,
@@ -98,6 +98,12 @@ impl Portadas {
 
     pub fn texture(&self, ruta: &str) -> Option<&egui::TextureHandle> {
         self.cache.get(ruta)
+    }
+
+    /// Olvida una portada para que se vuelva a cargar si cambió el archivo.
+    pub fn olvidar(&mut self, ruta: &str) {
+        self.cache.remove(ruta);
+        self.fallidas.remove(ruta);
     }
 
     pub fn pendientes(&self) -> usize {

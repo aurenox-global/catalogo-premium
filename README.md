@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.83)
+# Catálogo Rust (v0.3.84)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -34,7 +34,8 @@ windows_subsystem = "windows").
 
        licencia keygen --dir keys
 
-2. Copia keys/public.key junto al ejecutable (o define CATALOGO_PUBKEY al compilar).
+2. La clave pública se incrusta automáticamente al compilar desde keys/public.key
+   (build.rs), así que la app no depende de que public.key esté junto al .exe.
 3. El cliente abre la app, copia su CÓDIGO DE EQUIPO y te lo manda.
 4. Emites la licencia:
 
@@ -53,6 +54,21 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.84
+
+- Licencia: se guarda/busca también junto al .exe y en la carpeta pública del
+  equipo; el aviso de licencia solo aparece al caducar. El ejecutable pide
+  permisos normales (asInvoker), no administrador.
+- Categorías siempre visibles aunque la categoría elegida esté vacía.
+- Conexión móvil: el QR incluye todas las direcciones de red del PC y la app
+  Android prueba cada una; el firewall se prepara automáticamente.
+- Textos de ayuda al pasar el ratón por los botones.
+- Reseña, elenco y portada descargados de internet (Wikipedia/TVMaze) para los
+  títulos sin datos; se sirven a la app Android y esta también puede
+  completarlos cuando tiene internet.
+- Menos CPU/RAM: repintado más espaciado, caché de portadas ajustada, el
+  servidor ya no recalcula tamaños en cada petición.
 
 ## Servidor y QR para telefonos
 
@@ -87,9 +103,10 @@ muestra la app de escritorio; la URL del servidor se guarda automaticamente.
 ## En otra PC
 
 1. Copia la carpeta dist.
-2. Ejecuta una vez Preparar_red.bat (acepta UAC): abre los puertos 8765-8774 y
-   pone la red WiFi en Privada.
-3. Abre Catalogo.exe y añade las carpetas. Mantenlo abierto mientras uses el móvil.
+2. Abre Catalogo.exe: si falta la regla de firewall para los puertos 8765-8774
+   la app la solicita automáticamente (acepta el aviso de administrador una vez).
+   Preparar_red.bat sigue disponible como alternativa manual.
+3. Añade las carpetas. Mantén abierto Catalogo.exe mientras uses el móvil.
 4. Escanea el QR desde la app Android.
 
 Cada PC tiene su propia base de datos y su código de equipo para la licencia.
