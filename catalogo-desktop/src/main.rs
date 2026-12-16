@@ -707,6 +707,15 @@ struct EntradaUsb {
     borrar: bool,
 }
 
+#[derive(Clone)]
+struct Renombrar {
+    item_id: i64,
+    ruta: PathBuf,
+    texto: String,
+    portada: bool,
+    carpeta: bool,
+}
+
 struct CopiaEstado {
     activo: bool,
     hechos: u64,
@@ -841,6 +850,10 @@ struct App {
     telefono_colocado: bool,
     telefono_actual: String,
     caps_cache: std::collections::HashMap<i64, (usize, std::time::Instant)>,
+    duplicados: Vec<String>,
+    mostrar_duplicados: bool,
+    clic_pendiente: Option<(i64, std::time::Instant)>,
+    renombrar: Option<Renombrar>,
 }
 
 impl App {
@@ -939,6 +952,12 @@ impl App {
 
         let (licencia, trial, lic_msg) = estado_licencia_info();
         arranque::log(&format!("licencia: {}", lic_msg));
+        if let Some(ref lic_ok) = licencia {
+            // Vuelve a dejar copias de la licencia en todas las ubicaciones
+            // conocidas (por si el antivirus o un reinicio borró alguna).
+            let _ = guardar_licencia(&lic_ok.token);
+            arranque::log("licencia: copias restauradas en disco y registro");
+        }
         if lic_msg.contains("caducada") {
             abrir_licencia = true;
         }
@@ -1155,6 +1174,10 @@ impl App {
             telefono_colocado: false,
             telefono_actual: String::new(),
             caps_cache: std::collections::HashMap::new(),
+            duplicados: Vec::new(),
+            mostrar_duplicados: false,
+            clic_pendiente: None,
+            renombrar: None,
         }
     }
 
@@ -1233,6 +1256,7 @@ impl App {
                             total.carpetas += s.carpetas;
                             total.nuevos += s.nuevos;
                             total.errores += s.errores;
+                            total.avisos.extend(s.avisos);
                         }
                     }
                     // Portadas que falten, incluidas las de subcarpetas.
@@ -1265,9 +1289,7 @@ impl App {
                 return;
             }
         };
-        let maquina = machine::machine_code();
-        let ahora = ahora();
-        match verify_for_machine(self.clave_input.trim(), &public, &maquina, ahora) {
+        match verificar_token(self.clave_input.trim(), &public) {
             Ok(lic) => {
                 if let Err(e) = guardar_licencia(&lic.token) {
                     self.estado = format!("No se pudo guardar la licencia: {e}");
@@ -1532,6 +1554,18 @@ impl eframe::App for App {
         if self.portadas.pendientes() > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        // Un clic abre la carpeta; si en 400 ms llega un doble clic, se
+        // cancela la apertura de la carpeta y se abre la portada.
+        if let Some((id_clic, cuando)) = self.clic_pendiente {
+            if cuando.elapsed().as_millis() >= 400 {
+                self.clic_pendiente = None;
+                if let Some(it) = self.items.iter().find(|m| m.id == id_clic) {
+                    abrir_carpeta(&it.ruta);
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
         if let Some(rx) = self.meta_rx.take() {
             let mut seguir = true;
             let mut imagenes: Vec<String> = Vec::new();
@@ -1571,10 +1605,21 @@ impl eframe::App for App {
         if let Some(rx) = self.scan_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(s)) => {
-                    self.estado = format!(
-                        "Escaneo terminado: {} carpetas, {} nuevos, {} errores.",
-                        s.carpetas, s.nuevos, s.errores
-                    );
+                    self.duplicados = s.avisos.clone();
+                    if !s.avisos.is_empty() {
+                        self.mostrar_duplicados = true;
+                    }
+                    self.estado = if s.avisos.is_empty() {
+                        format!(
+                            "Escaneo terminado: {} carpetas, {} nuevos, {} errores.",
+                            s.carpetas, s.nuevos, s.errores
+                        )
+                    } else {
+                        format!(
+                            "Escaneo terminado: {} carpetas, {} nuevos, {} errores. {} aviso(s) de imágenes duplicadas.",
+                            s.carpetas, s.nuevos, s.errores, s.avisos.len()
+                        )
+                    };
                     self.recargar();
                 }
                 Ok(Err(e)) => self.estado = format!("Error al escanear: {e}"),
@@ -1907,17 +1952,31 @@ impl eframe::App for App {
             let filtro = self.busqueda.to_lowercase();
             // Solo se guardan índices: clonar miles de fichas cada frame era
             // una de las causas de que la UI fuera lenta.
+            // Primero por búsqueda y categoría. Los géneros disponibles se
+            // calculan con lo que hay en esa categoría, así el filtro nunca
+            // deja la pantalla vacía sin forma de volver atrás.
             let base: Vec<usize> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
                     (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
-                        && (self.genero_filtro == "Todos" || m.genero == self.genero_filtro)
                         && (self.categoria_filtro == "Todas" || m.categoria == self.categoria_filtro)
                 })
                 .map(|(i, _)| i)
                 .collect();
+            let mut generos: Vec<String> = base
+                .iter()
+                .filter_map(|i| {
+                    let g = self.items[*i].genero.trim();
+                    if g.is_empty() { None } else { Some(g.to_string()) }
+                })
+                .collect();
+            generos.sort_by_key(|g| g.to_lowercase());
+            generos.dedup();
+            if self.genero_filtro != "Todos" && !generos.contains(&self.genero_filtro) {
+                self.genero_filtro = "Todos".into();
+            }
             let mut anios: Vec<i32> = base
                 .iter()
                 .filter_map(|i| self.items[*i].anio)
@@ -1937,13 +1996,17 @@ impl eframe::App for App {
             let hay_sin_anio = base.iter().any(|i| self.items[*i].anio.is_none());
             let mut idx: Vec<usize> = base
                 .into_iter()
-                .filter(|i| match self.anio_filtro.as_str() {
-                    "Todos" => true,
-                    "Sin año" => self.items[*i].anio.is_none(),
-                    otro => self.items[*i]
-                        .anio
-                        .map(|a| a.to_string() == otro)
-                        .unwrap_or(false),
+                .filter(|i| {
+                    (self.genero_filtro == "Todos"
+                        || self.items[*i].genero == self.genero_filtro)
+                        && match self.anio_filtro.as_str() {
+                            "Todos" => true,
+                            "Sin año" => self.items[*i].anio.is_none(),
+                            otro => self.items[*i]
+                                .anio
+                                .map(|a| a.to_string() == otro)
+                                .unwrap_or(false),
+                        }
                 })
                 .collect();
             let total_filtrado = idx.len();
@@ -1988,35 +2051,8 @@ impl eframe::App for App {
                     .response
                     .on_hover_text("Más categorías");
             });
-            if idx.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(80.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "No hay títulos en «{}» con este filtro.",
-                            self.categoria_filtro
-                        ))
-                        .size(16.0)
-                        .color(t_tenue()),
-                    );
-                    ui.label("Elige otra categoría arriba o añade una carpeta con +.");
-                });
-                return;
-            }
-
-            if total_filtrado > idx.len() {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
-                        idx.len(),
-                        total_filtrado
-                    ))
-                    .size(11.0)
-                    .color(paleta(tema_actual()).aviso),
-                );
-                ui.add_space(4.0);
-            }
-
+            // Los filtros de año y género se dibujan SIEMPRE (aunque no haya
+            // resultados), para poder cambiarlos sin cerrar el programa.
             ui.horizontal(|ui| {
                 let etiqueta_anio = if self.anio_filtro == "Todos" {
                     "Todos los años".to_string()
@@ -2044,8 +2080,8 @@ impl eframe::App for App {
                     .selected_text(egui::RichText::new(etiqueta).size(12.0).color(t_tenue()))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.genero_filtro, "Todos".to_string(), "Todos");
-                        for g in catalogo_core::parse::GENEROS {
-                            ui.selectable_value(&mut self.genero_filtro, g.to_string(), *g);
+                        for g in &generos {
+                            ui.selectable_value(&mut self.genero_filtro, g.clone(), g.as_str());
                         }
                     });
                 ui.add_space(16.0);
@@ -2063,6 +2099,40 @@ impl eframe::App for App {
                         .color(t_tenue()),
                 );
             });
+            if idx.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "No hay títulos en «{}» con este filtro.",
+                            self.categoria_filtro
+                        ))
+                        .size(16.0)
+                        .color(t_tenue()),
+                    );
+                    ui.label("Cambia la categoría, el género o el año arriba; el catálogo sigue ahí.");
+                    if self.genero_filtro != "Todos" || self.anio_filtro != "Todos" {
+                        if ui.button("QUITAR FILTROS").clicked() {
+                            self.genero_filtro = "Todos".into();
+                            self.anio_filtro = "Todos".into();
+                        }
+                    }
+                });
+                return;
+            }
+
+            if total_filtrado > idx.len() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Prueba: mostrando {} de {} títulos. Activa la licencia para verlos todos.",
+                        idx.len(),
+                        total_filtrado
+                    ))
+                    .size(11.0)
+                    .color(paleta(tema_actual()).aviso),
+                );
+                ui.add_space(4.0);
+            }
             if self.scan_rx.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -2184,6 +2254,12 @@ impl eframe::App for App {
         if self.visor.is_some() {
             self.ventana_visor(ctx);
         }
+        if self.mostrar_duplicados {
+            self.ventana_duplicados(ctx);
+        }
+        if self.renombrar.is_some() {
+            self.ventana_renombrar(ctx);
+        }
     }
 }
 
@@ -2247,9 +2323,44 @@ impl App {
                     pintar_marcador(ui, r, &item.titulo);
                 }
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if pill(ui, "Abrir carpeta", false).clicked() {
                         abrir_carpeta(&item.ruta);
+                    }
+                    if let Some(imagen) = &item.imagen {
+                        if pill(ui, "Abrir imagen", false).clicked() {
+                            abrir_archivo(imagen);
+                        }
+                    }
+                    if pill(ui, "Renombrar carpeta…", false).clicked() {
+                        let ruta = PathBuf::from(&item.ruta);
+                        let nombre = ruta
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        self.renombrar = Some(Renombrar {
+                            item_id: item.id,
+                            ruta,
+                            texto: nombre,
+                            portada: false,
+                            carpeta: true,
+                        });
+                    }
+                    if let Some(imagen) = &item.imagen {
+                        if pill(ui, "Renombrar portada…", false).clicked() {
+                            let ruta = PathBuf::from(imagen);
+                            let nombre = ruta
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            self.renombrar = Some(Renombrar {
+                                item_id: item.id,
+                                ruta,
+                                texto: nombre,
+                                portada: true,
+                                carpeta: false,
+                            });
+                        }
                     }
                     if pill(ui, "Quitar del catálogo", false).clicked() {
                         if let Some(db) = &self.db {
@@ -2287,10 +2398,208 @@ impl App {
                     ui.label(egui::RichText::new("Elenco").strong().size(12.0).color(p.acento));
                     ui.label(egui::RichText::new(&item.elenco).size(12.0).color(p.texto));
                 }
+                // Archivos de la carpeta: se pueden renombrar imágenes,
+                // vídeos, música o subcarpetas desde aquí mismo.
+                let dir = PathBuf::from(&item.ruta);
+                if dir.is_dir() {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("Archivos de la carpeta (renombrar)")
+                            .strong()
+                            .size(12.0)
+                            .color(p.acento),
+                    );
+                    let mut entradas: Vec<PathBuf> = std::fs::read_dir(&dir)
+                        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                        .unwrap_or_default();
+                    entradas.sort_by_key(|r| r.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+                    let imagen_actual = item.imagen.as_ref().map(|i| PathBuf::from(i));
+                    egui::ScrollArea::vertical()
+                        .id_salt("archivos_visor")
+                        .max_height(200.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for ruta in entradas.into_iter().take(400) {
+                                ui.horizontal(|ui| {
+                                    let nombre = ruta
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    let es_dir = ruta.is_dir();
+                                    let es_img = imagen_actual
+                                        .as_ref()
+                                        .map(|i| i == &ruta)
+                                        .unwrap_or(false);
+                                    let icono = if es_dir {
+                                        "📁"
+                                    } else if catalogo_core::parse::es_imagen(&nombre) {
+                                        "🖼"
+                                    } else if catalogo_core::parse::es_audio(&nombre) {
+                                        "🎵"
+                                    } else {
+                                        "🎬"
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!("{} {}", icono, nombre))
+                                            .size(11.0)
+                                            .color(p.texto),
+                                    );
+                                    if ui.small_button("Renombrar").clicked() {
+                                        self.renombrar = Some(Renombrar {
+                                            item_id: item.id,
+                                            ruta: ruta.clone(),
+                                            texto: nombre.clone(),
+                                            portada: es_img,
+                                            carpeta: es_dir,
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                }
                 });
             });
         if !abierta {
             self.visor = None;
+        }
+    }
+
+    fn ventana_duplicados(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_duplicados;
+        egui::Window::new("Imágenes duplicadas y de menor calidad")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "El programa usa siempre la imagen de mayor calidad y conserva la original. Estas son las que se dejaron aparte:",
+                    )
+                    .size(11.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                if self.duplicados.is_empty() {
+                    ui.label("No hay imágenes duplicadas ni de menor calidad.");
+                } else {
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        for aviso in &self.duplicados {
+                            ui.label(egui::RichText::new(aviso).size(11.0).color(p.texto));
+                            ui.add_space(2.0);
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                if ui.button("Entendido").clicked() {
+                    self.mostrar_duplicados = false;
+                }
+            });
+        self.mostrar_duplicados = abierta && self.mostrar_duplicados;
+    }
+
+    fn ventana_renombrar(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let Some(ren) = self.renombrar.clone() else { return };
+        let mut abierto = true;
+        let mut texto = ren.texto.clone();
+        let mut aplicar = false;
+        egui::Window::new("Renombrar")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(ren.ruta.display().to_string())
+                        .small()
+                        .color(p.tenue),
+                );
+                ui.label(egui::RichText::new("Nuevo nombre").size(11.0).color(p.tenue));
+                ui.add(egui::TextEdit::singleline(&mut texto).desired_width(340.0));
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar").clicked() {
+                        aplicar = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        abierto = false;
+                    }
+                });
+            });
+        if aplicar {
+            let nuevo = texto.trim().to_string();
+            if nuevo.is_empty()
+                || nuevo.contains('/')
+                || nuevo.contains('\\')
+                || nuevo == "."
+                || nuevo == ".."
+            {
+                self.estado = "Nombre no válido.".into();
+                self.renombrar = Some(Renombrar { texto: nuevo, ..ren });
+                return;
+            }
+            match usb::renombrar(&ren.ruta, &nuevo) {
+                Ok(_) => {
+                    let padre = ren.ruta.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                    let nueva_ruta = padre.join(&nuevo);
+                    if let Some(db) = &self.db {
+                        if ren.carpeta {
+                            // Solo si se renombró la carpeta del propio título
+                            // hay que actualizar su ruta en el catálogo.
+                            if let Some(m) = self.items.iter().find(|m| m.id == ren.item_id) {
+                                if Path::new(&m.ruta) == ren.ruta.as_path() {
+                                    let old_txt = ren.ruta.display().to_string();
+                                    let new_txt = nueva_ruta.display().to_string();
+                                    let _ = db.set_ruta(ren.item_id, &new_txt);
+                                    if let Some(img) = &m.imagen {
+                                        if let Some(resto) = img.strip_prefix(&old_txt) {
+                                            let nueva_img = format!("{}{}", new_txt, resto);
+                                            let _ = db.set_imagen(ren.item_id, &nueva_img);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if ren.portada {
+                            let _ = db.set_imagen(ren.item_id, &nueva_ruta.display().to_string());
+                            self.portadas.olvidar(&ren.ruta.display().to_string());
+                            self.portadas
+                                .olvidar(&nueva_ruta.display().to_string());
+                        } else if let Some(m) = self.items.iter().find(|m| m.id == ren.item_id) {
+                            // Archivo del propio título (p. ej. una película
+                            // suelta): actualizar su ruta en la base.
+                            if Path::new(&m.ruta) == ren.ruta.as_path() {
+                                let _ = db.set_ruta(
+                                    ren.item_id,
+                                    &nueva_ruta.display().to_string(),
+                                );
+                            }
+                            // Si se renombró la imagen que hacía de portada.
+                            if let Some(img) = &m.imagen {
+                                if Path::new(img) == ren.ruta.as_path() {
+                                    let _ = db.set_imagen(
+                                        ren.item_id,
+                                        &nueva_ruta.display().to_string(),
+                                    );
+                                    self.portadas.olvidar(img);
+                                }
+                            }
+                        }
+                    }
+                    self.estado = format!("Renombrado a «{}».", nuevo);
+                    self.visor = None;
+                    self.renombrar = None;
+                    self.recargar();
+                }
+                Err(e) => {
+                    self.estado = format!("No se pudo renombrar: {}", e);
+                    self.renombrar = Some(Renombrar { texto: nuevo, ..ren });
+                }
+            }
+        } else if !abierto {
+            self.renombrar = None;
+        } else {
+            self.renombrar = Some(Renombrar { texto, ..ren });
         }
     }
 
@@ -2302,7 +2611,7 @@ impl App {
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
         let resp_tarjeta = resp_tarjeta.on_hover_text(
-            "Clic: abrir carpeta · Clic derecho: detalles, sinopsis y elenco",
+            "Clic: abrir carpeta · Doble clic: abrir imagen/portada · Clic derecho: detalles, sinopsis y elenco",
         );
         let marco = egui::Rect::from_center_size(
             egui::pos2(celda.center().x, celda.center().y),
@@ -2329,37 +2638,25 @@ impl App {
             self.portadas.solicitar(imagen);
             let mut pintada = false;
             if let Some(texture) = self.portadas.texture(imagen) {
-                let tam = texture.size_vec2();
-                let rel_img = tam.x / tam.y.max(1.0);
-                let rel_rect = zona_img.width() / zona_img.height().max(1.0);
-                let uv = if rel_img > rel_rect {
-                    let w = rel_rect / rel_img;
-                    egui::Rect::from_min_max(
-                        egui::pos2((1.0 - w) * 0.5, 0.0),
-                        egui::pos2((1.0 + w) * 0.5, 1.0),
-                    )
-                } else {
-                    let h = rel_img / rel_rect;
-                    egui::Rect::from_min_max(
-                        egui::pos2(0.0, (1.0 - h) * 0.5),
-                        egui::pos2(1.0, (1.0 + h) * 0.5),
-                    )
-                };
-                ui.painter().add(
-                    egui::epaint::RectShape::filled(
-                        zona_img,
-                        egui::CornerRadius::same(14),
-                        egui::Color32::WHITE,
-                    )
-                    .with_texture(texture.id(), uv),
-                );
+                pintar_textura(ui, zona_img, texture);
                 pintada = true;
             }
             if !pintada {
                 pintar_marcador(ui, zona_img, &item.titulo);
             }
         } else {
-            pintar_marcador(ui, zona_img, &item.titulo);
+            // Sin foto: vista previa del vídeo/canción igual que el Explorador
+            // de Windows; mientras tanto se muestra el marcador con el título.
+            let clave = format!("prev:{}", item.ruta);
+            let mut pintada = false;
+            if let Some(texture) = self.portadas.texture(&clave) {
+                pintar_textura(ui, zona_img, texture);
+                pintada = true;
+            }
+            if !pintada {
+                self.portadas.solicitar_miniatura(&clave, &item.ruta);
+                pintar_marcador(ui, zona_img, &item.titulo);
+            }
         }
 
         let etiqueta = fmt_bytes(item.peso as u64);
@@ -2474,8 +2771,21 @@ capitulos={}
             return;
         }
 
+        if resp_tarjeta.double_clicked() {
+            self.clic_pendiente = None;
+            if let Some(imagen) = item.imagen.as_deref() {
+                abrir_archivo(imagen);
+            } else if Path::new(&item.ruta).is_file() {
+                abrir_archivo(&item.ruta);
+            } else {
+                abrir_carpeta(&item.ruta);
+            }
+            return;
+        }
         if resp_tarjeta.clicked() {
-            abrir_carpeta(&item.ruta);
+            // Se abre con un pequeño retardo: si llega un doble clic, se
+            // cancela y se abre la portada en su lugar.
+            self.clic_pendiente = Some((item.id, std::time::Instant::now()));
         }
         if resp_tarjeta.secondary_clicked() {
             let ctrl = ui.input(|i| i.modifiers.ctrl);
@@ -5994,6 +6304,32 @@ capitulos={}
                                 .color(t_tenue()),
                             );
                         }
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Antivirus / Windows Defender")
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Si Windows Defender marca el programa como falso positivo, añade una exclusión para esta carpeta y proceso (pide permiso de administrador una sola vez).",
+                            )
+                            .size(10.0)
+                            .color(t_tenue()),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Añadir exclusión en Windows Defender").clicked() {
+                                excluir_defender();
+                                self.estado =
+                                    "Solicitando permiso de administrador para excluir el catálogo del antivirus…"
+                                        .into();
+                            }
+                            if ui.button("Ver imágenes duplicadas / de menor calidad").clicked() {
+                                self.mostrar_duplicados = true;
+                            }
+                        });
                     });
             });
         self.mostrar_ajustes = abierta;
@@ -6010,6 +6346,34 @@ fn payload_qr(urls: &[String]) -> String {
 }
 
 /// Marcador bonito para títulos sin portada: color según el nombre e iniciales.
+/// Dibuja una textura cubriendo el rectángulo (recortando lo sobrante).
+fn pintar_textura(ui: &egui::Ui, zona_img: egui::Rect, texture: &egui::TextureHandle) {
+    let tam = texture.size_vec2();
+    let rel_img = tam.x / tam.y.max(1.0);
+    let rel_rect = zona_img.width() / zona_img.height().max(1.0);
+    let uv = if rel_img > rel_rect {
+        let w = rel_rect / rel_img;
+        egui::Rect::from_min_max(
+            egui::pos2((1.0 - w) * 0.5, 0.0),
+            egui::pos2((1.0 + w) * 0.5, 1.0),
+        )
+    } else {
+        let h = rel_img / rel_rect;
+        egui::Rect::from_min_max(
+            egui::pos2(0.0, (1.0 - h) * 0.5),
+            egui::pos2(1.0, (1.0 + h) * 0.5),
+        )
+    };
+    ui.painter().add(
+        egui::epaint::RectShape::filled(
+            zona_img,
+            egui::CornerRadius::same(14),
+            egui::Color32::WHITE,
+        )
+        .with_texture(texture.id(), uv),
+    );
+}
+
 fn pintar_marcador(ui: &egui::Ui, rect: egui::Rect, titulo: &str) {
     let mut hash: u32 = 2166136261;
     for b in titulo.bytes() {
@@ -6141,8 +6505,11 @@ fn ruta_licencia() -> PathBuf {
 /// Lee la licencia de cualquier ubicación conocida. Antes se guardaba solo en
 /// el perfil del usuario que activaba (p. ej. administrador); ahora también
 /// se busca junto al ejecutable y en la carpeta pública del equipo.
-fn leer_licencia() -> Option<String> {
-    let mut rutas = vec![ruta_licencia(), carpeta_local_antigua().join("license.key")];
+fn rutas_licencia() -> Vec<PathBuf> {
+    let mut rutas = vec![
+        ruta_licencia(),
+        carpeta_local_antigua().join("license.key"),
+    ];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             rutas.push(dir.join("license.key"));
@@ -6154,14 +6521,60 @@ fn leer_licencia() -> Option<String> {
     if let Ok(pd) = std::env::var("PROGRAMDATA") {
         rutas.push(PathBuf::from(pd).join("YoanPC").join("CatalogoRust").join("license.key"));
     }
-    for r in rutas {
+    rutas
+}
+
+/// Todas las copias de la licencia (archivos y registro de Windows), sin
+/// duplicados. Devuelve primero las más prioritarias.
+fn tokens_licencia() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in rutas_licencia() {
         if let Ok(texto) = std::fs::read_to_string(&r) {
-            if !texto.trim().is_empty() {
-                return Some(texto.trim().to_string());
+            let t = texto.trim().to_string();
+            if !t.is_empty() && !out.contains(&t) {
+                out.push(t);
             }
         }
     }
-    None
+    if let Some(t) = reg_leer_licencia() {
+        let t = t.trim().to_string();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn leer_licencia() -> Option<String> {
+    tokens_licencia().into_iter().next()
+}
+
+fn verificar_token(
+    token: &str,
+    public: &ed25519_dalek::VerifyingKey,
+) -> Result<catalogo_core::License, catalogo_core::license::LicenseError> {
+    let ahora = ahora();
+    let mut ultimo = verify_for_machine(token, public, &machine::machine_code(), ahora);
+    if ultimo.is_ok() {
+        return ultimo;
+    }
+    // Acepta también los códigos de versiones anteriores (32 bits / hostname)
+    // para no invalidar licencias ya emitidas.
+    for code in machine::machine_codes_compatibles() {
+        if code == machine::machine_code() {
+            continue;
+        }
+        let r = verify_for_machine(token, public, &code, ahora);
+        if r.is_ok() {
+            return r;
+        }
+        if let Err(e) = &r {
+            if !matches!(e, catalogo_core::license::LicenseError::Equipo) {
+                ultimo = r;
+            }
+        }
+    }
+    ultimo
 }
 
 /// Guarda la licencia en todas las ubicaciones posibles para que funcione
@@ -6169,15 +6582,8 @@ fn leer_licencia() -> Option<String> {
 fn guardar_licencia(texto: &str) -> Result<(), String> {
     let mut ok = false;
     let mut ultimo = String::new();
-    let mut destinos = vec![ruta_licencia()];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            destinos.push(dir.join("license.key"));
-        }
-    }
-    if let Some(pub_dir) = carpeta_publica() {
-        destinos.push(pub_dir.join("license.key"));
-    }
+    let mut destinos = rutas_licencia();
+    destinos.push(carpeta_local_antigua().join("license.key"));
     for d in destinos {
         if let Some(padre) = d.parent() {
             let _ = std::fs::create_dir_all(padre);
@@ -6187,7 +6593,143 @@ fn guardar_licencia(texto: &str) -> Result<(), String> {
             Err(e) => ultimo = format!("{e}"),
         }
     }
+    // Copia extra en el registro de Windows (HKCU): sobrevive a que el
+    // antivirus o la limpieza de archivos borre los license.key.
+    if reg_guardar_licencia(texto.trim()) {
+        ok = true;
+    }
     if ok { Ok(()) } else { Err(ultimo) }
+}
+
+#[cfg(windows)]
+fn wide_win(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
+fn reg_leer_licencia() -> Option<String> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lpSubKey: *const u16,
+            lpValue: *const u16,
+            dwFlags: u32,
+            pdwType: *mut u32,
+            pvData: *mut core::ffi::c_void,
+            pcbData: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    let sub = wide_win(r"Software\YoanPC\Catalogo");
+    let val = wide_win("license");
+    unsafe {
+        let mut tam: u32 = 0;
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut tam,
+        );
+        if rc != 0 || tam == 0 {
+            return None;
+        }
+        let mut buf: Vec<u16> = vec![0; tam as usize / 2 + 1];
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut tam,
+        );
+        if rc != 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf);
+        let s = s.trim_matches('\0').trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+#[cfg(windows)]
+fn reg_guardar_licencia(texto: &str) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: isize,
+            lpSubKey: *const u16,
+            reserved: u32,
+            lpClass: *const u16,
+            dwOptions: u32,
+            samDesired: u32,
+            lpSecurityAttributes: *const core::ffi::c_void,
+            phkResult: *mut isize,
+            lpdwDisposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            lpValueName: *const u16,
+            reserved: u32,
+            dwType: u32,
+            lpData: *const u8,
+            cbData: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+    const KEY_WRITE: u32 = 0x20006;
+    const REG_SZ: u32 = 1;
+    let sub = wide_win(r"Software\YoanPC\Catalogo");
+    let val = wide_win("license");
+    let datos: Vec<u16> = texto.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey: isize = 0;
+        let mut disp: u32 = 0;
+        let rc = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            &mut disp,
+        );
+        if rc != 0 {
+            return false;
+        }
+        let rc = RegSetValueExW(
+            hkey,
+            val.as_ptr(),
+            0,
+            REG_SZ,
+            datos.as_ptr() as *const u8,
+            (datos.len() * 2) as u32,
+        );
+        RegCloseKey(hkey);
+        rc == 0
+    }
+}
+
+#[cfg(not(windows))]
+fn reg_leer_licencia() -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn reg_guardar_licencia(_texto: &str) -> bool {
+    false
 }
 
 /// Si falta la base o la licencia en el perfil actual, la copia desde la
@@ -6254,27 +6796,35 @@ fn estado_licencia() -> (Option<catalogo_core::License>, i64) {
 }
 
 fn estado_licencia_info() -> (Option<catalogo_core::License>, i64, String) {
-    let ahora = ahora();
-    let maquina = machine::machine_code();
     let mut motivo = String::from("sin licencia");
     if let Some(pub_b64) = clave_publica() {
-        if let Some(token) = leer_licencia() {
-            match verifying_key_from_b64(&pub_b64) {
-                Ok(public) => match verify_for_machine(token.trim(), &public, &maquina, ahora) {
-                    Ok(lic) => {
-                        if lic.payload.plan == Plan::Full {
-                            return (Some(lic), 0, "licencia activa".into());
+        match verifying_key_from_b64(&pub_b64) {
+            Ok(public) => {
+                let tokens = tokens_licencia();
+                if tokens.is_empty() {
+                    motivo = "sin archivo de licencia".into();
+                } else {
+                    let mut valida = None;
+                    for token in &tokens {
+                        match verificar_token(token, &public) {
+                            Ok(lic) => {
+                                if lic.payload.plan == Plan::Full {
+                                    valida = Some(lic);
+                                    break;
+                                }
+                                motivo = "licencia sin plan completo".into();
+                            }
+                            Err(e) => {
+                                motivo = format!("licencia caducada o no válida ({e})");
+                            }
                         }
-                        motivo = "licencia sin plan completo".into();
                     }
-                    Err(_e) => {
-                        motivo = format!("licencia caducada o no válida ({_e})");
+                    if let Some(lic) = valida {
+                        return (Some(lic), 0, "licencia activa".into());
                     }
-                },
-                Err(_) => motivo = "clave pública inválida".into(),
+                }
             }
-        } else {
-            motivo = "sin archivo de licencia".into();
+            Err(_) => motivo = "clave pública inválida".into(),
         }
     } else {
         motivo = "sin clave pública".into();
@@ -6998,4 +7548,76 @@ fn abrir_carpeta(ruta: &str) {
     let _ = std::process::Command::new("xdg-open").arg(ruta).spawn();
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(ruta).spawn();
+}
+
+/// Abre un archivo (imagen, vídeo, etc.) con el programa predeterminado.
+fn abrir_archivo(ruta: &str) {
+    let ruta = normalizar_ruta(ruta);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = catalogo_core::proc::comando("cmd")
+            .args(["/C", "start", "", &ruta])
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(ruta).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(ruta).spawn();
+}
+
+/// Pide permiso de administrador y añade la carpeta del programa y sus datos
+/// a las exclusiones de Windows Defender / antivirus (falso positivo típico de
+/// ejecutables sin firma de código).
+fn excluir_defender() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                operacion: *const u16,
+                archivo: *const u16,
+                parametros: *const u16,
+                directorio: *const u16,
+                mostrar: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        }
+        let mut rutas: Vec<String> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                rutas.push(dir.display().to_string());
+            }
+        }
+        rutas.push(carpeta_datos().display().to_string());
+        rutas.sort();
+        rutas.dedup();
+        let mut ps = String::new();
+        for r in &rutas {
+            let esc = r.replace('\'', "''");
+            ps.push_str(&format!(
+                "Add-MpPreference -ExclusionPath '{}' -ErrorAction SilentlyContinue; ",
+                esc
+            ));
+        }
+        ps.push_str("Add-MpPreference -ExclusionProcess 'Catalogo.exe' -ErrorAction SilentlyContinue; Add-MpPreference -ExclusionProcess 'Catalogo32.exe' -ErrorAction SilentlyContinue");
+        let params = format!(
+            "-NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
+            ps
+        );
+        unsafe {
+            ShellExecuteW(
+                0,
+                wide("runas").as_ptr(),
+                wide("powershell.exe").as_ptr(),
+                wide(&params).as_ptr(),
+                std::ptr::null(),
+                0,
+            );
+        }
+    }
 }

@@ -1,6 +1,6 @@
 //! Detección de título, año, temporada, género y póster a partir de nombres.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Categorías que puede tener una carpeta del catálogo.
 pub const CATEGORIAS: &[&str] = &[
@@ -30,7 +30,13 @@ pub const GENEROS: &[&str] = &[
 
 const EXT_VIDEO: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
-    "ts", "m2ts", "vob", "3gp",
+    "ts", "m2ts", "vob", "3gp", "rmvb", "rm", "mts", "asf", "ogm", "f4v",
+    "divx", "mxf", "xvid",
+];
+
+const EXT_AUDIO: &[&str] = &[
+    "mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "ape",
+    "alac", "mid", "midi", "mp2", "aiff", "aif", "amr", "mka", "ac3", "dts",
 ];
 
 const EXT_PORTADA: &[&str] = &[
@@ -38,11 +44,34 @@ const EXT_PORTADA: &[&str] = &[
     "cover.jpg", "cover.png", "portada.jpg", "portada.png", "fanart.jpg",
 ];
 
+const EXT_IMAGEN: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
+
 pub fn es_video(nombre: &str) -> bool {
     Path::new(nombre)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| EXT_VIDEO.contains(&e.to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+pub fn es_audio(nombre: &str) -> bool {
+    Path::new(nombre)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| EXT_AUDIO.contains(&e.to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Vídeo o audio: cualquiera de los dos convierte la carpeta en una ficha.
+pub fn es_media(nombre: &str) -> bool {
+    es_video(nombre) || es_audio(nombre)
+}
+
+pub fn es_imagen(nombre: &str) -> bool {
+    Path::new(nombre)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| EXT_IMAGEN.contains(&e.to_lowercase().as_str()))
         .unwrap_or(false)
 }
 
@@ -166,38 +195,209 @@ fn limpiar(texto: &str) -> String {
     t.trim_matches(|c: char| c == '-' || c == ' ' || c == '(' || c == ')').to_string()
 }
 
-/// Busca un póster en la carpeta (nombre exacto conocido o primera imagen).
-pub fn buscar_portada(carpeta: &Path) -> Option<std::path::PathBuf> {
-    // Primero la propia carpeta, luego sus subcarpetas: en las series la
-    // portada suele estar dentro de la temporada.
-    if let Some(p) = portada_en(carpeta) {
-        return Some(p);
+/// Resolución (ancho, alto) leyendo solo las cabeceras del archivo.
+/// No decodifica la imagen, así que es muy rápido para miles de carpetas.
+pub fn resolucion_imagen(ruta: &Path) -> Option<(u32, u32)> {
+    let datos = std::fs::read(ruta).ok()?;
+    if datos.len() < 16 {
+        return None;
     }
-    let mut nivel1: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(carpeta) {
-        for e in rd.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                nivel1.push(e.path());
+    // PNG
+    if datos.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) && datos.len() >= 24 {
+        let w = u32::from_be_bytes([datos[16], datos[17], datos[18], datos[19]]);
+        let h = u32::from_be_bytes([datos[20], datos[21], datos[22], datos[23]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // GIF
+    if datos.len() >= 10 && (&datos[0..6] == b"GIF87a" || &datos[0..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([datos[6], datos[7]]) as u32;
+        let h = u16::from_le_bytes([datos[8], datos[9]]) as u32;
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // BMP
+    if datos.len() >= 26 && &datos[0..2] == b"BM" {
+        let w = i32::from_le_bytes([datos[18], datos[19], datos[20], datos[21]]).unsigned_abs();
+        let h = i32::from_le_bytes([datos[22], datos[23], datos[24], datos[25]]).unsigned_abs();
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // WEBP
+    if datos.len() >= 30 && &datos[0..4] == b"RIFF" && &datos[8..12] == b"WEBP" {
+        match &datos[12..16] {
+            b"VP8X" => {
+                let w = 1 + (datos[24] as u32 | ((datos[25] as u32) << 8) | ((datos[26] as u32) << 16));
+                let h = 1 + (datos[27] as u32 | ((datos[28] as u32) << 8) | ((datos[29] as u32) << 16));
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
             }
-        }
-    }
-    for d in &nivel1 {
-        if let Some(p) = portada_en(d) {
-            return Some(p);
-        }
-    }
-    for d in &nivel1 {
-        if let Ok(rd) = std::fs::read_dir(d) {
-            for e in rd.flatten() {
-                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    if let Some(p) = portada_en(&e.path()) {
-                        return Some(p);
+            b"VP8 " => {
+                if datos.len() >= 30 && datos[23] == 0x9d && datos[24] == 0x01 && datos[25] == 0x2a {
+                    let w = (u16::from_le_bytes([datos[26], datos[27]]) & 0x3fff) as u32;
+                    let h = (u16::from_le_bytes([datos[28], datos[29]]) & 0x3fff) as u32;
+                    if w > 0 && h > 0 {
+                        return Some((w, h));
                     }
                 }
             }
+            b"VP8L" => {
+                if datos.len() >= 25 && datos[20] == 0x2f {
+                    let b: u32 = u32::from_le_bytes([datos[21], datos[22], datos[23], datos[24]]);
+                    let w = (b & 0x3fff) + 1;
+                    let h = ((b >> 14) & 0x3fff) + 1;
+                    if w > 0 && h > 0 {
+                        return Some((w, h));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // JPEG: buscar marcador SOF (0xFFC0..0xFFCF salvo C4, C8, CC)
+    if datos.len() > 4 && datos[0] == 0xFF && datos[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < datos.len() {
+            if datos[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marcador = datos[i + 1];
+            if marcador == 0xD8 || marcador == 0x01 || (0xD0..=0xD7).contains(&marcador) {
+                i += 2;
+                continue;
+            }
+            let largo = u16::from_be_bytes([datos[i + 2], datos[i + 3]]) as usize;
+            if largo < 2 {
+                break;
+            }
+            let es_sof = (0xC0..=0xCF).contains(&marcador)
+                && marcador != 0xC4
+                && marcador != 0xC8
+                && marcador != 0xCC;
+            if es_sof && i + 9 <= datos.len() {
+                let h = u16::from_be_bytes([datos[i + 5], datos[i + 6]]) as u32;
+                let w = u16::from_be_bytes([datos[i + 7], datos[i + 8]]) as u32;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            i += 2 + largo;
         }
     }
     None
+}
+
+/// Puntuación de calidad: píxeles si se conoce, si no tamaño en disco.
+pub fn calidad_imagen(ruta: &Path) -> (u64, String) {
+    let tam = std::fs::metadata(ruta).map(|m| m.len()).unwrap_or(0);
+    match resolucion_imagen(ruta) {
+        Some((w, h)) => (
+            w as u64 * h as u64,
+            format!("{}x{}", w, h),
+        ),
+        None => (tam, format!("{} KB", tam / 1024)),
+    }
+}
+
+/// Imágenes candidatas a portada dentro de una carpeta concreta (sin bajar más).
+fn candidatos_portada(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut nombradas: Vec<PathBuf> = Vec::new();
+    let mut otras: Vec<PathBuf> = Vec::new();
+    for e in entries.flatten() {
+        if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let nombre = e.file_name().to_string_lossy().to_string();
+        let lower = nombre.to_lowercase();
+        if es_portada(&lower) {
+            nombradas.push(e.path());
+        } else if es_imagen(&lower) {
+            otras.push(e.path());
+        }
+    }
+    nombradas.sort();
+    otras.sort();
+    if nombradas.is_empty() {
+        otras
+    } else {
+        // Si hay portadas con nombre conocido, se prefieren y se avisa de las
+        // que tienen menos calidad (p. ej. poster.jpg vs poster_old.jpg).
+        nombradas
+    }
+}
+
+/// Elige la portada de mayor calidad de la carpeta y devuelve avisos si hay
+/// imágenes duplicadas o de peor calidad.
+pub fn buscar_portada_info(carpeta: &Path) -> (Option<PathBuf>, Vec<String>) {
+    let mut dirs: Vec<PathBuf> = vec![carpeta.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(carpeta) {
+        let mut nivel1: Vec<PathBuf> = rd
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.path())
+            .collect();
+        nivel1.sort();
+        dirs.extend(nivel1.iter().cloned());
+        for d in &nivel1 {
+            if let Ok(rd2) = std::fs::read_dir(d) {
+                let mut nivel2: Vec<PathBuf> = rd2
+                    .flatten()
+                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .map(|e| e.path())
+                    .collect();
+                nivel2.sort();
+                dirs.extend(nivel2);
+            }
+        }
+    }
+    for dir in dirs {
+        let candidatos = candidatos_portada(&dir);
+        if candidatos.is_empty() {
+            continue;
+        }
+        let mut evaluados: Vec<(PathBuf, u64, String)> = candidatos
+            .into_iter()
+            .map(|p| {
+                let (score, txt) = calidad_imagen(&p);
+                (p, score, txt)
+            })
+            .collect();
+        evaluados.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mejor = evaluados.remove(0);
+        let mut avisos = Vec::new();
+        if let Some(nombre_dir) = dir.file_name() {
+            for (p, _, txt) in &evaluados {
+                if p.file_name() == mejor.0.file_name() {
+                    continue;
+                }
+                let nm = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                let mm = mejor.0.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                avisos.push(format!(
+                    "«{}»: se usa «{}» ({}) y se dejó aparte «{}» ({}) por tener menos calidad.",
+                    nombre_dir.to_string_lossy(),
+                    mm,
+                    mejor.2,
+                    nm,
+                    txt
+                ));
+            }
+        }
+        return (Some(mejor.0), avisos);
+    }
+    (None, Vec::new())
+}
+
+/// Busca un póster en la carpeta (nombre exacto conocido o primera imagen).
+pub fn buscar_portada(carpeta: &Path) -> Option<PathBuf> {
+    buscar_portada_info(carpeta).0
 }
 
 #[cfg(test)]
@@ -215,23 +415,36 @@ mod pruebas {
         assert!(buscar_portada(&base).is_some(), "debe encontrar la portada dentro de la temporada");
         let _ = std::fs::remove_dir_all(&base);
     }
-}
 
-/// Imagen de portada dentro de una carpeta concreta (sin bajar más).
-fn portada_en(dir: &Path) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut candidatos: Vec<std::path::PathBuf> = Vec::new();
-    for e in entries.flatten() {
-        if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let nombre = e.file_name().to_string_lossy().to_lowercase();
-        if es_portada(&nombre) {
-            return Some(e.path());
-        }
-        if nombre.ends_with(".jpg") || nombre.ends_with(".png") || nombre.ends_with(".jpeg") {
-            candidatos.push(e.path());
-        }
+    #[test]
+    fn audio_es_media() {
+        assert!(es_audio("tema.mp3"));
+        assert!(es_audio("disco.FLAC"));
+        assert!(es_media("cancion.m4a"));
+        assert!(!es_audio("poster.jpg"));
     }
-    candidatos.into_iter().next()
+
+    #[test]
+    fn elige_la_imagen_de_mayor_resolucion() {
+        // PNG mínimo con cabecera IHDR válida (se leen solo los primeros bytes).
+        fn png(w: u32, h: u32) -> Vec<u8> {
+            let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            v.extend_from_slice(&[0, 0, 0, 13]);
+            v.extend_from_slice(b"IHDR");
+            v.extend_from_slice(&w.to_be_bytes());
+            v.extend_from_slice(&h.to_be_bytes());
+            v.extend_from_slice(&[8, 2, 0, 0, 0]);
+            v.extend_from_slice(&[0, 0, 0, 0]);
+            v
+        }
+        let dir = std::env::temp_dir().join("catalogo_prueba_calidad");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("poster.png"), png(300, 450)).unwrap();
+        std::fs::write(dir.join("folder.png"), png(1000, 1500)).unwrap();
+        let (ruta, avisos) = buscar_portada_info(&dir);
+        assert_eq!(ruta.unwrap().file_name().unwrap(), "folder.png");
+        assert!(!avisos.is_empty(), "debe avisar de la imagen de menor calidad");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

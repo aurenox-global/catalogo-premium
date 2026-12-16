@@ -100,23 +100,63 @@ fn escribir_archivo(inicio: i64, ultima: i64) {
 }
 
 #[cfg(target_os = "windows")]
+fn wide_win(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
 fn leer_registro() -> Option<(i64, i64)> {
-    let salida = catalogo_core::proc::comando("reg")
-        .args(["query", CLAVE_REG, "/v", "trial"])
-        .output()
-        .ok()?;
-    if !salida.status.success() {
-        return None;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lpSubKey: *const u16,
+            lpValue: *const u16,
+            dwFlags: u32,
+            pdwType: *mut u32,
+            pvData: *mut core::ffi::c_void,
+            pcbData: *mut u32,
+        ) -> i32;
     }
-    let texto = String::from_utf8_lossy(&salida.stdout);
-    let valor = texto
-        .lines()
-        .find(|l| l.contains("trial"))?
-        .split("REG_SZ")
-        .nth(1)?
-        .trim()
-        .to_string();
-    validar(&valor)
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    let sub = wide_win(r"Software\YoanPC\Catalogo");
+    let val = wide_win("trial");
+    unsafe {
+        let mut tam: u32 = 0;
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut tam,
+        );
+        if rc != 0 || tam == 0 {
+            return None;
+        }
+        let mut buf: Vec<u16> = vec![0; tam as usize / 2 + 1];
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut tam,
+        );
+        if rc != 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf);
+        let valor = s.trim_matches('\0').trim().to_string();
+        if valor.is_empty() { None } else { validar(&valor) }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -126,20 +166,61 @@ fn leer_registro() -> Option<(i64, i64)> {
 
 #[cfg(target_os = "windows")]
 fn escribir_registro(inicio: i64, ultima: i64) {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: isize,
+            lpSubKey: *const u16,
+            reserved: u32,
+            lpClass: *const u16,
+            dwOptions: u32,
+            samDesired: u32,
+            lpSecurityAttributes: *const core::ffi::c_void,
+            phkResult: *mut isize,
+            lpdwDisposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            lpValueName: *const u16,
+            reserved: u32,
+            dwType: u32,
+            lpData: *const u8,
+            cbData: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
     let valor = firmar(inicio, ultima);
-    let _ = catalogo_core::proc::comando("reg")
-        .args([
-            "add",
-            CLAVE_REG,
-            "/v",
-            "trial",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &valor,
-            "/f",
-        ])
-        .output();
+    let sub = wide_win(r"Software\YoanPC\Catalogo");
+    let val = wide_win("trial");
+    let datos: Vec<u16> = valor.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey: isize = 0;
+        let mut disp: u32 = 0;
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            0x20006,
+            std::ptr::null(),
+            &mut hkey,
+            &mut disp,
+        ) != 0
+        {
+            return;
+        }
+        let _ = RegSetValueExW(
+            hkey,
+            val.as_ptr(),
+            0,
+            1,
+            datos.as_ptr() as *const u8,
+            (datos.len() * 2) as u32,
+        );
+        RegCloseKey(hkey);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
