@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "catalogo-core"
-version = "0.3.86"
+version = "0.3.87"
 dependencies = [
  "anyhow",
  "base64",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "catalogo-desktop"
-version = "0.3.86"
+version = "0.3.87"
 dependencies = [
  "anyhow",
  "base64",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "licencia"
-version = "0.3.86"
+version = "0.3.87"
 dependencies = [
  "anyhow",
  "base64",

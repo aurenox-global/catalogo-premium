@@ -52,7 +52,7 @@ pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) {
                 }
                 trabajo = true;
                 match buscar(&it, &carpeta, !imagen_ok) {
-                    Some((sinopsis, elenco, imagen)) if !sinopsis.is_empty() || imagen.is_some() => {
+                    Some((sinopsis, elenco, imagen)) if !sinopsis.is_empty() || !elenco.is_empty() || imagen.is_some() => {
                         let sin = if sinopsis.is_empty() { it.sinopsis.clone() } else { sinopsis };
                         let ele = if elenco.is_empty() { it.elenco.clone() } else { elenco };
                         let _ = db.set_meta(it.id, &sin, &ele, 1);
@@ -110,32 +110,29 @@ fn buscar(it: &MediaItem, carpeta: &Path, necesita_imagen: bool) -> Option<(Stri
     let mut elenco = String::new();
     let mut portada: Option<String> = None;
 
-    if !es_pelicula {
-        if let Some(t) = tvmaze(&titulo) {
-            sinopsis = t.0;
-            elenco = t.1;
-            portada = t.2;
-        }
-    }
+    // Primero Wikipedia (reseña en español si existe) y TVMaze como
+    // complemento/alternativa. Nunca se acepta una página sin comprobar
+    // que su título coincide con el del título del catálogo.
     for idioma in ["es", "en"] {
         if let Some(w) = wikipedia(idioma, &titulo, it.anio, es_pelicula) {
-            if sinopsis.is_empty() {
-                sinopsis = w.0;
-                if elenco.is_empty() {
-                    elenco = w.1;
-                }
-            } else if elenco.is_empty() {
+            sinopsis = w.0;
+            if elenco.is_empty() {
                 elenco = w.1;
             }
+            portada = w.2;
+            break;
+        }
+    }
+    if !es_pelicula {
+        if let Some(t) = tvmaze(&titulo) {
+            if sinopsis.is_empty() {
+                sinopsis = t.0;
+            }
+            if elenco.is_empty() {
+                elenco = t.1;
+            }
             if portada.is_none() {
-                portada = w.2;
-            }
-            if !sinopsis.is_empty() && !elenco.is_empty() && portada.is_some() {
-                break;
-            }
-            // Si ya hay reseña pero falta portada o elenco, se prueba el otro idioma.
-            if idioma == "en" {
-                break;
+                portada = t.2;
             }
         }
     }
@@ -230,86 +227,160 @@ fn wikipedia(
     anio: Option<i32>,
     es_pelicula: bool,
 ) -> Option<(String, String, Option<String>)> {
-    let q = if idioma == "es" {
+    // intitle: obliga a que las palabras del título estén en el título de la
+    // página, no en cualquier mención del texto (así no salen capítulos de
+    // otras series que casualmente mencionan el nombre).
+    let limpio_titulo = titulo.replace('"', " ").trim().to_string();
+    if limpio_titulo.is_empty() {
+        return None;
+    }
+    let base = format!("intitle:\"{}\"", limpio_titulo);
+    let (q_tipo, q_base) = if idioma == "es" {
         if es_pelicula {
-            format!(
-                "{} película{}",
-                titulo,
-                anio.map(|a| format!(" {}", a)).unwrap_or_default()
-            )
+            (format!("{} película", base), base.clone())
         } else {
-            format!("{} serie", titulo)
+            (format!("{} serie", base), base.clone())
         }
     } else if es_pelicula {
-        format!("{} film", titulo)
+        (format!("{} film", base), base.clone())
     } else {
-        format!("{} TV series", titulo)
+        (format!("{} TV series", base), base.clone())
     };
-    let url = format!(
-        "https://{}.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch={}&gsrlimit=3&prop=extracts|pageimages&exintro=1&explaintext=1&piprop=thumbnail&pithumbsize=600&redirects=1",
-        idioma,
-        enc(&q)
-    );
-    let texto = leer(&url)?;
-    let v: Value = serde_json::from_str(&texto).ok()?;
-    let pages = v["query"]["pages"].as_object()?;
-    let mut elegida: Option<(i32, String, String, Option<String>)> = None;
-    for (_id, p) in pages {
-        let name = p["title"].as_str().unwrap_or("");
-        let low = name.to_lowercase();
-        if low.contains("desambiguaci") || low.contains("disambiguation") {
-            continue;
-        }
-        if !parecido(titulo, name) {
-            continue;
-        }
-        let extract = p["extract"].as_str().unwrap_or("");
-        if extract.trim().is_empty() {
-            continue;
-        }
-        let thumb = p["thumbnail"]["source"].as_str().map(|s| s.to_string());
-        let mut puntos = 0;
-        if let Some(a) = anio {
-            if name.contains(&a.to_string()) {
-                puntos += 2;
+
+    for consulta in [q_tipo, q_base] {
+        let url = format!(
+            "https://{}.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch={}&gsrlimit=5&prop=extracts|pageimages&exintro=1&explaintext=1&piprop=thumbnail&pithumbsize=600&redirects=1",
+            idioma,
+            enc(&consulta)
+        );
+        let Some(texto) = leer(&url) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&texto) else { continue };
+        let Some(pages) = v["query"]["pages"].as_object() else { continue };
+        let mut elegida: Option<(i32, String, String, Option<String>)> = None;
+        for (_id, p) in pages {
+            let name = p["title"].as_str().unwrap_or("");
+            let extract = p["extract"].as_str().unwrap_or("");
+            if extract.trim().is_empty() {
+                continue;
+            }
+            let thumb = p["thumbnail"]["source"].as_str().map(|s| s.to_string());
+            let puntos = puntuar_pagina(titulo, name, extract, anio, es_pelicula, thumb.is_some());
+            if puntos < 3 {
+                continue;
+            }
+            let mejor = elegida.as_ref().map(|e| puntos > e.0).unwrap_or(true);
+            if mejor {
+                elegida = Some((puntos, name.to_string(), extract.to_string(), thumb));
             }
         }
-        if low.contains("película") || low.contains("pelicula") || low.contains("film")
-            || low.contains("serie") || low.contains("anime") || low.contains("temporada")
-        {
-            puntos += 1;
-        }
-        if thumb.is_some() {
-            puntos += 1;
-        }
-        let mejor = elegida.as_ref().map(|e| puntos > e.0).unwrap_or(true);
-        if mejor {
-            elegida = Some((puntos, name.to_string(), extract.to_string(), thumb));
-        }
-    }
-    let (_, nombre_pagina, extract, thumb) = elegida?;
-    let mut sin = extract.trim().to_string();
-    recortar(&mut sin, 700);
-    // Elenco: se pide el texto completo y se lee la sección Reparto/Elenco.
-    let mut elenco = String::new();
-    let url2 = format!(
-        "https://{}.wikipedia.org/w/api.php?action=query&format=json&prop=extracts&explaintext=1&titles={}&redirects=1&exlimit=1",
-        idioma,
-        enc(&nombre_pagina)
-    );
-    if let Some(txt) = leer(&url2) {
-        if let Ok(v2) = serde_json::from_str::<Value>(&txt) {
-            if let Some(pages) = v2["query"]["pages"].as_object() {
-                for (_id, p) in pages {
-                    if let Some(full) = p["extract"].as_str() {
-                        elenco = elenco_de(full);
-                        break;
+        if let Some((_, nombre_pagina, extract, thumb)) = elegida {
+            let mut sin = extract.trim().to_string();
+            recortar(&mut sin, 700);
+            // Elenco: se pide el texto completo y se lee la sección Reparto/Elenco.
+            let mut elenco = String::new();
+            let url2 = format!(
+                "https://{}.wikipedia.org/w/api.php?action=query&format=json&prop=extracts&explaintext=1&titles={}&redirects=1&exlimit=1",
+                idioma,
+                enc(&nombre_pagina)
+            );
+            if let Some(txt) = leer(&url2) {
+                if let Ok(v2) = serde_json::from_str::<Value>(&txt) {
+                    if let Some(pages2) = v2["query"]["pages"].as_object() {
+                        for (_id, p) in pages2 {
+                            if let Some(full) = p["extract"].as_str() {
+                                elenco = elenco_de(full);
+                                break;
+                            }
+                        }
                     }
                 }
             }
+            return Some((sin, elenco, thumb));
         }
     }
-    Some((sin, elenco, thumb))
+    None
+}
+
+/// Título sin el paréntesis aclaratorio, normalizado ("La viuda negra (telenovela)" -> "la viuda negra").
+fn titulo_base(raw: &str) -> String {
+    let t = raw.trim();
+    let sin = match t.find('(') {
+        Some(p) => &t[..p],
+        None => t,
+    };
+    normalizar(sin)
+}
+
+/// Puntúa una página de Wikipedia y descarta las que no son del título o
+/// que son de otro tipo de obra (personaje, cómic, episodio, etc.).
+fn puntuar_pagina(
+    buscado: &str,
+    nombre: &str,
+    extract: &str,
+    anio: Option<i32>,
+    es_pelicula: bool,
+    tiene_thumb: bool,
+) -> i32 {
+    let base_b = titulo_base(buscado);
+    let base_n = titulo_base(nombre);
+    let low = nombre.to_lowercase();
+    let ext = extract.to_lowercase();
+    if low.contains("desambiguaci") || low.contains("disambiguation") {
+        return -100;
+    }
+    if ext.contains("puede referirse a") || ext.contains("desambiguación") {
+        return -100;
+    }
+    let mut pts = 0;
+    if !base_b.is_empty() && base_b == base_n {
+        pts += 5;
+    } else if parecido(buscado, nombre) {
+        pts += 1;
+    } else {
+        return -100;
+    }
+    if let Some(a) = anio {
+        let s = a.to_string();
+        if low.contains(&s) || ext.contains(&s) {
+            pts += 2;
+        }
+    }
+    let tipo_serie = low.contains("serie")
+        || low.contains("telenovela")
+        || low.contains("miniserie")
+        || low.contains("anime")
+        || low.contains("tv series")
+        || ext.contains("es una serie")
+        || ext.contains("es una telenovela");
+    let tipo_peli = low.contains("película")
+        || low.contains("pelicula")
+        || low.contains("film")
+        || ext.contains("es una película")
+        || ext.contains("es una pelicula");
+    if es_pelicula && tipo_peli {
+        pts += 2;
+    }
+    if !es_pelicula && tipo_serie {
+        pts += 2;
+    }
+    if es_pelicula && !tipo_peli && tipo_serie {
+        pts -= 2;
+    }
+    if !es_pelicula && !tipo_serie && tipo_peli {
+        pts -= 2;
+    }
+    for malo in [
+        "personaje", "cómic", "comic", "episodio", "álbum", "album", "videojuego",
+        "canción", "cancion", "libro", "banda sonora", "soundtrack", "novela gráfica",
+    ] {
+        if low.contains(malo) {
+            pts -= 6;
+        }
+    }
+    if tiene_thumb {
+        pts += 1;
+    }
+    pts
 }
 
 fn limpiar_html(t: &str) -> String {
@@ -367,7 +438,7 @@ fn limpiar_titulo(t: &str) -> String {
             saltar_siguiente = true;
             continue;
         }
-        if basura.contains(&low.as_str()) {
+        if basura.contains(&low.as_str()) || es_ordinal(&low) {
             continue;
         }
         if low.len() == 4 && low.chars().all(|c| c.is_ascii_digit()) {
@@ -391,6 +462,29 @@ fn limpiar_titulo(t: &str) -> String {
     } else {
         out
     }
+}
+
+/// true para prefijos de orden que a veces traen las carpetas:
+/// "1ra", "2da", "3ra", "4ta", "1era", "1ro", "2do", "1st", etc.
+fn es_ordinal(low: &str) -> bool {
+    let w = low.trim_matches(|c: char| !c.is_alphanumeric() && c != 'ª' && c != 'º');
+    let b = w.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_digit() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 || i > 2 || i == b.len() {
+        return false;
+    }
+    let suf = &w[i..];
+    matches!(
+        suf,
+        "ra" | "da" | "ta" | "na" | "va" | "ma" | "era" | "do" | "ro" | "to" | "mo"
+            | "vo" | "no" | "er" | "st" | "nd" | "rd" | "th" | "ª" | "º"
+    )
 }
 
 fn es_marca_capitulo(low: &str) -> bool {
@@ -423,7 +517,8 @@ fn es_marca_capitulo(low: &str) -> bool {
 }
 
 fn normalizar(s: &str) -> String {
-    s.to_lowercase()
+    let t: String = s
+        .to_lowercase()
         .chars()
         .map(|c| match c {
             'á' | 'à' | 'ä' | 'â' => 'a',
@@ -435,7 +530,8 @@ fn normalizar(s: &str) -> String {
             c if c.is_alphanumeric() => c,
             _ => ' ',
         })
-        .collect()
+        .collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn parecido(buscado: &str, nombre: &str) -> bool {
@@ -469,6 +565,30 @@ mod pruebas {
     fn limpia_titulos() {
         assert_eq!(limpiar_titulo("Breaking Bad (2008) 1080p"), "Breaking Bad");
         assert_eq!(limpiar_titulo("La Casa de Papel S01E02"), "La Casa de Papel");
+        assert_eq!(limpiar_titulo("1ra La Viuda Negra"), "La Viuda Negra");
+        assert_eq!(limpiar_titulo("2da La Casa de Papel S01E02"), "La Casa de Papel");
+    }
+
+    #[test]
+    fn rechaza_paginas_de_otro_titulo() {
+        let malo = puntuar_pagina(
+            "La Viuda Negra",
+            "Batman (serie de televisión)",
+            "Batman es una serie de televisión estadounidense.",
+            None,
+            false,
+            true,
+        );
+        assert!(malo < 3, "Batman no debe pasar como La Viuda Negra");
+        let bueno = puntuar_pagina(
+            "La Viuda Negra",
+            "La viuda negra (telenovela)",
+            "La viuda negra es una telenovela producida por RTI Televisión y Televisa.",
+            Some(2014),
+            false,
+            true,
+        );
+        assert!(bueno >= 5, "la telenovela correcta debe ganar");
     }
 
     #[test]

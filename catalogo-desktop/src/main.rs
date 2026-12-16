@@ -890,6 +890,21 @@ impl App {
         } else {
             "app: base de datos NO se pudo abrir"
         });
+        // Versión 2 del buscador de reseñas: se limpian las sinopsis
+        // antiguas (algunas eran de otra serie por una búsqueda demasiado
+        // amplia) para que el hilo de enriquecimiento las detecte de nuevo.
+        if let Some(d) = &db {
+            let ver = d.get_config("meta_version").ok().flatten().unwrap_or_default();
+            if ver != "2" {
+                match d.limpiar_meta() {
+                    Ok(n) => arranque::log(&format!(
+                        "app: resenas reiniciadas con el buscador v2 ({} filas)", n
+                    )),
+                    Err(e) => arranque::log(&format!("app: no se pudieron reiniciar resenas: {e}")),
+                }
+                let _ = d.set_config("meta_version", "2");
+            }
+        }
         tray::iniciar();
 
         {

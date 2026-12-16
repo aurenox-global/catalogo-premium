@@ -414,6 +414,19 @@ impl Db {
     }
 
     /// Guarda la reseña y el elenco obtenidos de internet.
+    /// Borra reseñas/elenco y las portadas descargadas de internet para que
+    /// se vuelvan a buscar con la versión corregida del buscador. Las
+    /// portadas locales del usuario se conservan.
+    pub fn limpiar_meta(&self) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE media SET sinopsis = '', elenco = '', meta_estado = 0,
+             imagen = CASE WHEN imagen LIKE '%portadas_web%' THEN NULL ELSE imagen END
+             WHERE lower(categoria) <> 'musica'",
+            [],
+        )?;
+        Ok(n)
+    }
+
     pub fn set_meta(&self, id: i64, sinopsis: &str, elenco: &str, estado: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE media SET sinopsis = ?, elenco = ?, meta_estado = ?, meta_buscado = ? WHERE id = ?",

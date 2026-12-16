@@ -156,34 +156,54 @@ object Api {
 
     /** Busca reseña, elenco y portada en Wikipedia (solo si hay internet). */
     fun infoWikipedia(titulo: String, anio: Int?, esPelicula: Boolean): WikiInfo? {
-        var limpio = titulo.trim()
+        val limpio = limpiarTitulo(titulo)
         if (limpio.isBlank()) return null
-        val consultaBase = when {
-            esPelicula && anio != null -> limpio + " película " + anio
-            esPelicula -> limpio + " película"
-            else -> limpio + " serie"
-        }
+        val citado = limpio.replace("\"", " ").trim()
+        if (citado.isBlank()) return null
+        val base = "intitle:\"" + citado + "\""
         for (idioma in listOf("es", "en")) {
-            val q = if (idioma == "es") consultaBase else if (esPelicula) limpio + " film" else limpio + " TV series"
-            try {
-                val busca = "https://" + idioma + ".wikipedia.org/w/api.php?action=query&format=json" +
-                    "&generator=search&gsrsearch=" + java.net.URLEncoder.encode(q, "UTF-8") +
-                    "&gsrlimit=3&prop=extracts|pageimages&exintro=1&explaintext=1" +
-                    "&piprop=thumbnail&pithumbsize=600&redirects=1"
-                val raiz = JSONObject(bajar(busca) ?: continue)
-                val pages = raiz.optJSONObject("query")?.optJSONObject("pages") ?: continue
-                val claves = pages.keys()
-                while (claves.hasNext()) {
-                    val p = pages.optJSONObject(claves.next()) ?: continue
-                    val extract = p.optString("extract", "").trim()
-                    if (extract.isBlank()) continue
-                    val nombrePagina = p.optString("title", "")
-                    val portada = p.optJSONObject("thumbnail")?.optString("source", "") ?: ""
+            val qual = when {
+                idioma == "es" && esPelicula -> "película"
+                idioma == "es" -> "serie"
+                esPelicula -> "film"
+                else -> "TV series"
+            }
+            val consultas = listOf(base + " " + qual, base)
+            for (q in consultas) {
+                try {
+                    val busca = "https://" + idioma + ".wikipedia.org/w/api.php?action=query&format=json" +
+                        "&generator=search&gsrsearch=" + java.net.URLEncoder.encode(q, "UTF-8") +
+                        "&gsrlimit=5&prop=extracts|pageimages&exintro=1&explaintext=1" +
+                        "&piprop=thumbnail&pithumbsize=600&redirects=1"
+                    val raiz = JSONObject(bajar(busca) ?: continue)
+                    val pages = raiz.optJSONObject("query")?.optJSONObject("pages") ?: continue
+                    val claves = pages.keys()
+                    var mejorPuntos = -1000
+                    var mejorNombre = ""
+                    var mejorExtract = ""
+                    var mejorPortada: String? = null
+                    while (claves.hasNext()) {
+                        val p = pages.optJSONObject(claves.next()) ?: continue
+                        val extract = p.optString("extract", "").trim()
+                        if (extract.isBlank()) continue
+                        val nombrePagina = p.optString("title", "")
+                        val portada = p.optJSONObject("thumbnail")?.optString("source", "") ?: ""
+                        val pts = puntuarPagina(
+                            limpio, nombrePagina, extract, anio, esPelicula, portada.isNotBlank()
+                        )
+                        if (pts >= 3 && pts > mejorPuntos) {
+                            mejorPuntos = pts
+                            mejorNombre = nombrePagina
+                            mejorExtract = extract
+                            mejorPortada = portada.ifBlank { null }
+                        }
+                    }
+                    if (mejorPuntos < 3) continue
                     var elenco = ""
                     try {
                         val completa = "https://" + idioma + ".wikipedia.org/w/api.php?action=query&format=json" +
                             "&prop=extracts&explaintext=1&titles=" +
-                            java.net.URLEncoder.encode(nombrePagina, "UTF-8") + "&redirects=1&exlimit=1"
+                            java.net.URLEncoder.encode(mejorNombre, "UTF-8") + "&redirects=1&exlimit=1"
                         val r2 = JSONObject(bajar(completa) ?: "")
                         val pages2 = r2.optJSONObject("query")?.optJSONObject("pages")
                         if (pages2 != null) {
@@ -194,13 +214,122 @@ object Api {
                             }
                         }
                     } catch (_: Exception) { }
-                    var sin = extract
+                    var sin = mejorExtract
                     if (sin.length > 700) sin = sin.substring(0, 700).trimEnd() + "…"
-                    return WikiInfo(sin, elenco, portada.ifBlank { null })
-                }
-            } catch (_: Exception) { }
+                    return WikiInfo(sin, elenco, mejorPortada)
+                } catch (_: Exception) { }
+            }
         }
         return null
+    }
+
+    private fun normalizar(s: String): String {
+        val sb = StringBuilder()
+        for (ch in s.lowercase()) {
+            val c = when (ch) {
+                'á', 'à', 'ä', 'â' -> 'a'
+                'é', 'è', 'ë', 'ê' -> 'e'
+                'í', 'ì', 'ï', 'î' -> 'i'
+                'ó', 'ò', 'ö', 'ô' -> 'o'
+                'ú', 'ù', 'ü', 'û' -> 'u'
+                'ñ' -> 'n'
+                else -> if (ch.isLetterOrDigit()) ch else ' '
+            }
+            sb.append(c)
+        }
+        return sb.toString().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    private fun tituloBase(raw: String): String = normalizar(raw.substringBefore('('))
+
+    private fun parecido(buscado: String, nombre: String): Boolean {
+        val a = normalizar(buscado)
+        val b = normalizar(nombre)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (b.contains(a) || a.contains(b)) return true
+        val ta = a.split(" ").filter { it.length > 2 }
+        val tb = b.split(" ").filter { it.length > 2 }
+        if (ta.isEmpty() || tb.isEmpty()) return false
+        val comunes = ta.count { w -> tb.any { it == w } }
+        return comunes >= 1 && comunes * 100 / ta.size >= 50
+    }
+
+    private fun esOrdinal(low: String): Boolean {
+        val w = low.trim { !it.isLetterOrDigit() && it != 'ª' && it != 'º' }
+        if (w.isEmpty() || !w[0].isDigit()) return false
+        var i = 0
+        while (i < w.length && w[i].isDigit()) i++
+        if (i == 0 || i > 2 || i == w.length) return false
+        val suf = w.substring(i)
+        return suf in setOf(
+            "ra", "da", "ta", "na", "va", "ma", "era", "do", "ro", "to", "mo",
+            "vo", "no", "er", "st", "nd", "rd", "th", "ª", "º"
+        )
+    }
+
+    private fun limpiarTitulo(t: String): String {
+        var s = t.trim()
+        val p = s.indexOf('(')
+        if (p > 0 && s.substring(p).contains(')')) s = s.substring(0, p).trim()
+        val basura = setOf(
+            "1080p", "720p", "480p", "2160p", "4k", "hdr", "web-dl", "webdl", "webrip",
+            "bluray", "blu-ray", "dvdrip", "x264", "x265", "hevc", "aac", "ac3", "latino",
+            "castellano", "dual", "sub", "subtitulado", "completa", "completo", "audio",
+            "hd", "fhd", "uhd"
+        )
+        val partes = ArrayList<String>()
+        var saltar = false
+        for (w in s.split(Regex("\\s+"))) {
+            val low = w.lowercase()
+            if (saltar) { saltar = false; continue }
+            if (low == "temporada" || low == "temporadas" || low == "season") { saltar = true; continue }
+            if (low in basura || esOrdinal(low)) continue
+            if (low.length == 4 && low.all { it.isDigit() }) {
+                val a = low.toIntOrNull()
+                if (a != null && a in 1900..2099) continue
+            }
+            if (Regex("^s\\d+e\\d+$").matches(low) || Regex("^\\d+x\\d+$").matches(low)) continue
+            partes.add(w)
+        }
+        val out = partes.joinToString(" ").trim('-', '.', ' ')
+        return out.ifEmpty { t.trim() }
+    }
+
+    private fun puntuarPagina(
+        buscado: String, nombre: String, extract: String,
+        anio: Int?, esPelicula: Boolean, tieneThumb: Boolean
+    ): Int {
+        val baseB = tituloBase(buscado)
+        val baseN = tituloBase(nombre)
+        val low = nombre.lowercase()
+        val ext = extract.lowercase()
+        if (low.contains("desambiguaci") || low.contains("disambiguation")) return -100
+        if (ext.contains("puede referirse a") || ext.contains("desambiguación")) return -100
+        var pts = 0
+        if (baseB.isNotEmpty() && baseB == baseN) pts += 5
+        else if (parecido(buscado, nombre)) pts += 1
+        else return -100
+        if (anio != null) {
+            val sa = anio.toString()
+            if (low.contains(sa) || ext.contains(sa)) pts += 2
+        }
+        val tipoSerie = low.contains("serie") || low.contains("telenovela") ||
+            low.contains("miniserie") || low.contains("anime") || low.contains("tv series") ||
+            ext.contains("es una serie") || ext.contains("es una telenovela")
+        val tipoPeli = low.contains("película") || low.contains("pelicula") ||
+            low.contains("film") || ext.contains("es una película") || ext.contains("es una pelicula")
+        if (esPelicula && tipoPeli) pts += 2
+        if (!esPelicula && tipoSerie) pts += 2
+        if (esPelicula && !tipoPeli && tipoSerie) pts -= 2
+        if (!esPelicula && !tipoSerie && tipoPeli) pts -= 2
+        for (malo in listOf(
+            "personaje", "cómic", "comic", "episodio", "álbum", "album", "videojuego",
+            "canción", "cancion", "libro", "banda sonora", "soundtrack", "novela gráfica"
+        )) {
+            if (low.contains(malo)) pts -= 6
+        }
+        if (tieneThumb) pts += 1
+        return pts
     }
 
     private fun bajar(url: String): String? {
