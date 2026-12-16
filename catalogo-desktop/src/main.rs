@@ -1965,15 +1965,26 @@ impl eframe::App for App {
                 })
                 .map(|(i, _)| i)
                 .collect();
-            let mut generos: Vec<String> = base
+            // Lista completa de géneros (los fijos del catálogo) más cualquier
+            // género extra que venga de una carpeta escaneada.
+            let mut generos: Vec<String> = catalogo_core::parse::GENEROS
+                .iter()
+                .map(|g| g.to_string())
+                .collect();
+            let mut extras: Vec<String> = base
                 .iter()
                 .filter_map(|i| {
                     let g = self.items[*i].genero.trim();
                     if g.is_empty() { None } else { Some(g.to_string()) }
                 })
                 .collect();
-            generos.sort_by_key(|g| g.to_lowercase());
-            generos.dedup();
+            extras.sort_by_key(|g| g.to_lowercase());
+            extras.dedup();
+            for g in extras {
+                if !generos.iter().any(|x| x.eq_ignore_ascii_case(&g)) {
+                    generos.push(g);
+                }
+            }
             if self.genero_filtro != "Todos" && !generos.contains(&self.genero_filtro) {
                 self.genero_filtro = "Todos".into();
             }

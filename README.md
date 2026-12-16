@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.85)
+# Catálogo Rust (v0.3.86)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
