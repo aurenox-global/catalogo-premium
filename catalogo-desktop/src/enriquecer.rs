@@ -8,8 +8,8 @@ use catalogo_core::MediaItem;
 use serde_json::Value;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 
 const UA: &str = "CatalogoPremium/0.3.84 (Windows)";
 
@@ -20,18 +20,26 @@ pub struct Cambio {
     pub imagen: Option<String>,
 }
 
-pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) {
+/// Inicia el hilo de reseñas/portadas. Devuelve un canal para despertarlo
+/// (p. ej. al pulsar "Reparar portadas y reseñas").
+pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) -> Sender<()> {
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
     let _ = std::thread::Builder::new()
         .name("enriquecer".into())
         .spawn(move || loop {
             if !hay_internet() {
-                std::thread::sleep(Duration::from_secs(90));
+                esperar(&wake_rx, 90);
                 continue;
             }
             let Ok(db) = catalogo_core::Db::open(&db_path) else {
-                std::thread::sleep(Duration::from_secs(60));
+                esperar(&wake_rx, 60);
                 continue;
             };
+            let tmdb_key = db
+                .get_config("tmdb_key")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let items = db.media().unwrap_or_default();
             let mut trabajo = false;
             for it in items {
@@ -51,7 +59,7 @@ pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) {
                     continue;
                 }
                 trabajo = true;
-                match buscar(&it, &carpeta, !imagen_ok) {
+                match buscar(&it, &carpeta, !imagen_ok, &tmdb_key) {
                     Some((sinopsis, elenco, imagen)) if !sinopsis.is_empty() || !elenco.is_empty() || imagen.is_some() => {
                         let sin = if sinopsis.is_empty() { it.sinopsis.clone() } else { sinopsis };
                         let ele = if elenco.is_empty() { it.elenco.clone() } else { elenco };
@@ -69,12 +77,28 @@ pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) {
                 }
                 std::thread::sleep(Duration::from_millis(350));
             }
-            if trabajo {
-                std::thread::sleep(Duration::from_secs(20));
-            } else {
-                std::thread::sleep(Duration::from_secs(600));
-            }
+            let pausa = if trabajo { 15 } else { 30 };
+            esperar(&wake_rx, pausa);
         });
+    wake_tx
+}
+
+fn esperar(rx: &Receiver<()>, segundos: u64) {
+    let fin = Instant::now() + Duration::from_secs(segundos);
+    loop {
+        let resto = fin.saturating_duration_since(Instant::now());
+        if resto.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(resto) {
+            Ok(_) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(resto);
+                break;
+            }
+        }
+    }
 }
 
 fn hay_internet() -> bool {
@@ -99,31 +123,62 @@ fn leer(url: &str) -> Option<String> {
     http(url).and_then(|b| String::from_utf8(b).ok())
 }
 
-fn buscar(it: &MediaItem, carpeta: &Path, necesita_imagen: bool) -> Option<(String, String, Option<String>)> {
+fn buscar(
+    it: &MediaItem,
+    carpeta: &Path,
+    necesita_imagen: bool,
+    tmdb_key: &str,
+) -> Option<(String, String, Option<String>)> {
     let titulo = limpiar_titulo(&it.titulo);
     if titulo.is_empty() {
         return None;
     }
     let es_pelicula = it.categoria.eq_ignore_ascii_case("Peliculas")
         || it.categoria.eq_ignore_ascii_case("Documentales");
+    let es_anime = it.categoria.eq_ignore_ascii_case("Anime");
     let mut sinopsis = String::new();
     let mut elenco = String::new();
     let mut portada: Option<String> = None;
 
-    // Primero Wikipedia (reseña en español si existe) y TVMaze como
-    // complemento/alternativa. Nunca se acepta una página sin comprobar
-    // que su título coincide con el del título del catálogo.
-    for idioma in ["es", "en"] {
-        if let Some(w) = wikipedia(idioma, &titulo, it.anio, es_pelicula) {
-            sinopsis = w.0;
-            if elenco.is_empty() {
-                elenco = w.1;
+    // 1) TMDB (películas y series; la mejor portada y reseña en español).
+    if !tmdb_key.trim().is_empty() {
+        if let Some(t) = tmdb(tmdb_key.trim(), &titulo, it.anio, es_pelicula) {
+            if !t.0.is_empty() {
+                sinopsis = t.0;
             }
-            portada = w.2;
-            break;
+            portada = t.1;
         }
     }
-    if !es_pelicula {
+    // 2) Anime: Jikan (MyAnimeList), gratis y sin clave.
+    if es_anime {
+        if let Some(j) = jikan(&titulo, it.anio) {
+            if sinopsis.is_empty() {
+                sinopsis = j.0;
+            }
+            if portada.is_none() {
+                portada = j.1;
+            }
+        }
+    }
+    // 3) Wikipedia (reseña en español e inglés + elenco + imagen).
+    if sinopsis.is_empty() || elenco.is_empty() || portada.is_none() {
+        for idioma in ["es", "en"] {
+            if let Some(w) = wikipedia(idioma, &titulo, it.anio, es_pelicula) {
+                if sinopsis.is_empty() {
+                    sinopsis = w.0;
+                }
+                if elenco.is_empty() {
+                    elenco = w.1;
+                }
+                if portada.is_none() {
+                    portada = w.2;
+                }
+                break;
+            }
+        }
+    }
+    // 4) TVMaze para series (gratis, sin clave): completa lo que falte.
+    if !es_pelicula && (sinopsis.is_empty() || elenco.is_empty() || portada.is_none()) {
         if let Some(t) = tvmaze(&titulo) {
             if sinopsis.is_empty() {
                 sinopsis = t.0;
@@ -148,6 +203,178 @@ fn buscar(it: &MediaItem, carpeta: &Path, necesita_imagen: bool) -> Option<(Stri
         }
     }
     Some((sinopsis, elenco, imagen))
+}
+
+/// TMDB: busca película o serie por título, valida título/año y devuelve
+/// (sinopsis, URL de portada).
+fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option<(String, Option<String>)> {
+    let (tipo, campo_titulo, campo_original, campo_fecha) = if es_pelicula {
+        ("movie", "title", "original_title", "release_date")
+    } else {
+        ("tv", "name", "original_name", "first_air_date")
+    };
+    let url = format!(
+        "https://api.themoviedb.org/3/search/{}?api_key={}&query={}&language=es-ES&include_adult=false&page=1",
+        tipo,
+        enc(key),
+        enc(titulo)
+    );
+    let texto = leer(&url)?;
+    let v: Value = serde_json::from_str(&texto).ok()?;
+    let results = v["results"].as_array()?;
+    let base_b = titulo_base(titulo);
+    let mut mejor: Option<(i32, f64, i64, String, Option<String>)> = None;
+    for r in results {
+        let nombre = r[campo_titulo].as_str().unwrap_or("");
+        let orig = r[campo_original].as_str().unwrap_or("");
+        let base_n = titulo_base(nombre);
+        let base_o = titulo_base(orig);
+        let mut pts;
+        if !base_b.is_empty() && (base_b == base_n || base_b == base_o) {
+            pts = 5;
+        } else if parecido(titulo, nombre) || (!orig.is_empty() && parecido(titulo, orig)) {
+            pts = 1;
+        } else {
+            continue;
+        }
+        let anio_r = r[campo_fecha]
+            .as_str()
+            .and_then(|f| f.get(0..4))
+            .and_then(|s| s.parse::<i32>().ok());
+        if let (Some(a), Some(b)) = (anio, anio_r) {
+            if a == b {
+                pts += 3;
+            } else if (a - b).abs() <= 1 {
+                pts += 1;
+            } else {
+                pts -= 2;
+            }
+        }
+        if pts < 3 {
+            continue;
+        }
+        let overview = r["overview"].as_str().unwrap_or("").trim().to_string();
+        if !overview.is_empty() {
+            pts += 1;
+        }
+        let poster = r["poster_path"]
+            .as_str()
+            .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
+        if poster.is_some() {
+            pts += 1;
+        }
+        let pop = r["popularity"].as_f64().unwrap_or(0.0);
+        let id = r["id"].as_i64().unwrap_or(0);
+        let mejor_es = match &mejor {
+            None => true,
+            Some(m) => pts > m.0 || (pts == m.0 && pop > m.1),
+        };
+        if mejor_es {
+            mejor = Some((pts, pop, id, overview, poster));
+        }
+    }
+    let (_, _, id, mut overview, mut poster) = mejor?;
+    if id > 0 && (overview.is_empty() || poster.is_none()) {
+        for idioma in ["es-ES", "en-US"] {
+            let durl = format!(
+                "https://api.themoviedb.org/3/{}/{}?api_key={}&language={}",
+                tipo,
+                id,
+                enc(key),
+                idioma
+            );
+            if let Some(txt) = leer(&durl) {
+                if let Ok(d) = serde_json::from_str::<Value>(&txt) {
+                    if overview.is_empty() {
+                        if let Some(o) = d["overview"].as_str() {
+                            overview = o.trim().to_string();
+                        }
+                    }
+                    if poster.is_none() {
+                        poster = d["poster_path"]
+                            .as_str()
+                            .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
+                    }
+                    if !overview.is_empty() && poster.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let mut sin = overview.trim().to_string();
+    if !sin.is_empty() {
+        recortar(&mut sin, 700);
+    }
+    Some((sin, poster))
+}
+
+/// Jikan (MyAnimeList) para la categoría Anime.
+fn jikan(titulo: &str, anio: Option<i32>) -> Option<(String, Option<String>)> {
+    let url = format!(
+        "https://api.jikan.moe/v4/anime?q={}&limit=5&sfw=true",
+        enc(titulo)
+    );
+    let texto = leer(&url)?;
+    let v: Value = serde_json::from_str(&texto).ok()?;
+    let arr = v["data"].as_array()?;
+    let base_b = titulo_base(titulo);
+    let mut mejor: Option<(i32, f64, String, Option<String>)> = None;
+    for a in arr {
+        let nombre = a["title"].as_str().unwrap_or("");
+        let eng = a["title_english"].as_str().unwrap_or("");
+        let base_n = titulo_base(nombre);
+        let base_e = titulo_base(eng);
+        let mut pts;
+        if !base_b.is_empty() && (base_b == base_n || base_b == base_e) {
+            pts = 5;
+        } else if parecido(titulo, nombre) || (!eng.is_empty() && parecido(titulo, eng)) {
+            pts = 1;
+        } else {
+            continue;
+        }
+        let anio_r = a["year"]
+            .as_i64()
+            .or_else(|| a["aired"]["prop"]["from"]["year"].as_i64())
+            .map(|y| y as i32);
+        if let (Some(x), Some(y)) = (anio, anio_r) {
+            if x == y {
+                pts += 3;
+            } else if (x - y).abs() <= 1 {
+                pts += 1;
+            } else {
+                pts -= 2;
+            }
+        }
+        if pts < 3 {
+            continue;
+        }
+        let sin = a["synopsis"].as_str().unwrap_or("").trim().to_string();
+        if !sin.is_empty() {
+            pts += 1;
+        }
+        let img = a["images"]["jpg"]["large_image_url"]
+            .as_str()
+            .or_else(|| a["images"]["webp"]["large_image_url"].as_str())
+            .or_else(|| a["images"]["jpg"]["image_url"].as_str())
+            .map(|s| s.to_string());
+        if img.is_some() {
+            pts += 1;
+        }
+        let score = a["score"].as_f64().unwrap_or(0.0);
+        let mejor_es = match &mejor {
+            None => true,
+            Some(m) => pts > m.0 || (pts == m.0 && score > m.1),
+        };
+        if mejor_es {
+            mejor = Some((pts, score, sin, img));
+        }
+    }
+    let (_, _, mut sin, img) = mejor?;
+    if !sin.is_empty() {
+        recortar(&mut sin, 700);
+    }
+    Some((sin, img))
 }
 
 fn url_http(u: &str) -> bool {

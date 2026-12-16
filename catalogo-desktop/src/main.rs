@@ -854,6 +854,8 @@ struct App {
     mostrar_duplicados: bool,
     clic_pendiente: Option<(i64, std::time::Instant)>,
     renombrar: Option<Renombrar>,
+    tmdb_key: String,
+    meta_wake: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl App {
@@ -1020,8 +1022,12 @@ impl App {
         })
         .unwrap_or_default();
         std::thread::spawn(|| preparar_firewall());
+        let tmdb_key = db
+            .as_ref()
+            .and_then(|d| d.get_config("tmdb_key").ok().flatten())
+            .unwrap_or_default();
         let (meta_tx, meta_rx) = std::sync::mpsc::channel::<enriquecer::Cambio>();
-        enriquecer::iniciar(ruta_db().display().to_string(), carpeta_datos(), meta_tx);
+        let meta_wake = enriquecer::iniciar(ruta_db().display().to_string(), carpeta_datos(), meta_tx);
 
         let (mon_tx, mon_rx) = std::sync::mpsc::channel();
         monitor::iniciar(mon_tx.clone());
@@ -1193,6 +1199,8 @@ impl App {
             mostrar_duplicados: false,
             clic_pendiente: None,
             renombrar: None,
+            tmdb_key,
+            meta_wake: Some(meta_wake),
         }
     }
 
@@ -2423,6 +2431,19 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Elenco").strong().size(12.0).color(p.acento));
                     ui.label(egui::RichText::new(&item.elenco).size(12.0).color(p.texto));
+                }
+                let portada_web = item
+                    .imagen
+                    .as_deref()
+                    .map(|i| i.contains("portadas_web"))
+                    .unwrap_or(false);
+                if !item.sinopsis.trim().is_empty() || portada_web {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Este producto usa la API de TMDB pero no está avalado ni certificado por TMDB. Datos e imágenes de TMDB, TVMaze, Wikipedia y Jikan.")
+                            .size(9.0)
+                            .color(p.tenue),
+                    );
                 }
                 // Archivos de la carpeta: se pueden renombrar imágenes,
                 // vídeos, música o subcarpetas desde aquí mismo.
@@ -6096,6 +6117,67 @@ capitulos={}
                                     }
                                 }
                             }
+                        });
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Portadas y reseñas (TMDB)")
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Clave de API gratuita de TMDB (themoviedb.org -> Configuración -> API). Con la clave se usan TMDB y TVMaze; sin clave se usan TVMaze, Wikipedia y Jikan.",
+                            )
+                            .size(10.0)
+                            .color(t_tenue()),
+                        );
+                        let resp_tmdb = ui.add(
+                            egui::TextEdit::singleline(&mut self.tmdb_key)
+                                .desired_width(360.0)
+                                .hint_text("Pega aquí tu clave de TMDB"),
+                        );
+                        if resp_tmdb.lost_focus() {
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
+                                self.estado = "Clave de TMDB guardada.".into();
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Reparar portadas y reseñas")
+                                .on_hover_text(
+                                    "Borra las resenas y portadas descargadas de internet y las vuelve a buscar en todas las fuentes",
+                                )
+                                .clicked()
+                            {
+                                if let Some(db) = &self.db {
+                                    match db.limpiar_meta() {
+                                        Ok(n) => {
+                                            self.estado = format!(
+                                                "Buscando de nuevo portadas y reseñas ({} títulos)...",
+                                                n
+                                            );
+                                        }
+                                        Err(e) => {
+                                            self.estado = format!("No se pudo limpiar: {e}");
+                                        }
+                                    }
+                                }
+                                self.recargar();
+                                self.visor = None;
+                                if let Some(w) = &self.meta_wake {
+                                    let _ = w.send(());
+                                }
+                            }
+                            ui.label(
+                                egui::RichText::new(
+                                    "Este producto usa la API de TMDB pero no está avalado ni certificado por TMDB. Datos e imágenes de TMDB, TVMaze, Wikipedia y Jikan.",
+                                )
+                                .size(9.0)
+                                .color(t_tenue()),
+                            );
                         });
                         ui.add_space(12.0);
                         ui.separator();
