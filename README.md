@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.89)
+# Catálogo Rust (v0.3.90)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,13 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.90
+
+- Iconos de deshacer/rehacer dibujados con trazos (ya no dependen de la fuente
+  de Windows y no salen como cuadrados).
+- Quitados otros emojis/iconos especiales que podían fallar (Nuevos, música,
+  renombrar géneros).
 
 ## Novedades 0.3.89
 

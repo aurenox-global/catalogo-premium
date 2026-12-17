@@ -487,6 +487,52 @@ fn icono_t(ui: &mut egui::Ui, texto: &str, ayuda: &str) -> egui::Response {
         .on_hover_text(ayuda)
 }
 
+/// Flecha curva dibujada a mano (deshacer / rehacer). No depende de que la
+/// fuente incluya el símbolo ↶ / ↷, que en algunos Windows sale como cuadrado.
+fn icono_flecha(ui: &mut egui::Ui, atras: bool, ayuda: &str) -> egui::Response {
+    let p = paleta(tema_actual());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let bg = if resp.hovered() { p.borde } else { p.panel2 };
+    ui.painter().rect_filled(rect, 999.0, bg);
+    let c = rect.center();
+    let col = p.texto;
+    let s = egui::Stroke::new(1.8, col);
+    let (puntos, ala1, ala2) = if atras {
+        (
+            vec![
+                egui::pos2(c.x + 5.0, c.y + 4.5),
+                egui::pos2(c.x + 4.0, c.y - 0.5),
+                egui::pos2(c.x + 1.0, c.y - 3.5),
+                egui::pos2(c.x - 5.0, c.y - 3.5),
+            ],
+            egui::pos2(c.x - 1.5, c.y - 7.0),
+            egui::pos2(c.x - 1.5, c.y),
+        )
+    } else {
+        (
+            vec![
+                egui::pos2(c.x - 5.0, c.y + 4.5),
+                egui::pos2(c.x - 4.0, c.y - 0.5),
+                egui::pos2(c.x - 1.0, c.y - 3.5),
+                egui::pos2(c.x + 5.0, c.y - 3.5),
+            ],
+            egui::pos2(c.x + 1.5, c.y - 7.0),
+            egui::pos2(c.x + 1.5, c.y),
+        )
+    };
+    let punta = if atras {
+        egui::pos2(c.x - 5.0, c.y - 3.5)
+    } else {
+        egui::pos2(c.x + 5.0, c.y - 3.5)
+    };
+    ui.painter()
+        .add(egui::Shape::line(puntos, s));
+    ui.painter().line_segment([punta, ala1], s);
+    ui.painter().line_segment([punta, ala2], s);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(ayuda)
+}
+
 fn icono(ui: &mut egui::Ui, texto: &str) -> egui::Response {
     let p = paleta(tema_actual());
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
@@ -2072,11 +2118,11 @@ impl eframe::App for App {
                             self.mostrar_dispositivos = true;
                         }
                         ui.add_space(4.0);
-                        if icono_t(ui, "↶", "Deshacer (volver atrás)").clicked() {
+                        if icono_flecha(ui, true, "Deshacer (volver atrás)").clicked() {
                             self.nav_deshacer();
                         }
                         ui.add_space(4.0);
-                        if icono_t(ui, "↷", "Rehacer").clicked() {
+                        if icono_flecha(ui, false, "Rehacer").clicked() {
                             self.nav_rehacer();
                         }
                             },
@@ -2211,7 +2257,7 @@ impl eframe::App for App {
                 if chip(ui, "Todas", self.categoria_filtro == "Todas") {
                     self.categoria_filtro = "Todas".to_string();
                 }
-                if chip(ui, "🆕 Nuevos", self.categoria_filtro == "Nuevos") {
+                if chip(ui, "Nuevos", self.categoria_filtro == "Nuevos") {
                     self.categoria_filtro = "Nuevos".to_string();
                 }
                 // Las 7 principales caben en una fila; el resto va en "Más".
@@ -2272,7 +2318,7 @@ impl eframe::App for App {
                             ui.selectable_value(&mut self.genero_filtro, g.clone(), g.as_str());
                         }
                         ui.separator();
-                        if ui.button("✏️ Renombrar / administrar géneros…").clicked() {
+                        if ui.button("Renombrar / administrar géneros…").clicked() {
                             self.genero_edit_de = if self.genero_filtro == "Todos" {
                                 String::new()
                             } else {
@@ -2365,8 +2411,8 @@ impl eframe::App for App {
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (titulo, lista) in [
-                        ("🎵 Carpetas / artistas", carpetas),
-                        ("🎧 Canciones sueltas", sueltas),
+                        ("Carpetas / artistas", carpetas),
+                        ("Canciones sueltas", sueltas),
                     ] {
                         if lista.is_empty() {
                             continue;
