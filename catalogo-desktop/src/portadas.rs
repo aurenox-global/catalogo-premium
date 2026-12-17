@@ -136,6 +136,10 @@ impl Portadas {
         self.cache.get(ruta)
     }
 
+    pub fn fallida(&self, ruta: &str) -> bool {
+        self.fallidas.contains(ruta)
+    }
+
     /// Olvida una portada para que se vuelva a cargar si cambió el archivo.
     pub fn olvidar(&mut self, ruta: &str) {
         self.cache.remove(ruta);

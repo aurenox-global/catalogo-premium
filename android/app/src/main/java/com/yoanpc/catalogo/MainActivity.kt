@@ -135,6 +135,7 @@ private val Tenue: Color get() = Paleta.tenue
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Api.configurarDispositivo(applicationContext)
         setContent {
             val prefs = remember { Prefs(applicationContext) }
             var tema by remember { mutableStateOf(prefs.tema.ifBlank { "aurora" }) }
@@ -268,12 +269,19 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
         Registro.add("QR leido: " + (texto ?: "(vacio)"))
         if (!texto.isNullOrBlank()) {
             // El QR nuevo trae varias direcciones (CATALOGO1|url1|url2|...).
-            val candidatos = if (texto.startsWith("CATALOGO1|")) {
-                texto.removePrefix("CATALOGO1|").split("|")
-                    .map { normalizarUrl(it) }.filter { it.isNotBlank() }
+            val limpio = texto.trim().trim('\uFEFF')
+            val contenido = if (limpio.contains("CATALOGO1|")) {
+                limpio.substringAfter("CATALOGO1|")
             } else {
-                listOf(normalizarUrl(texto))
+                limpio
             }
+            val candidatos = contenido
+                .split("|", "\n", "\r", " ")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("CATALOGO") }
+                .map { normalizarUrl(it) }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+                .distinct()
             if (candidatos.isNotEmpty()) {
                 servidor = candidatos[0]
                 prefs.servidor = candidatos[0]
@@ -661,6 +669,7 @@ fun opcionesEscaner(): ScanOptions =
         .setPrompt("Escanea el QR de Catálogo Premium")
         .setBeepEnabled(false)
         .setOrientationLocked(false)
+        .setDesiredBarcodeFormats("QR_CODE")
 
 @Composable
 fun Cabecera(
@@ -727,7 +736,10 @@ fun Buscador(valor: String, onChange: (String) -> Unit) {
     )
 }
 
-val CATEGORIAS_FIJAS = listOf("Todas", "Peliculas", "Series", "Novelas", "Show", "Reality Show", "Anime", "Animados")
+val CATEGORIAS_FIJAS = listOf(
+    "Todas", "Peliculas", "Series", "Novelas", "Show", "Reality Show",
+    "Anime", "Animados", "Musica", "Documentales", "Infantil"
+)
 
 val GENEROS_FIJOS = listOf(
     "Accion Peleas", "Terror Tiburon", "Series Coreanas", "Series Juveniles",
@@ -853,7 +865,7 @@ fun Tarjeta(
                 AsyncImage(
                     model = item.portada,
                     contentDescription = item.titulo,
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().height(210.dp)
                 )
             } else {
@@ -925,7 +937,7 @@ fun Detalle(
             AsyncImage(
                 model = item.portada,
                 contentDescription = item.titulo,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(16.dp))
             )
             Spacer(Modifier.height(14.dp))

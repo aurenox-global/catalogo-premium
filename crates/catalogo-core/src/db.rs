@@ -18,6 +18,20 @@ pub struct MediaItem {
     pub sinopsis: String,
     pub elenco: String,
     pub meta_estado: i64,
+    pub agregado: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Dispositivo {
+    pub id: i64,
+    pub huella: String,
+    pub marca: String,
+    pub modelo: String,
+    pub user_agent: String,
+    pub ip: String,
+    pub veces: i64,
+    pub primera: f64,
+    pub ultima: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +81,7 @@ pub struct Db {
 impl Db {
     pub fn open(ruta: &str) -> Result<Self> {
         let conn = Connection::open(ruta)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
         let db = Db { conn };
         db.crear_tablas()?;
         // Bases antiguas: la columna del importe se añade sin perder datos.
@@ -142,6 +156,9 @@ impl Db {
                 peso INTEGER
             );",
         )?;
+        let _ = self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dispositivos (\n+                id INTEGER PRIMARY KEY AUTOINCREMENT,\n+                huella TEXT UNIQUE,\n+                marca TEXT DEFAULT '',\n+                modelo TEXT DEFAULT '',\n+                user_agent TEXT DEFAULT '',\n+                ip TEXT DEFAULT '',\n+                veces INTEGER DEFAULT 0,\n+                primera REAL DEFAULT 0,\n+                ultima REAL DEFAULT 0\n+            );",
+        );
         let columnas = [
             ("peso", "INTEGER DEFAULT 0"),
             ("sinopsis", "TEXT DEFAULT ''"),
@@ -237,12 +254,13 @@ impl Db {
             sinopsis: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
             elenco: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
             meta_estado: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
+            agregado: row.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
         })
     }
 
     pub fn media(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado
              FROM media ORDER BY titulo COLLATE NOCASE",
         )?;
         let items = stmt
@@ -294,6 +312,74 @@ impl Db {
     pub fn borrar_media(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM media WHERE id = ?", params![id])?;
         Ok(())
+    }
+
+    /// Guarda una conexión de teléfono. Cuenta una vez por sesión (60 s).
+    pub fn registrar_conexion(
+        &self,
+        huella: &str,
+        marca: &str,
+        modelo: &str,
+        user_agent: &str,
+        ip: &str,
+    ) -> Result<()> {
+        let ahora = now();
+        let existente: Option<(i64, f64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, COALESCE(ultima,0), COALESCE(veces,0) FROM dispositivos WHERE huella = ?",
+                params![huella],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((id, ultima, veces)) = existente {
+            let nuevas = if ahora - ultima > 60.0 { veces + 1 } else { veces };
+            self.conn.execute(
+                "UPDATE dispositivos SET marca=?, modelo=?, user_agent=?, ip=?, veces=?, ultima=? WHERE id=?",
+                params![marca, modelo, user_agent, ip, nuevas, ahora, id],
+            )?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO dispositivos (huella, marca, modelo, user_agent, ip, veces, primera, ultima)\n+                 VALUES (?,?,?,?,?,1,?,?)",
+                params![huella, marca, modelo, user_agent, ip, ahora, ahora],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn dispositivos(&self) -> Result<Vec<Dispositivo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, huella, COALESCE(marca,''), COALESCE(modelo,''), COALESCE(user_agent,''),\n+                    COALESCE(ip,''), COALESCE(veces,0), COALESCE(primera,0), COALESCE(ultima,0)\n+             FROM dispositivos ORDER BY ultima DESC",
+        )?;
+        let filas = stmt
+            .query_map([], |r| {
+                Ok(Dispositivo {
+                    id: r.get(0)?,
+                    huella: r.get(1)?,
+                    marca: r.get(2)?,
+                    modelo: r.get(3)?,
+                    user_agent: r.get(4)?,
+                    ip: r.get(5)?,
+                    veces: r.get(6)?,
+                    primera: r.get(7)?,
+                    ultima: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    /// Renombra un género en todo el catálogo (y en las carpetas raíz).
+    pub fn renombrar_genero(&self, viejo: &str, nuevo: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE media SET genero = ? WHERE lower(genero) = lower(?)",
+            params![nuevo, viejo],
+        )?;
+        let _ = self.conn.execute(
+            "UPDATE raices SET genero = ? WHERE lower(COALESCE(genero,'')) = lower(?)",
+            params![nuevo, viejo],
+        );
+        Ok(n)
     }
 
     /// Borra una carpeta raíz (sin tocar los archivos del disco).

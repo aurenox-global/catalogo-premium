@@ -31,6 +31,36 @@ data class WikiInfo(
 
 object Api {
 
+    @Volatile private var instalacion: String = ""
+    @Volatile private var dispositivo: String = ""
+
+    /** Prepara la identificación del teléfono que se envía al PC. */
+    fun configurarDispositivo(ctx: android.content.Context) {
+        try {
+            val id = android.provider.Settings.Secure.getString(
+                ctx.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )
+            instalacion = if (!id.isNullOrBlank()) id else android.os.Build.FINGERPRINT
+            val nombre = android.os.Build.MANUFACTURER.trim() + "|" + android.os.Build.MODEL.trim()
+            dispositivo = android.util.Base64.encodeToString(
+                nombre.toByteArray(Charsets.UTF_8),
+                android.util.Base64.NO_WRAP
+            )
+        } catch (_: Exception) {
+            instalacion = android.os.Build.FINGERPRINT
+            dispositivo = ""
+        }
+    }
+
+    private fun aplicarDispositivo(conn: HttpURLConnection) {
+        try {
+            if (instalacion.isNotBlank()) conn.setRequestProperty("X-Catalogo-Instalacion", instalacion)
+            if (dispositivo.isNotBlank()) conn.setRequestProperty("X-Catalogo-Dispositivo", dispositivo)
+            conn.setRequestProperty("User-Agent", "CatalogoPremium/Android " + android.os.Build.VERSION.RELEASE)
+        } catch (_: Exception) { }
+    }
+
     fun urlCatalogo(base: String): String {
         val b = base.trim()
         if (b.endsWith(".json")) return b
@@ -44,10 +74,11 @@ object Api {
         Registro.add("GET " + url)
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
+            conn.connectTimeout = 4000
             conn.readTimeout = 12000
             conn.requestMethod = "GET"
             conn.useCaches = false
+            aplicarDispositivo(conn)
             val code = conn.responseCode
             Registro.add("HTTP " + code + " " + (conn.contentType ?: ""))
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -84,6 +115,7 @@ object Api {
             conn.readTimeout = 12000
             conn.requestMethod = "GET"
             conn.useCaches = false
+            aplicarDispositivo(conn)
             val code = conn.responseCode
             val texto = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() } ?: ""
@@ -140,6 +172,7 @@ object Api {
             conn.readTimeout = 12000
             conn.requestMethod = "POST"
             conn.doOutput = true
+            aplicarDispositivo(conn)
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode

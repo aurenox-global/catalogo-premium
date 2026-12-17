@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.88)
+# Catálogo Rust (v0.3.89)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,25 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.89
+
+- Botón 👁 en la cabecera: lista los teléfonos que han escaneado el QR, marca,
+  modelo, IP, número de conexiones y última vez.
+- Botones ↶ / ↷ para deshacer y rehacer cambios de búsqueda/categoría/género/año
+  (vuelve atrás si una vista queda vacía).
+- Al añadir carpeta: ventana de categoría se cierra bien y permite escribir un
+  género propio para toda la carpeta (se añade al filtro de géneros).
+- Administrar géneros: renombrar un género en todo el catálogo desde el filtro.
+- Categoría «🆕 Nuevos»: títulos añadidos en los últimos 3 días.
+- Carpetas de documentales sin foto: miniatura del vídeo (también si la foto
+  falla).
+- Portadas sin recorte y títulos en dos líneas al ampliar.
+- Música: por carpetas/artistas y «Canciones sueltas» en un apartado.
+- Licencia guardada en la carpeta `data` junto al programa (`data/licencia.key`);
+  avisos en cabecera si la licencia venció o le quedan ≤7 días.
+- Servidor: portadas convertidas a JPEG para que Android vea cualquier formato.
+- SQLite con espera para varios teléfonos conectados a la vez.
 
 ## Novedades 0.3.84
 

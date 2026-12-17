@@ -30,7 +30,10 @@ pub fn scan_dir(
     } else {
         "Accion"
     };
-    let genero_defecto = genero_defecto.unwrap_or(genero_por_defecto);
+    // Si el usuario escribe un género al añadir la carpeta, ese manda para
+    // todos los títulos de esa carpeta (p. ej. toda la carpeta es "Terror").
+    let genero_fijo = genero_defecto.map(str::trim).filter(|g| !g.is_empty());
+    let genero_defecto = genero_fijo.unwrap_or(genero_por_defecto);
 
     for carpeta in walkdir(raiz) {
         if !carpeta.is_dir() {
@@ -54,9 +57,13 @@ pub fn scan_dir(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| carpeta.display().to_string());
-        let genero_carpeta = detectar_genero(&carpeta.display().to_string(), None)
-            .or_else(|| detectar_genero(&nombre, Some(genero_defecto)))
-            .unwrap_or_else(|| genero_defecto.to_string());
+        let genero_carpeta = if let Some(g) = genero_fijo {
+            g.to_string()
+        } else {
+            detectar_genero(&carpeta.display().to_string(), None)
+                .or_else(|| detectar_genero(&nombre, Some(genero_defecto)))
+                .unwrap_or_else(|| genero_defecto.to_string())
+        };
 
         // Carpeta raíz con varios vídeos/audios sueltos (p. ej. una carpeta
         // "Documentales" con muchos archivos): cada archivo es una ficha, y

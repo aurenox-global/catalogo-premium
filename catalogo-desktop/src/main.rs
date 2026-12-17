@@ -15,7 +15,7 @@ mod tray;
 mod trial_guard;
 mod usb;
 
-use catalogo_core::db::{Copia, Db, MediaItem, Pedido, PedidoItem};
+use catalogo_core::db::{Copia, Db, Dispositivo, MediaItem, Pedido, PedidoItem};
 use usb::{Entrada, Unidad};
 use catalogo_core::license::{verify_for_machine, verifying_key_from_b64, Plan};
 use catalogo_core::machine;
@@ -31,6 +31,37 @@ use sysinfo::Disks;
 
 const TRIAL_DIAS: i64 = 2;
 const DEMO_MAX: usize = 30;
+
+/// Normaliza para comparar sin acentos ni mayúsculas.
+fn sin_acentos(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            otro => otro,
+        })
+        .collect()
+}
+
+/// Deja la categoría con el nombre oficial de la lista (con o sin acento).
+fn categoria_canonica(s: &str) -> String {
+    let n = sin_acentos(s.trim());
+    for c in catalogo_core::parse::CATEGORIAS {
+        if sin_acentos(c) == n {
+            return (*c).to_string();
+        }
+    }
+    s.trim().to_string()
+}
+
+fn misma_categoria(a: &str, b: &str) -> bool {
+    sin_acentos(a.trim()) == sin_acentos(b.trim())
+}
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -856,6 +887,16 @@ struct App {
     renombrar: Option<Renombrar>,
     tmdb_key: String,
     meta_wake: Option<std::sync::mpsc::Sender<()>>,
+    mostrar_dispositivos: bool,
+    dispositivos: Vec<Dispositivo>,
+    genero_nueva: String,
+    mostrar_generos: bool,
+    genero_edit_de: String,
+    genero_edit_a: String,
+    nav_undo: Vec<(String, String, String, String)>,
+    nav_redo: Vec<(String, String, String, String)>,
+    nav_ultimo: (String, String, String, String),
+    lic_dias: Option<i64>,
 }
 
 impl App {
@@ -1201,6 +1242,16 @@ impl App {
             renombrar: None,
             tmdb_key,
             meta_wake: Some(meta_wake),
+            mostrar_dispositivos: false,
+            dispositivos: Vec::new(),
+            genero_nueva: String::new(),
+            mostrar_generos: false,
+            genero_edit_de: String::new(),
+            genero_edit_a: String::new(),
+            nav_undo: Vec::new(),
+            nav_redo: Vec::new(),
+            nav_ultimo: (String::new(), "Todas".into(), "Todos".into(), "Todos".into()),
+            lic_dias: dias_licencia(),
         }
     }
 
@@ -1210,12 +1261,50 @@ impl App {
         }
     }
 
+    fn nav_estado(&self) -> (String, String, String, String) {
+        (
+            self.busqueda.clone(),
+            self.categoria_filtro.clone(),
+            self.genero_filtro.clone(),
+            self.anio_filtro.clone(),
+        )
+    }
+
+    fn nav_aplicar(&mut self, e: (String, String, String, String)) {
+        self.busqueda = e.0;
+        self.categoria_filtro = e.1;
+        self.genero_filtro = e.2;
+        self.anio_filtro = e.3;
+        self.nav_ultimo = self.nav_estado();
+    }
+
+    fn nav_deshacer(&mut self) {
+        if let Some(prev) = self.nav_undo.pop() {
+            let actual = self.nav_estado();
+            if actual != prev {
+                self.nav_redo.push(actual);
+                self.nav_aplicar(prev);
+            }
+        }
+    }
+
+    fn nav_rehacer(&mut self) {
+        if let Some(sig) = self.nav_redo.pop() {
+            let actual = self.nav_estado();
+            if actual != sig {
+                self.nav_undo.push(actual);
+                self.nav_aplicar(sig);
+            }
+        }
+    }
+
     fn elegir_carpeta(&mut self, categoria: &str) {
         if self.scan_rx.is_some() {
             self.estado = "Espera a que termine el escaneo actual.".into();
             return;
         }
         self.categoria_nueva = categoria.to_string();
+        self.genero_nueva.clear();
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
             self.carpeta_input = dir.display().to_string();
             self.carpeta_pendiente = Some(dir);
@@ -1224,10 +1313,13 @@ impl App {
         }
     }
 
-    fn anadir_carpeta(&mut self, ruta: &Path, categoria: &str) {
+    fn anadir_carpeta(&mut self, ruta: &Path, categoria: &str, genero: Option<&str>) {
         let Some(db) = &self.db else { return };
         let ruta_txt = ruta.display().to_string();
-        if let Err(e) = db.agregar_raiz(&ruta_txt, categoria, None) {
+        let categoria = categoria_canonica(categoria);
+        let genero = genero.map(str::trim).filter(|g| !g.is_empty());
+        self.genero_nueva.clear();
+        if let Err(e) = db.agregar_raiz(&ruta_txt, &categoria, genero) {
             self.estado = format!("Error al guardar la carpeta: {e}");
             return;
         }
@@ -1239,11 +1331,13 @@ impl App {
         let db_ruta = ruta_db().display().to_string();
         let ruta = ruta.to_path_buf();
         let categoria = categoria.to_string();
+        let genero = genero.map(str::to_string);
         let _ = std::thread::Builder::new()
             .name("escaneo-carpeta".into())
             .spawn(move || {
                 let res = match Db::open(&db_ruta) {
-                    Ok(d) => scan_dir(&d, &ruta, &categoria, None).map_err(|e| e.to_string()),
+                    Ok(d) => scan_dir(&d, &ruta, &categoria, genero.as_deref())
+                        .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = tx.send(res);
@@ -1789,6 +1883,7 @@ impl eframe::App for App {
                 self.trial_dias_restantes = dias;
                 self.trial_manipulado = trial_manipulado_flag();
             }
+            self.lic_dias = dias_licencia();
         }
 
         if self.ultimo_chequeo.elapsed().as_secs_f32() >= 2.0 {
@@ -1874,6 +1969,11 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                         let (texto_estado, color_estado) = if self.es_premium() {
                             ("PREMIUM".to_string(), paleta(tema_actual()).verde)
+                        } else if matches!(self.lic_dias, Some(d) if d < 0) {
+                            (
+                                "LICENCIA VENCIDA".to_string(),
+                                paleta(tema_actual()).error,
+                            )
                         } else if self.trial_dias_restantes > 0 {
                             (
                                 format!("Prueba · {} días", self.trial_dias_restantes),
@@ -1903,8 +2003,22 @@ impl eframe::App for App {
                         {
                             self.mostrar_licencia = true;
                         }
+                        if self.es_premium() {
+                            if let Some(d) = self.lic_dias {
+                                if d <= 7 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "vence en {} día(s)",
+                                            d.max(0)
+                                        ))
+                                        .size(9.0)
+                                        .color(paleta(tema_actual()).aviso),
+                                    );
+                                }
+                            }
+                        }
                         ui.add_space(10.0);
-                        let ancho_grupo = 348.0;
+                        let ancho_grupo = 474.0;
                         let x_grupo = pill.right() - 16.0 - ancho_grupo;
                         ui.add_space((x_grupo - ui.cursor().left()).max(10.0));
                         let rect_grupo = egui::Rect::from_min_max(
@@ -1936,6 +2050,7 @@ impl eframe::App for App {
                         }
                         ui.add_space(4.0);
                         if icono_t(ui, "+", "Añadir carpeta al catálogo").clicked() {
+                            self.genero_nueva.clear();
                             self.mostrar_carpeta = true;
                         }
                         ui.add_space(4.0);
@@ -1946,6 +2061,23 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         if icono_t(ui, "⟳", "Reescanear carpetas").clicked() {
                             self.reescanear();
+                        }
+                        ui.add_space(4.0);
+                        if icono_t(ui, "👁", "Dispositivos móviles conectados").clicked() {
+                            self.dispositivos = self
+                                .db
+                                .as_ref()
+                                .and_then(|d| d.dispositivos().ok())
+                                .unwrap_or_default();
+                            self.mostrar_dispositivos = true;
+                        }
+                        ui.add_space(4.0);
+                        if icono_t(ui, "↶", "Deshacer (volver atrás)").clicked() {
+                            self.nav_deshacer();
+                        }
+                        ui.add_space(4.0);
+                        if icono_t(ui, "↷", "Rehacer").clicked() {
+                            self.nav_rehacer();
                         }
                             },
                         );
@@ -1978,13 +2110,26 @@ impl eframe::App for App {
             // Primero por búsqueda y categoría. Los géneros disponibles se
             // calculan con lo que hay en esa categoría, así el filtro nunca
             // deja la pantalla vacía sin forma de volver atrás.
+            let ahora_ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
             let base: Vec<usize> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
+                    let es_nuevo = m.agregado > 0.0
+                        && ahora_ts - m.agregado <= 3.0 * 86_400.0;
+                    let en_categoria = if self.categoria_filtro == "Nuevos" {
+                        es_nuevo
+                    } else if self.categoria_filtro == "Todas" {
+                        !es_nuevo
+                    } else {
+                        !es_nuevo && misma_categoria(&m.categoria, &self.categoria_filtro)
+                    };
                     (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
-                        && (self.categoria_filtro == "Todas" || m.categoria == self.categoria_filtro)
+                        && en_categoria
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -2008,7 +2153,11 @@ impl eframe::App for App {
                     generos.push(g);
                 }
             }
-            if self.genero_filtro != "Todos" && !generos.contains(&self.genero_filtro) {
+            if self.genero_filtro != "Todos"
+                && !generos
+                    .iter()
+                    .any(|g| misma_categoria(g, &self.genero_filtro))
+            {
                 self.genero_filtro = "Todos".into();
             }
             let mut anios: Vec<i32> = base
@@ -2032,7 +2181,7 @@ impl eframe::App for App {
                 .into_iter()
                 .filter(|i| {
                     (self.genero_filtro == "Todos"
-                        || self.items[*i].genero == self.genero_filtro)
+                        || misma_categoria(&self.items[*i].genero, &self.genero_filtro))
                         && match self.anio_filtro.as_str() {
                             "Todos" => true,
                             "Sin año" => self.items[*i].anio.is_none(),
@@ -2062,14 +2211,19 @@ impl eframe::App for App {
                 if chip(ui, "Todas", self.categoria_filtro == "Todas") {
                     self.categoria_filtro = "Todas".to_string();
                 }
+                if chip(ui, "🆕 Nuevos", self.categoria_filtro == "Nuevos") {
+                    self.categoria_filtro = "Nuevos".to_string();
+                }
                 // Las 7 principales caben en una fila; el resto va en "Más".
                 for c in catalogo_core::parse::CATEGORIAS.iter().take(7) {
-                    if chip(ui, c, self.categoria_filtro == *c) {
+                    if chip(ui, c, misma_categoria(&self.categoria_filtro, c)) {
                         self.categoria_filtro = (*c).to_string();
                     }
                 }
                 let extras = &catalogo_core::parse::CATEGORIAS[7..];
-                let en_extras = extras.contains(&self.categoria_filtro.as_str());
+                let en_extras = extras
+                    .iter()
+                    .any(|c| misma_categoria(&self.categoria_filtro, c));
                 let etiqueta = if en_extras {
                     self.categoria_filtro.clone()
                 } else {
@@ -2116,6 +2270,16 @@ impl eframe::App for App {
                         ui.selectable_value(&mut self.genero_filtro, "Todos".to_string(), "Todos");
                         for g in &generos {
                             ui.selectable_value(&mut self.genero_filtro, g.clone(), g.as_str());
+                        }
+                        ui.separator();
+                        if ui.button("✏️ Renombrar / administrar géneros…").clicked() {
+                            self.genero_edit_de = if self.genero_filtro == "Todos" {
+                                String::new()
+                            } else {
+                                self.genero_filtro.clone()
+                            };
+                            self.genero_edit_a.clear();
+                            self.mostrar_generos = true;
                         }
                     });
                 ui.add_space(16.0);
@@ -2185,7 +2349,49 @@ impl eframe::App for App {
             let cols = objetivo.min(caben).clamp(1, 10);
             let ancho = ((ancho_disp - (cols as f32 - 1.0) * 14.0) / cols as f32).max(96.0);
             let alto_img = (ancho * 1.50).max(140.0);
-            let alto_total = alto_img + 64.0;
+            let alto_total = alto_img + 82.0;
+            let es_musica = misma_categoria(&self.categoria_filtro, "Musica");
+            if es_musica {
+                // Música organizada como el Explorador: carpetas (cantantes /
+                // álbumes) y, aparte, las canciones sueltas.
+                let mut carpetas: Vec<usize> = Vec::new();
+                let mut sueltas: Vec<usize> = Vec::new();
+                for &k in &idx {
+                    if Path::new(&self.items[k].ruta).is_dir() {
+                        carpetas.push(k);
+                    } else {
+                        sueltas.push(k);
+                    }
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (titulo, lista) in [
+                        ("🎵 Carpetas / artistas", carpetas),
+                        ("🎧 Canciones sueltas", sueltas),
+                    ] {
+                        if lista.is_empty() {
+                            continue;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{} ({})", titulo, lista.len()))
+                                .size(14.0)
+                                .strong()
+                                .color(t_texto()),
+                        );
+                        ui.add_space(8.0);
+                        for trozo in lista.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                for &k in trozo {
+                                    let item = self.items[k].clone();
+                                    self.tarjeta(ui, &item, ancho);
+                                }
+                            });
+                            ui.add_space(18.0);
+                        }
+                        ui.add_space(8.0);
+                    }
+                });
+            } else {
             let filas = (idx.len() + cols - 1) / cols;
             // Solo se dibujan las filas visibles: con miles de títulos esto
             // mantiene la respuesta fluida incluso en PCs de 32 bits.
@@ -2210,6 +2416,7 @@ impl eframe::App for App {
                     }
                 },
             );
+            }
         });
 
         if self.mostrar_licencia {
@@ -2293,6 +2500,24 @@ impl eframe::App for App {
         }
         if self.renombrar.is_some() {
             self.ventana_renombrar(ctx);
+        }
+        if self.mostrar_dispositivos {
+            self.ventana_dispositivos(ctx);
+        }
+        if self.mostrar_generos {
+            self.ventana_generos(ctx);
+        }
+        // Guarda el estado de navegación para poder deshacer/rehacer.
+        let actual_nav = self.nav_estado();
+        if actual_nav != self.nav_ultimo {
+            if self.nav_undo.last() != Some(&self.nav_ultimo) {
+                self.nav_undo.push(self.nav_ultimo.clone());
+            }
+            if self.nav_undo.len() > 60 {
+                self.nav_undo.remove(0);
+            }
+            self.nav_redo.clear();
+            self.nav_ultimo = actual_nav;
         }
     }
 }
@@ -2654,7 +2879,7 @@ impl App {
         let p = paleta(tema_actual());
         let alto_img = (ancho * 1.50).max(140.0);
         let ancho_carta = ancho;
-        let alto_total = alto_img + 64.0;
+        let alto_total = alto_img + 82.0;
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
         let resp_tarjeta = resp_tarjeta.on_hover_text(
@@ -2681,29 +2906,32 @@ impl App {
             marco.min + egui::vec2(6.0, 6.0),
             egui::vec2(ancho_carta - 12.0, alto_img - 12.0),
         );
+        let mut pintada = false;
+        let mut usar_prev = item.imagen.is_none();
         if let Some(imagen) = &item.imagen {
             self.portadas.solicitar(imagen);
-            let mut pintada = false;
             if let Some(texture) = self.portadas.texture(imagen) {
                 pintar_textura(ui, zona_img, texture);
                 pintada = true;
+            } else if self.portadas.fallida(imagen) {
+                // La foto no se pudo leer: mejor el fotograma del vídeo.
+                usar_prev = true;
             }
-            if !pintada {
-                pintar_marcador(ui, zona_img, &item.titulo);
-            }
-        } else {
+        }
+        if !pintada && usar_prev {
             // Sin foto: vista previa del vídeo/canción igual que el Explorador
             // de Windows; mientras tanto se muestra el marcador con el título.
             let clave = format!("prev:{}", item.ruta);
-            let mut pintada = false;
             if let Some(texture) = self.portadas.texture(&clave) {
                 pintar_textura(ui, zona_img, texture);
                 pintada = true;
             }
             if !pintada {
                 self.portadas.solicitar_miniatura(&clave, &item.ruta);
-                pintar_marcador(ui, zona_img, &item.titulo);
             }
+        }
+        if !pintada {
+            pintar_marcador(ui, zona_img, &item.titulo);
         }
 
         let etiqueta = fmt_bytes(item.peso as u64);
@@ -2725,10 +2953,7 @@ impl App {
             egui::pos2(marco.left() + 14.0, zona_img.bottom() + 10.0),
             egui::pos2(marco.right() - 40.0, marco.bottom() - 8.0),
         );
-        let mut titulo = item.titulo.clone();
-        if titulo.chars().count() > 20 {
-            titulo = titulo.chars().take(19).collect::<String>() + "…";
-        }
+        let titulo = dos_lineas(&item.titulo, pie.width());
         ui.painter().text(
             pie.left_top(),
             egui::Align2::LEFT_TOP,
@@ -2760,7 +2985,7 @@ impl App {
             }
         }
         ui.painter().text(
-            pie.left_top() + egui::vec2(0.0, 17.0),
+            pie.left_top() + egui::vec2(0.0, 36.0),
             egui::Align2::LEFT_TOP,
             extra,
             egui::FontId::proportional(10.0),
@@ -3110,6 +3335,7 @@ capitulos={}
 
     fn ventana_carpeta(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_carpeta;
+        let mut cerrar = false;
         egui::Window::new("Carpetas del catálogo")
             .open(&mut abierta)
             .collapsible(false)
@@ -3124,14 +3350,16 @@ capitulos={}
                         self.carpeta_input = txt.clone();
                         self.carpeta_pendiente = Some(dir);
                         self.mostrar_categoria = true;
+                        cerrar = true;
                     }
                 }
                 if ui.button("Escanear").clicked() {
                     let ruta = PathBuf::from(normalizar_ruta(self.carpeta_input.trim()));
                     if ruta.is_dir() {
                         let cat = self.categoria_nueva.clone();
-                        self.anadir_carpeta(&ruta, &cat);
-                        self.mostrar_carpeta = false;
+                        let gen = self.genero_nueva.clone();
+                        self.anadir_carpeta(&ruta, &cat, Some(&gen));
+                        cerrar = true;
                     } else {
                         self.estado = "Esa carpeta no existe.".into();
                     }
@@ -3181,12 +3409,16 @@ capitulos={}
                     self.recargar();
                 }
             });
+        if cerrar {
+            abierta = false;
+        }
         self.mostrar_carpeta = abierta;
     }
 
 
     fn ventana_categoria(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_categoria;
+        let mut cerrar = false;
         egui::Window::new("Categoría de la carpeta")
             .open(&mut abierta)
             .collapsible(false)
@@ -3203,7 +3435,10 @@ capitulos={}
                 ui.horizontal_wrapped(|ui| {
                     for c in catalogo_core::parse::CATEGORIAS {
                         if ui
-                            .selectable_label(self.categoria_nueva == *c, *c)
+                            .selectable_label(
+                                misma_categoria(&self.categoria_nueva, c),
+                                *c,
+                            )
                             .clicked()
                         {
                             self.categoria_nueva = (*c).to_string();
@@ -3211,22 +3446,205 @@ capitulos={}
                     }
                 });
                 ui.add(egui::TextEdit::singleline(&mut self.categoria_nueva).desired_width(260.0));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Género para esta carpeta (opcional)")
+                        .size(11.0)
+                        .color(t_tenue()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.genero_nueva)
+                        .hint_text("Ej.: Terror, Fantasía, Accion Peleas…")
+                        .desired_width(260.0),
+                );
+                if !self.genero_nueva.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Todos los títulos de esta carpeta se verán en «{}».",
+                            self.genero_nueva.trim()
+                        ))
+                        .size(10.0)
+                        .color(t_tenue()),
+                    );
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Añadir").clicked() {
                         if let Some(ruta) = self.carpeta_pendiente.take() {
                             let cat = self.categoria_nueva.clone();
-                            self.anadir_carpeta(&ruta, &cat);
-                            self.mostrar_categoria = false;
+                            let gen = self.genero_nueva.clone();
+                            self.anadir_carpeta(&ruta, &cat, Some(&gen));
+                            self.mostrar_carpeta = false;
+                            cerrar = true;
+                            self.categoria_filtro = "Nuevos".into();
+                            self.genero_filtro = "Todos".into();
+                            self.anio_filtro = "Todos".into();
                         }
                     }
                     if ui.button("Cancelar").clicked() {
                         self.carpeta_pendiente = None;
-                        self.mostrar_categoria = false;
+                        self.mostrar_carpeta = false;
+                        cerrar = true;
                     }
                 });
             });
+        if cerrar {
+            abierta = false;
+        }
         self.mostrar_categoria = abierta;
+    }
+
+    fn ventana_dispositivos(&mut self, ctx: &egui::Context) {
+        let mut abierta = self.mostrar_dispositivos;
+        egui::Window::new("Dispositivos conectados")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} dispositivo(s) que han escaneado el QR",
+                            self.dispositivos.len()
+                        ))
+                        .size(12.0)
+                        .color(t_tenue()),
+                    );
+                    if ui.button("⟳ Actualizar").clicked() {
+                        self.dispositivos = self
+                            .db
+                            .as_ref()
+                            .and_then(|d| d.dispositivos().ok())
+                            .unwrap_or_default();
+                    }
+                });
+                ui.add_space(6.0);
+                if self.dispositivos.is_empty() {
+                    ui.label("Todavía no se ha conectado ningún teléfono.");
+                }
+                let ahora = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for d in &self.dispositivos {
+                        let activo = ahora - d.ultima < 120.0;
+                        egui::Frame::NONE
+                            .fill(t_panel2())
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {}",
+                                            d.marca.trim(),
+                                            d.modelo.trim()
+                                        ))
+                                        .strong()
+                                        .color(t_texto()),
+                                    );
+                                    if activo {
+                                        ui.label(
+                                            egui::RichText::new("● conectado")
+                                                .size(10.0)
+                                                .color(t_verde()),
+                                        );
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "IP {} · {} conexion(es) · última: {}",
+                                        d.ip,
+                                        d.veces,
+                                        fecha_larga(d.ultima)
+                                    ))
+                                    .size(11.0)
+                                    .color(t_tenue()),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Primera: {}",
+                                        fecha_larga(d.primera)
+                                    ))
+                                    .size(10.0)
+                                    .color(t_tenue()),
+                                );
+                                if !d.user_agent.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&d.user_agent)
+                                            .size(9.0)
+                                            .color(t_tenue()),
+                                    );
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        self.mostrar_dispositivos = abierta;
+    }
+
+    fn ventana_generos(&mut self, ctx: &egui::Context) {
+        let mut abierta = self.mostrar_generos;
+        let mut lista: Vec<String> = catalogo_core::parse::GENEROS
+            .iter()
+            .map(|g| g.to_string())
+            .collect();
+        for m in &self.items {
+            let g = m.genero.trim().to_string();
+            if !g.is_empty() && !lista.iter().any(|x| misma_categoria(x, &g)) {
+                lista.push(g);
+            }
+        }
+        egui::Window::new("Renombrar géneros")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Elige un género y escribe el nombre nuevo. Se cambia en todos\nlos títulos del catálogo.",
+                );
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for g in &lista {
+                        if ui
+                            .selectable_label(misma_categoria(&self.genero_edit_de, g), g)
+                            .clicked()
+                        {
+                            self.genero_edit_de = g.clone();
+                            self.genero_edit_a = g.clone();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label("Nombre nuevo:");
+                ui.add(egui::TextEdit::singleline(&mut self.genero_edit_a).desired_width(300.0));
+                ui.add_space(6.0);
+                if ui.button("Renombrar en todo el catálogo").clicked() {
+                    let viejo = self.genero_edit_de.trim().to_string();
+                    let nuevo = self.genero_edit_a.trim().to_string();
+                    if viejo.is_empty() || nuevo.is_empty() {
+                        self.estado = "Elige un género y escribe el nombre nuevo.".into();
+                    } else if let Some(db) = &self.db {
+                        match db.renombrar_genero(&viejo, &nuevo) {
+                            Ok(n) => {
+                                self.estado =
+                                    format!("Género «{}» → «{}» en {} título(s).", viejo, nuevo, n);
+                                if misma_categoria(&self.genero_filtro, &viejo) {
+                                    self.genero_filtro = nuevo.clone();
+                                }
+                                self.genero_edit_de = nuevo.clone();
+                                self.recargar();
+                            }
+                            Err(e) => self.estado = format!("No se pudo renombrar: {e}"),
+                        }
+                    }
+                }
+            });
+        self.mostrar_generos = abierta;
     }
 
     fn ventana_pedidos(&mut self, ctx: &egui::Context) {
@@ -5387,6 +5805,7 @@ capitulos={}
                         sinopsis: String::new(),
                         elenco: String::new(),
                         meta_estado: 0,
+                        agregado: 0.0,
                     });
                 }
             }
@@ -6459,27 +6878,58 @@ fn pintar_textura(ui: &egui::Ui, zona_img: egui::Rect, texture: &egui::TextureHa
     let tam = texture.size_vec2();
     let rel_img = tam.x / tam.y.max(1.0);
     let rel_rect = zona_img.width() / zona_img.height().max(1.0);
-    let uv = if rel_img > rel_rect {
-        let w = rel_rect / rel_img;
-        egui::Rect::from_min_max(
-            egui::pos2((1.0 - w) * 0.5, 0.0),
-            egui::pos2((1.0 + w) * 0.5, 1.0),
-        )
+    // La imagen completa cabe dentro del marco (sin recortar caras ni texto).
+    let mut destino = zona_img;
+    if rel_img > rel_rect {
+        let h = zona_img.width() / rel_img.max(0.001);
+        destino = egui::Rect::from_center_size(
+            zona_img.center(),
+            egui::vec2(zona_img.width(), h.min(zona_img.height())),
+        );
     } else {
-        let h = rel_img / rel_rect;
-        egui::Rect::from_min_max(
-            egui::pos2(0.0, (1.0 - h) * 0.5),
-            egui::pos2(1.0, (1.0 + h) * 0.5),
-        )
-    };
+        let w = zona_img.height() * rel_img;
+        destino = egui::Rect::from_center_size(
+            zona_img.center(),
+            egui::vec2(w.min(zona_img.width()), zona_img.height()),
+        );
+    }
+    ui.painter().rect_filled(
+        zona_img,
+        egui::CornerRadius::same(14),
+        egui::Color32::from_rgb(18, 18, 24),
+    );
     ui.painter().add(
         egui::epaint::RectShape::filled(
-            zona_img,
-            egui::CornerRadius::same(14),
+            destino,
+            egui::CornerRadius::same(10),
             egui::Color32::WHITE,
         )
-        .with_texture(texture.id(), uv),
+        .with_texture(texture.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))),
     );
+}
+
+/// Reparte un título largo en dos líneas para que se lea entero en la tarjeta.
+fn dos_lineas(texto: &str, ancho: f32) -> String {
+    let max = (((ancho / 7.0).floor()) as usize).max(10);
+    let chars: Vec<char> = texto.chars().collect();
+    if chars.len() <= max * 2 {
+        return texto.to_string();
+    }
+    let mut corte = max * 2 - 1;
+    for i in (max..chars.len().min(max * 2)).rev() {
+        if chars[i] == ' ' {
+            corte = i;
+            break;
+        }
+    }
+    let primera: String = chars[..corte].iter().collect();
+    let resto: String = chars[corte..].iter().collect::<String>().trim_start().to_string();
+    let segunda: String = if resto.chars().count() > max - 1 {
+        resto.chars().take(max - 2).collect::<String>() + "…"
+    } else {
+        resto
+    };
+    format!("{}\n{}", primera.trim_end(), segunda)
 }
 
 fn pintar_marcador(ui: &egui::Ui, rect: egui::Rect, titulo: &str) {
@@ -6607,17 +7057,33 @@ fn ruta_db() -> PathBuf {
 }
 
 fn ruta_licencia() -> PathBuf {
-    carpeta_datos().join("license.key")
+    match carpeta_licencia_programa() {
+        Some(dir) => dir.join("licencia.key"),
+        None => carpeta_datos().join("license.key"),
+    }
+}
+
+/// Carpeta "data" junto al programa: ahí se deja la licencia para que el
+/// programa la encuentre siempre al abrir, aunque se apague el equipo.
+fn carpeta_licencia_programa() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("data");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir)
 }
 
 /// Lee la licencia de cualquier ubicación conocida. Antes se guardaba solo en
 /// el perfil del usuario que activaba (p. ej. administrador); ahora también
 /// se busca junto al ejecutable y en la carpeta pública del equipo.
 fn rutas_licencia() -> Vec<PathBuf> {
-    let mut rutas = vec![
-        ruta_licencia(),
-        carpeta_local_antigua().join("license.key"),
-    ];
+    let mut rutas: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = carpeta_licencia_programa() {
+        for n in ["licencia.key", "license.key", "licencia.txt"] {
+            rutas.push(dir.join(n));
+        }
+    }
+    rutas.push(ruta_licencia());
+    rutas.push(carpeta_local_antigua().join("license.key"));
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             rutas.push(dir.join("license.key"));
@@ -6691,7 +7157,13 @@ fn guardar_licencia(texto: &str) -> Result<(), String> {
     let mut ok = false;
     let mut ultimo = String::new();
     let mut destinos = rutas_licencia();
+    if let Some(dir) = carpeta_licencia_programa() {
+        destinos.push(dir.join("licencia.key"));
+        destinos.push(dir.join("license.key"));
+    }
     destinos.push(carpeta_local_antigua().join("license.key"));
+    destinos.sort();
+    destinos.dedup();
     for d in destinos {
         if let Some(padre) = d.parent() {
             let _ = std::fs::create_dir_all(padre);
@@ -6940,6 +7412,27 @@ fn estado_licencia_info() -> (Option<catalogo_core::License>, i64, String) {
     // Prueba local endurecida (replicada, ligada al equipo y al reloj).
     let (dias, _manipulado) = trial_guard::estado();
     (None, dias, format!("{}; prueba {} día(s)", motivo, dias))
+}
+
+/// Días que le quedan a la licencia instalada (aunque ya esté caducada),
+/// para avisar en la cabecera. None = sin licencia o permanente.
+fn dias_licencia() -> Option<i64> {
+    let pub_b64 = clave_publica()?;
+    let public = verifying_key_from_b64(&pub_b64).ok()?;
+    let mut codes = vec![machine::machine_code()];
+    codes.extend(machine::machine_codes_compatibles());
+    for token in tokens_licencia() {
+        if let Ok(lic) = catalogo_core::license::verify_token(&token, &public) {
+            if lic.payload.plan == Plan::Full
+                && codes.iter().any(|c| c == &lic.payload.machine)
+                && lic.payload.expires != 0
+            {
+                let segundos = lic.payload.expires - ahora();
+                return Some(if segundos >= 0 { segundos / 86_400 } else { -1 });
+            }
+        }
+    }
+    None
 }
 
 /// Abre el puerto del servidor móvil en el firewall una sola vez.

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
+use base64::Engine as _;
 
 const HTML: &str = r#"<!doctype html>
 <html lang="es"><head>
@@ -360,6 +361,44 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
             .map_err(Into::into);
     }
     if rel == "catalogo.json" {
+        // Anota el dispositivo que sincroniza para poder verlo en el PC.
+        {
+            let valor = |nombre: &str| -> Option<String> {
+                cabecera.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case(nombre) {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+            };
+            let ua = valor("user-agent").unwrap_or_default();
+            let inst = valor("x-catalogo-instalacion").unwrap_or_default();
+            let nombre_b64 = valor("x-catalogo-dispositivo").unwrap_or_default();
+            let nombre = base64::engine::general_purpose::STANDARD
+                .decode(nombre_b64.as_bytes())
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            let (marca, modelo) = if let Some((m, mo)) = nombre.split_once('|') {
+                (m.trim().to_string(), mo.trim().to_string())
+            } else {
+                parsear_ua(&ua)
+            };
+            let ip = stream
+                .peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default();
+            let huella = if inst.trim().is_empty() {
+                format!("{}|{}", ip, ua)
+            } else {
+                inst.trim().to_string()
+            };
+            if let Ok(db) = Db::open(db_path) {
+                let _ = db.registrar_conexion(&huella, &marca, &modelo, &ua, &ip);
+            }
+        }
         let db = Db::open(db_path)?;
         let items = db.media()?;
         let lista: Vec<_> = items
@@ -432,24 +471,91 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
             let db = Db::open(db_path)?;
             if let Some(item) = db.media()?.into_iter().find(|m| m.id == id) {
                 if let Some(ruta) = item.imagen {
-                    if let Ok(bytes) = std::fs::read(Path::new(&ruta)) {
-                        let tipo = match Path::new(&ruta)
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.to_lowercase())
-                            .as_deref()
-                        {
-                            Some("png") => "image/png",
-                            Some("webp") => "image/webp",
-                            _ => "image/jpeg",
-                        };
-                        return responder(&mut stream, "200 OK", tipo, &bytes).map_err(Into::into);
+                    if let Some((bytes, tipo)) = portada_bytes(&ruta, id, db_path) {
+                        return responder(&mut stream, "200 OK", &tipo, &bytes)
+                            .map_err(Into::into);
                     }
                 }
             }
         }
     }
     responder(&mut stream, "404 Not Found", "text/plain", b"no").map_err(Into::into)
+}
+
+/// Intenta sacar marca y modelo del User-Agent (navegadores / Android).
+fn parsear_ua(ua: &str) -> (String, String) {
+    let low = ua.to_lowercase();
+    if let Some(i) = low.find("android") {
+        let resto = &ua[i..];
+        let mut partes = resto.split(';');
+        let _ = partes.next();
+        if let Some(modelo) = partes.next() {
+            let modelo = modelo.trim().split(" Build").next().unwrap_or("").trim();
+            if !modelo.is_empty() {
+                let marca = modelo
+                    .split(|c: char| c == ' ' || c == '-')
+                    .next()
+                    .unwrap_or("Android")
+                    .to_string();
+                return (marca, modelo.to_string());
+            }
+        }
+        return ("Android".into(), "Teléfono Android".into());
+    }
+    if low.contains("iphone") || low.contains("ipad") {
+        return ("Apple".into(), if low.contains("ipad") { "iPad".into() } else { "iPhone".into() });
+    }
+    if low.contains("windows") {
+        return ("PC".into(), "Windows".into());
+    }
+    ("Dispositivo".into(), "Navegador".into())
+}
+
+/// Devuelve la portada convertida a JPEG (cualquier formato que entienda
+/// `image`) para que todos los teléfonos la vean igual. Usa caché por id.
+fn portada_bytes(ruta: &str, id: i64, db_path: &str) -> Option<(Vec<u8>, String)> {
+    let src = Path::new(ruta);
+    let datos_dir = Path::new(db_path).parent()?;
+    let cache_dir = datos_dir.join("portadas_srv");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let cache = cache_dir.join(format!("{}.jpg", id));
+    let mtime_src = std::fs::metadata(src)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mtime_cache = std::fs::metadata(&cache)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if mtime_cache >= mtime_src && mtime_cache > 0 {
+        if let Ok(b) = std::fs::read(&cache) {
+            if !b.is_empty() {
+                return Some((b, "image/jpeg".into()));
+            }
+        }
+    }
+    let mut lector = image::ImageReader::open(src).ok()?.with_guessed_format().ok()?;
+    let mut limites = image::Limits::default();
+    limites.max_alloc = Some(96 * 1024 * 1024);
+    limites.max_image_width = Some(9000);
+    limites.max_image_height = Some(9000);
+    lector.limits(limites);
+    let img = lector.decode().ok()?;
+    let redim = if img.width() > 900 || img.height() > 1400 {
+        img.thumbnail(900, 1400)
+    } else {
+        img
+    };
+    let rgb = redim.to_rgb8();
+    let mut salida: Vec<u8> = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut salida, 82);
+    enc.encode_image(&image::DynamicImage::ImageRgb8(rgb)).ok()?;
+    let _ = std::fs::write(&cache, &salida);
+    Some((salida, "image/jpeg".into()))
 }
 
 fn es_media(nombre: &str) -> bool {
