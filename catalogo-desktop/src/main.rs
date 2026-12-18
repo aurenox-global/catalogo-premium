@@ -811,6 +811,7 @@ struct App {
     busqueda: String,
     genero_filtro: String,
     categoria_filtro: String,
+    solo_nuevos: bool,
     estado: String,
     mostrar_licencia: bool,
     clave_input: String,
@@ -939,6 +940,12 @@ struct App {
     mostrar_generos: bool,
     genero_edit_de: String,
     genero_edit_a: String,
+    genero_add: String,
+    generos_lista: Vec<String>,
+    auto_scan_min: u32,
+    auto_scan_inicio: bool,
+    ultimo_auto: std::time::Instant,
+    auto_scan_arranque_hecho: bool,
     nav_undo: Vec<(String, String, String, String)>,
     nav_redo: Vec<(String, String, String, String)>,
     nav_ultimo: (String, String, String, String),
@@ -1118,6 +1125,40 @@ impl App {
 
         let (mon_tx, mon_rx) = std::sync::mpsc::channel();
         monitor::iniciar(mon_tx.clone());
+        let cat_guardada = db
+            .as_ref()
+            .and_then(|d| d.get_config("cat_filtro").ok().flatten())
+            .unwrap_or_else(|| "Todas".into());
+        let categoria_filtro = if cat_guardada == "Todas"
+            || catalogo_core::parse::CATEGORIAS
+                .iter()
+                .any(|c| misma_categoria(c, &cat_guardada))
+        {
+            cat_guardada
+        } else {
+            "Todas".into()
+        };
+        let auto_scan_min = db
+            .as_ref()
+            .and_then(|d| d.get_config("auto_scan_min").ok().flatten())
+            .and_then(|t| t.trim().parse::<u32>().ok())
+            .unwrap_or(30);
+        let auto_scan_inicio = db
+            .as_ref()
+            .and_then(|d| d.get_config("auto_scan_inicio").ok().flatten())
+            .map(|t| t != "0")
+            .unwrap_or(true);
+        let generos_lista: Vec<String> = db
+            .as_ref()
+            .and_then(|d| d.get_config("generos").ok().flatten())
+            .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                catalogo_core::parse::GENEROS
+                    .iter()
+                    .map(|g| g.to_string())
+                    .collect()
+            });
         arranque::log(&format!(
             "app: lista en {} ms (servidor: {})",
             t_arranque.elapsed().as_millis(),
@@ -1129,7 +1170,8 @@ impl App {
             items,
             busqueda: String::new(),
             genero_filtro: "Todos".into(),
-            categoria_filtro: "Todas".into(),
+            categoria_filtro,
+            solo_nuevos: false,
             estado: String::new(),
             mostrar_licencia: abrir_licencia,
             clave_input: String::new(),
@@ -1294,6 +1336,12 @@ impl App {
             mostrar_generos: false,
             genero_edit_de: String::new(),
             genero_edit_a: String::new(),
+            genero_add: String::new(),
+            generos_lista,
+            auto_scan_min,
+            auto_scan_inicio,
+            ultimo_auto: std::time::Instant::now(),
+            auto_scan_arranque_hecho: false,
             nav_undo: Vec::new(),
             nav_redo: Vec::new(),
             nav_ultimo: (String::new(), "Todas".into(), "Todos".into(), "Todos".into()),
@@ -1393,13 +1441,22 @@ impl App {
     }
 
     fn reescanear(&mut self) {
+        self.lanzar_rescaneo(true);
+    }
+
+    /// Lanza un escaneo de todas las raíces. Los añadidos se marcan como
+    /// novedad y se retiran del catálogo los archivos que ya no existen.
+    fn lanzar_rescaneo(&mut self, manual: bool) {
         if self.db.is_none() {
             return;
         }
         if self.scan_rx.is_some() {
-            self.estado = "Ya hay un escaneo en curso.".into();
+            if manual {
+                self.estado = "Ya hay un escaneo en curso.".into();
+            }
             return;
         }
+        self.ultimo_auto = std::time::Instant::now();
         let raices = self.db.as_ref().and_then(|d| d.raices().ok()).unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         let db_ruta = ruta_db().display().to_string();
@@ -1410,15 +1467,23 @@ impl App {
                 let res = (|| -> Result<(), String> {
                     let db = Db::open(&db_ruta).map_err(|e| e.to_string())?;
                     for r in &raices {
-                        if let Ok(s) = scan_dir(
+                        // Si la unidad/carpeta no está disponible (USB desconectado,
+                        // disco de red caído), no se quita nada de esa raíz.
+                        if !Path::new(&r.ruta).exists() {
+                            continue;
+                        }
+                        if let Ok(s) = catalogo_core::scan_dir_cfg(
                             &db,
                             Path::new(&r.ruta),
                             &r.categoria,
                             r.genero.as_deref(),
+                            true,
+                            true,
                         ) {
                             total.carpetas += s.carpetas;
                             total.nuevos += s.nuevos;
                             total.errores += s.errores;
+                            total.eliminados += s.eliminados;
                             total.avisos.extend(s.avisos);
                         }
                     }
@@ -1437,7 +1502,9 @@ impl App {
                 let _ = tx.send(res.map(|_| total));
             });
         self.scan_rx = Some(rx);
-        self.estado = "Actualizando el catálogo en segundo plano…".into();
+        if manual {
+            self.estado = "Actualizando el catálogo en segundo plano…".into();
+        }
     }
 
     fn activar_clave(&mut self) {
@@ -1765,6 +1832,26 @@ impl eframe::App for App {
                 self.portadas.solicitar(&img);
             }
         }
+        // Escaneo automático configurable: busca archivos nuevos en las
+        // carpetas ya añadidas sin tener que pulsar Reescanear.
+        if self.auto_scan_min > 0 && self.scan_rx.is_none() {
+            let hay_raices = self
+                .db
+                .as_ref()
+                .and_then(|d| d.raices().ok())
+                .map(|r| !r.is_empty())
+                .unwrap_or(false);
+            let disparar = if !self.auto_scan_arranque_hecho {
+                self.auto_scan_arranque_hecho = true;
+                self.auto_scan_inicio
+            } else {
+                self.ultimo_auto.elapsed()
+                    >= std::time::Duration::from_secs(self.auto_scan_min as u64 * 60)
+            };
+            if disparar && hay_raices {
+                self.lanzar_rescaneo(false);
+            }
+        }
         if let Some(rx) = self.scan_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(s)) => {
@@ -1772,15 +1859,20 @@ impl eframe::App for App {
                     if !s.avisos.is_empty() {
                         self.mostrar_duplicados = true;
                     }
+                    let retirados = if s.eliminados > 0 {
+                        format!(", {} retirados", s.eliminados)
+                    } else {
+                        String::new()
+                    };
                     self.estado = if s.avisos.is_empty() {
                         format!(
-                            "Escaneo terminado: {} carpetas, {} nuevos, {} errores.",
-                            s.carpetas, s.nuevos, s.errores
+                            "Escaneo terminado: {} carpetas, {} nuevos{}, {} errores.",
+                            s.carpetas, s.nuevos, retirados, s.errores
                         )
                     } else {
                         format!(
-                            "Escaneo terminado: {} carpetas, {} nuevos, {} errores. {} aviso(s) de imágenes duplicadas.",
-                            s.carpetas, s.nuevos, s.errores, s.avisos.len()
+                            "Escaneo terminado: {} carpetas, {} nuevos{}, {} errores. {} aviso(s) de imágenes duplicadas.",
+                            s.carpetas, s.nuevos, retirados, s.errores, s.avisos.len()
                         )
                     };
                     self.recargar();
@@ -2160,31 +2252,27 @@ impl eframe::App for App {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
+            let hace_7_dias = 7.0 * 86_400.0;
+            let es_novedad = |m: &MediaItem| {
+                m.nuevo > 0.0 && ahora_ts - m.nuevo <= hace_7_dias
+            };
             let base: Vec<usize> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
-                    let es_nuevo = m.agregado > 0.0
-                        && ahora_ts - m.agregado <= 3.0 * 86_400.0;
-                    let en_categoria = if self.categoria_filtro == "Nuevos" {
-                        es_nuevo
-                    } else if self.categoria_filtro == "Todas" {
-                        !es_nuevo
-                    } else {
-                        !es_nuevo && misma_categoria(&m.categoria, &self.categoria_filtro)
-                    };
+                    let en_categoria = self.categoria_filtro == "Todas"
+                        || misma_categoria(&m.categoria, &self.categoria_filtro);
+                    let en_nuevos = !self.solo_nuevos || es_novedad(m);
                     (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
                         && en_categoria
+                        && en_nuevos
                 })
                 .map(|(i, _)| i)
                 .collect();
-            // Lista completa de géneros (los fijos del catálogo) más cualquier
-            // género extra que venga de una carpeta escaneada.
-            let mut generos: Vec<String> = catalogo_core::parse::GENEROS
-                .iter()
-                .map(|g| g.to_string())
-                .collect();
+            // Lista de géneros administrable + cualquier género extra que
+            // venga de una carpeta escaneada.
+            let mut generos: Vec<String> = self.generos_lista.clone();
             let mut extras: Vec<String> = base
                 .iter()
                 .filter_map(|i| {
@@ -2251,40 +2339,81 @@ impl eframe::App for App {
                 });
                 return;
             }
-            // Las categorías se muestran siempre, aunque la categoría elegida
-            // esté vacía, para poder cambiar a otra sin quedarse atrapado.
+            // Todas las categorías siempre visibles (con salto de línea si no
+            // caben) y un botón aparte para filtrar solo las novedades.
+            let mut conteo: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for m in &self.items {
+                *conteo
+                    .entry(sin_acentos(m.categoria.trim()).to_lowercase())
+                    .or_insert(0) += 1;
+            }
+            let n_nuevos_cat = self
+                .items
+                .iter()
+                .filter(|m| {
+                    es_novedad(m)
+                        && (self.categoria_filtro == "Todas"
+                            || misma_categoria(&m.categoria, &self.categoria_filtro))
+                })
+                .count();
+            let mut cat_elegida: Option<String> = None;
+            // Dos filas fijas para que todas las categorías queden siempre a la
+            // vista aunque la ventana no sea muy ancha.
             ui.horizontal(|ui| {
                 if chip(ui, "Todas", self.categoria_filtro == "Todas") {
-                    self.categoria_filtro = "Todas".to_string();
+                    cat_elegida = Some("Todas".to_string());
                 }
-                if chip(ui, "Nuevos", self.categoria_filtro == "Nuevos") {
-                    self.categoria_filtro = "Nuevos".to_string();
-                }
-                // Las 7 principales caben en una fila; el resto va en "Más".
-                for c in catalogo_core::parse::CATEGORIAS.iter().take(7) {
-                    if chip(ui, c, misma_categoria(&self.categoria_filtro, c)) {
-                        self.categoria_filtro = (*c).to_string();
+                for c in &catalogo_core::parse::CATEGORIAS[..6] {
+                    let n = *conteo
+                        .get(&sin_acentos(c).to_lowercase())
+                        .unwrap_or(&0);
+                    let texto = if n > 0 {
+                        format!("{} ({})", c, n)
+                    } else {
+                        (*c).to_string()
+                    };
+                    if chip(ui, &texto, misma_categoria(&self.categoria_filtro, c)) {
+                        cat_elegida = Some((*c).to_string());
                     }
                 }
-                let extras = &catalogo_core::parse::CATEGORIAS[7..];
-                let en_extras = extras
-                    .iter()
-                    .any(|c| misma_categoria(&self.categoria_filtro, c));
-                let etiqueta = if en_extras {
-                    self.categoria_filtro.clone()
-                } else {
-                    "Más".to_string()
-                };
-                egui::ComboBox::from_id_salt("cats_extra")
-                    .selected_text(egui::RichText::new(etiqueta).size(12.0).color(t_tenue()))
-                    .show_ui(ui, |ui| {
-                        for c in extras {
-                            ui.selectable_value(&mut self.categoria_filtro, c.to_string(), *c);
-                        }
-                    })
-                    .response
-                    .on_hover_text("Más categorías");
             });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for c in &catalogo_core::parse::CATEGORIAS[6..] {
+                    let n = *conteo
+                        .get(&sin_acentos(c).to_lowercase())
+                        .unwrap_or(&0);
+                    let texto = if n > 0 {
+                        format!("{} ({})", c, n)
+                    } else {
+                        (*c).to_string()
+                    };
+                    if chip(ui, &texto, misma_categoria(&self.categoria_filtro, c)) {
+                        cat_elegida = Some((*c).to_string());
+                    }
+                }
+                ui.add_space(10.0);
+                let texto_nuevos = if n_nuevos_cat > 0 {
+                    format!("Nuevos ({})", n_nuevos_cat)
+                } else {
+                    "Nuevos".to_string()
+                };
+                if chip(ui, &texto_nuevos, self.solo_nuevos) {
+                    self.solo_nuevos = !self.solo_nuevos;
+                }
+            });
+            if let Some(cat) = cat_elegida {
+                self.categoria_filtro = cat;
+                self.solo_nuevos = false;
+                // Al cambiar de categoría se limpian género y año para que la
+                // categoría nueva no parezca vacía por un filtro anterior.
+                self.genero_filtro = "Todos".into();
+                self.anio_filtro = "Todos".into();
+                if let Some(db) = &self.db {
+                    let _ = db.set_config("cat_filtro", &self.categoria_filtro);
+                }
+            }
             // Los filtros de año y género se dibujan SIEMPRE (aunque no haya
             // resultados), para poder cambiarlos sin cerrar el programa.
             ui.horizontal(|ui| {
@@ -2317,17 +2446,22 @@ impl eframe::App for App {
                         for g in &generos {
                             ui.selectable_value(&mut self.genero_filtro, g.clone(), g.as_str());
                         }
-                        ui.separator();
-                        if ui.button("Renombrar / administrar géneros…").clicked() {
-                            self.genero_edit_de = if self.genero_filtro == "Todos" {
-                                String::new()
-                            } else {
-                                self.genero_filtro.clone()
-                            };
-                            self.genero_edit_a.clear();
-                            self.mostrar_generos = true;
-                        }
                     });
+                ui.add_space(8.0);
+                if ui
+                    .button("Géneros…")
+                    .on_hover_text("Añadir, renombrar o eliminar géneros")
+                    .clicked()
+                {
+                    self.genero_edit_de = if self.genero_filtro == "Todos" {
+                        String::new()
+                    } else {
+                        self.genero_filtro.clone()
+                    };
+                    self.genero_edit_a.clear();
+                    self.genero_add.clear();
+                    self.mostrar_generos = true;
+                }
                 ui.add_space(16.0);
                 if icono_t(ui, "−", "Alejar portadas").clicked() {
                     self.zoom = (self.zoom - 0.15).clamp(0.7, 1.8);
@@ -2355,10 +2489,14 @@ impl eframe::App for App {
                         .color(t_tenue()),
                     );
                     ui.label("Cambia la categoría, el género o el año arriba; el catálogo sigue ahí.");
-                    if self.genero_filtro != "Todos" || self.anio_filtro != "Todos" {
+                    if self.genero_filtro != "Todos"
+                        || self.anio_filtro != "Todos"
+                        || self.solo_nuevos
+                    {
                         if ui.button("QUITAR FILTROS").clicked() {
                             self.genero_filtro = "Todos".into();
                             self.anio_filtro = "Todos".into();
+                            self.solo_nuevos = false;
                         }
                     }
                 });
@@ -3125,6 +3263,14 @@ capitulos={}
         }
     }
 
+    fn guardar_generos(&self) {
+        if let Some(db) = &self.db {
+            if let Ok(txt) = serde_json::to_string(&self.generos_lista) {
+                let _ = db.set_config("generos", &txt);
+            }
+        }
+    }
+
     /// Número de capítulos de un título completo, con caché.
     fn capitulos_titulo(&mut self, item: &MediaItem) -> usize {
         if let Some((n, t)) = self.caps_cache.get(&item.id) {
@@ -3405,6 +3551,11 @@ capitulos={}
                         let cat = self.categoria_nueva.clone();
                         let gen = self.genero_nueva.clone();
                         self.anadir_carpeta(&ruta, &cat, Some(&gen));
+                        self.categoria_filtro = cat.clone();
+                        self.solo_nuevos = false;
+                        if let Some(db) = &self.db {
+                            let _ = db.set_config("cat_filtro", &cat);
+                        }
                         cerrar = true;
                     } else {
                         self.estado = "Esa carpeta no existe.".into();
@@ -3522,7 +3673,11 @@ capitulos={}
                             self.anadir_carpeta(&ruta, &cat, Some(&gen));
                             self.mostrar_carpeta = false;
                             cerrar = true;
-                            self.categoria_filtro = "Nuevos".into();
+                            self.categoria_filtro = cat.clone();
+                            self.solo_nuevos = false;
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("cat_filtro", &cat);
+                            }
                             self.genero_filtro = "Todos".into();
                             self.anio_filtro = "Todos".into();
                         }
@@ -3634,26 +3789,52 @@ capitulos={}
 
     fn ventana_generos(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_generos;
-        let mut lista: Vec<String> = catalogo_core::parse::GENEROS
-            .iter()
-            .map(|g| g.to_string())
-            .collect();
+        let mut lista = self.generos_lista.clone();
         for m in &self.items {
             let g = m.genero.trim().to_string();
             if !g.is_empty() && !lista.iter().any(|x| misma_categoria(x, &g)) {
                 lista.push(g);
             }
         }
-        egui::Window::new("Renombrar géneros")
+        let mut guardar = false;
+        let mut recargar = false;
+        egui::Window::new("Géneros")
             .open(&mut abierta)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
+            .default_width(380.0)
             .show(ctx, |ui| {
                 ui.label(
-                    "Elige un género y escribe el nombre nuevo. Se cambia en todos\nlos títulos del catálogo.",
+                    egui::RichText::new("Añadir un género nuevo")
+                        .strong()
+                        .size(12.0),
                 );
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.genero_add)
+                            .hint_text("Ej.: Clasicas del Cine")
+                            .desired_width(230.0),
+                    );
+                    let enter = resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Añadir").clicked() || enter {
+                        let nuevo = self.genero_add.trim().to_string();
+                        if nuevo.is_empty() {
+                            self.estado = "Escribe el nombre del género.".into();
+                        } else if lista.iter().any(|x| misma_categoria(x, &nuevo)) {
+                            self.estado = format!("El género «{}» ya existe.", nuevo);
+                        } else {
+                            lista.push(nuevo.clone());
+                            self.generos_lista.push(nuevo.clone());
+                            self.genero_add.clear();
+                            self.estado = format!("Género «{}» añadido.", nuevo);
+                            guardar = true;
+                        }
+                    }
+                });
                 ui.add_space(6.0);
+                ui.separator();
+                ui.label("Elige un género para renombrarlo o eliminarlo:");
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     for g in &lista {
                         if ui
@@ -3669,27 +3850,97 @@ capitulos={}
                 ui.label("Nombre nuevo:");
                 ui.add(egui::TextEdit::singleline(&mut self.genero_edit_a).desired_width(300.0));
                 ui.add_space(6.0);
-                if ui.button("Renombrar en todo el catálogo").clicked() {
-                    let viejo = self.genero_edit_de.trim().to_string();
-                    let nuevo = self.genero_edit_a.trim().to_string();
-                    if viejo.is_empty() || nuevo.is_empty() {
-                        self.estado = "Elige un género y escribe el nombre nuevo.".into();
-                    } else if let Some(db) = &self.db {
-                        match db.renombrar_genero(&viejo, &nuevo) {
-                            Ok(n) => {
-                                self.estado =
-                                    format!("Género «{}» → «{}» en {} título(s).", viejo, nuevo, n);
-                                if misma_categoria(&self.genero_filtro, &viejo) {
-                                    self.genero_filtro = nuevo.clone();
+                ui.horizontal(|ui| {
+                    if ui.button("Renombrar en todo el catálogo").clicked() {
+                        let viejo = self.genero_edit_de.trim().to_string();
+                        let nuevo = self.genero_edit_a.trim().to_string();
+                        if viejo.is_empty() || nuevo.is_empty() {
+                            self.estado = "Elige un género y escribe el nombre nuevo.".into();
+                        } else if !misma_categoria(&viejo, &nuevo)
+                            && lista.iter().any(|x| misma_categoria(x, &nuevo))
+                        {
+                            self.estado = format!("El género «{}» ya existe.", nuevo);
+                        } else if let Some(db) = &self.db {
+                            match db.renombrar_genero(&viejo, &nuevo) {
+                                Ok(n) => {
+                                    self.estado = format!(
+                                        "Género «{}» → «{}» en {} título(s).",
+                                        viejo, nuevo, n
+                                    );
+                                    let mut estaba = false;
+                                    for x in self.generos_lista.iter_mut() {
+                                        if misma_categoria(x, &viejo) {
+                                            *x = nuevo.clone();
+                                            estaba = true;
+                                        }
+                                    }
+                                    if !estaba {
+                                        self.generos_lista.push(nuevo.clone());
+                                    }
+                                    self.generos_lista.dedup_by(|a, b| {
+                                        misma_categoria(a, b)
+                                    });
+                                    if misma_categoria(&self.genero_filtro, &viejo) {
+                                        self.genero_filtro = nuevo.clone();
+                                    }
+                                    self.genero_edit_de = nuevo.clone();
+                                    guardar = true;
+                                    recargar = true;
                                 }
-                                self.genero_edit_de = nuevo.clone();
-                                self.recargar();
+                                Err(e) => self.estado = format!("No se pudo renombrar: {e}"),
                             }
-                            Err(e) => self.estado = format!("No se pudo renombrar: {e}"),
                         }
                     }
-                }
+                    if ui
+                        .button("Eliminar")
+                        .on_hover_text("Solo se puede eliminar si ningún título lo usa")
+                        .clicked()
+                    {
+                        let viejo = self.genero_edit_de.trim().to_string();
+                        if viejo.is_empty() {
+                            self.estado = "Elige un género de la lista.".into();
+                        } else {
+                            let mut en_uso = self
+                                .items
+                                .iter()
+                                .filter(|m| misma_categoria(&m.genero, &viejo))
+                                .count();
+                            if let Some(db) = &self.db {
+                                if let Ok(rs) = db.raices() {
+                                    en_uso += rs
+                                        .iter()
+                                        .filter(|r| {
+                                            r.genero
+                                                .as_deref()
+                                                .map(|g| misma_categoria(g, &viejo))
+                                                .unwrap_or(false)
+                                        })
+                                        .count();
+                                }
+                            }
+                            if en_uso > 0 {
+                                self.estado = format!(
+                                    "«{}» está en uso en {} título(s)/carpeta(s). Renómbralo primero.",
+                                    viejo, en_uso
+                                );
+                            } else {
+                                self.generos_lista
+                                    .retain(|g| !misma_categoria(g, &viejo));
+                                self.genero_edit_de.clear();
+                                self.genero_edit_a.clear();
+                                self.estado = format!("Género «{}» eliminado.", viejo);
+                                guardar = true;
+                            }
+                        }
+                    }
+                });
             });
+        if guardar {
+            self.guardar_generos();
+        }
+        if recargar {
+            self.recargar();
+        }
         self.mostrar_generos = abierta;
     }
 
@@ -5852,6 +6103,7 @@ capitulos={}
                         elenco: String::new(),
                         meta_estado: 0,
                         agregado: 0.0,
+                        nuevo: 0.0,
                     });
                 }
             }
@@ -6587,6 +6839,70 @@ capitulos={}
                         ui.separator();
                         ui.add_space(8.0);
                         ui.label(
+                            egui::RichText::new("Escaneo automático de carpetas")
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Busca archivos nuevos en las carpetas ya añadidas y los marca como Novedades. No toca los archivos del disco.",
+                            )
+                            .size(10.0)
+                            .color(t_tenue()),
+                        );
+                        ui.horizontal(|ui| {
+                            let etiqueta_auto = match self.auto_scan_min {
+                                0 => "Desactivado",
+                                15 => "Cada 15 minutos",
+                                30 => "Cada 30 minutos",
+                                60 => "Cada 60 minutos",
+                                120 => "Cada 2 horas",
+                                _ => "Cada 30 minutos",
+                            };
+                            egui::ComboBox::from_id_salt("auto_scan_min")
+                                .selected_text(
+                                    egui::RichText::new(etiqueta_auto).size(12.0),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (min, txt) in [
+                                        (0u32, "Desactivado"),
+                                        (15, "Cada 15 minutos"),
+                                        (30, "Cada 30 minutos"),
+                                        (60, "Cada 60 minutos"),
+                                        (120, "Cada 2 horas"),
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.auto_scan_min,
+                                                min,
+                                                txt,
+                                            )
+                                            .clicked()
+                                        {
+                                            if let Some(db) = &self.db {
+                                                let _ = db.set_config(
+                                                    "auto_scan_min",
+                                                    &self.auto_scan_min.to_string(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            let mut inicio = self.auto_scan_inicio;
+                            if ui.checkbox(&mut inicio, "Escanear al iniciar").changed() {
+                                self.auto_scan_inicio = inicio;
+                                if let Some(db) = &self.db {
+                                    let _ = db.set_config(
+                                        "auto_scan_inicio",
+                                        if inicio { "1" } else { "0" },
+                                    );
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.label(
                             egui::RichText::new("Portadas y reseñas (TMDB)")
                                 .strong()
                                 .size(13.0),
@@ -6876,6 +7192,17 @@ capitulos={}
                                 .small()
                                 .color(t_tenue()),
                             );
+                            ui.add_space(4.0);
+                            if ui
+                                .button("Reparar Wi-Fi")
+                                .on_hover_text(
+                                    "Abre el puerto en el firewall y pone la red Wi-Fi en Privada (pide permiso de administrador una vez).",
+                                )
+                                .clicked()
+                            {
+                                reparar_red();
+                                self.estado = "Solicitando permiso de administrador para reparar la red (firewall y red Privada)…".into();
+                            }
                         }
                         ui.add_space(10.0);
                         ui.separator();
@@ -8252,6 +8579,45 @@ fn excluir_defender() {
             ));
         }
         ps.push_str("Add-MpPreference -ExclusionProcess 'Catalogo.exe' -ErrorAction SilentlyContinue; Add-MpPreference -ExclusionProcess 'Catalogo32.exe' -ErrorAction SilentlyContinue");
+        let params = format!(
+            "-NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
+            ps
+        );
+        unsafe {
+            ShellExecuteW(
+                0,
+                wide("runas").as_ptr(),
+                wide("powershell.exe").as_ptr(),
+                wide(&params).as_ptr(),
+                std::ptr::null(),
+                0,
+            );
+        }
+    }
+}
+
+/// Abre el puerto del servidor móvil, reactiva la regla y pasa las redes
+/// Públicas a Privadas. Se pide una sola confirmación de administrador.
+fn reparar_red() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                operacion: *const u16,
+                archivo: *const u16,
+                parametros: *const u16,
+                directorio: *const u16,
+                mostrar: i32,
+            ) -> isize;
+        }
+        fn wide(s: &str) -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        }
+        let ps = "$ErrorActionPreference='SilentlyContinue'; $n='Catalogo Premium (movil)'; if (-not (Get-NetFirewallRule -DisplayName $n)) { New-NetFirewallRule -DisplayName $n -Direction Inbound -Protocol TCP -LocalPort 8765-8774 -Action Allow -Profile Any | Out-Null }; Set-NetFirewallRule -DisplayName $n -Enabled True -Profile Any -Action Allow -ErrorAction SilentlyContinue; Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory -eq 'Public') { try { Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop } catch {} } }";
         let params = format!(
             "-NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
             ps

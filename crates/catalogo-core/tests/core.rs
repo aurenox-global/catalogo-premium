@@ -100,3 +100,51 @@ fn suma_peso_de_archivos() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn escaneo_automatico_marca_nuevos_y_quita_faltantes() {
+    use catalogo_core::{scan_dir_cfg, Db};
+    let base = std::env::temp_dir().join(format!("scan_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let raiz = base.join("Peliculas");
+    std::fs::create_dir_all(&raiz).unwrap();
+    std::fs::write(raiz.join("Primera.mp4"), b"x").unwrap();
+    std::fs::write(raiz.join("Segunda.mp4"), b"x").unwrap();
+    let db = Db::open(&base.join("t.db").display().to_string()).unwrap();
+    let s = scan_dir_cfg(&db, &raiz, "Peliculas", None, true, true).unwrap();
+    assert_eq!(s.nuevos, 2);
+    let lista = db.media().unwrap();
+    assert_eq!(lista.len(), 2);
+    assert!(lista.iter().all(|m| m.categoria == "Peliculas" && m.nuevo > 0.0));
+    // Un archivo nuevo aparece después: solo ese se marca como novedad.
+    std::fs::write(raiz.join("Tercera.mp4"), b"x").unwrap();
+    let s2 = scan_dir_cfg(&db, &raiz, "Peliculas", None, true, true).unwrap();
+    assert_eq!(s2.nuevos, 1);
+    // Si un archivo desaparece, se retira del catálogo sin tocar el disco.
+    std::fs::remove_file(raiz.join("Primera.mp4")).unwrap();
+    let s3 = scan_dir_cfg(&db, &raiz, "Peliculas", None, true, true).unwrap();
+    assert_eq!(s3.eliminados, 1);
+    let lista = db.media().unwrap();
+    assert_eq!(lista.len(), 2);
+    assert!(!lista.iter().any(|m| m.ruta.ends_with("Primera.mp4")));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn el_audio_siempre_va_a_musica() {
+    use catalogo_core::{scan_dir, Db};
+    let base = std::env::temp_dir().join(format!("scan_audio_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let raiz = base.join("Documentales");
+    std::fs::create_dir_all(&raiz).unwrap();
+    std::fs::write(raiz.join("Tema Uno.mp3"), b"x").unwrap();
+    std::fs::write(raiz.join("Tema Dos.mp3"), b"x").unwrap();
+    let db = Db::open(&base.join("t.db").display().to_string()).unwrap();
+    scan_dir(&db, &raiz, "Documentales", None).unwrap();
+    let lista = db.media().unwrap();
+    assert_eq!(lista.len(), 2);
+    assert!(lista.iter().all(|m| m.categoria == "Musica"));
+    // Un escaneo manual no marca novedades.
+    assert!(lista.iter().all(|m| m.nuevo == 0.0));
+    let _ = std::fs::remove_dir_all(&base);
+}
+

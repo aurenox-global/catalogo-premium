@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.90)
+# Catálogo Rust (v0.3.91)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,26 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.91
+
+- Las categorías ya no ocultan nada: lo añadido aparece de inmediato en su
+  categoría (Show, Música, Novelas…). «Nuevos» es ahora un filtro aparte que
+  muestra las novedades detectadas por el escaneo automático durante 7 días.
+- Escaneo automático configurable en Ajustes (desactivado, 15, 30, 60 min o
+  2 h) y opción de escanear al iniciar. Añade archivos nuevos y retira los que
+  ya no existen sin tocar el disco; si una carpeta o USB no está disponible,
+  no borra nada de esa raíz.
+- La música se asigna siempre a la categoría Música aunque estuviera dentro de
+  una carpeta de Documentales/Infantil; se acabó la mezcla en otras secciones.
+- Botón «Géneros…» junto al filtro: añadir, renombrar (en todo el catálogo) y
+  eliminar géneros (solo si no están en uso). La lista se guarda en la base.
+- Navegación superior: las 10 categorías siempre visibles con su cantidad de
+  títulos (se reparten en varias líneas si hace falta), sin desplegable «Más»;
+  se recuerda la última categoría al reabrir.
+- Ajustes/QR: botón «Reparar Wi-Fi» que abre el puerto en el firewall y pasa
+  las redes públicas a privadas (pide administrador una vez).
+- Arreglada la creación de la tabla de dispositivos (SQL mal formado).
 
 ## Novedades 0.3.90
 

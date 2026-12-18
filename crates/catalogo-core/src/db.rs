@@ -19,6 +19,8 @@ pub struct MediaItem {
     pub elenco: String,
     pub meta_estado: i64,
     pub agregado: f64,
+    /// Marca de novedad puesta por el escaneo automático (0 = no es nuevo).
+    pub nuevo: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,27 @@ impl Db {
         let _ = db
             .conn
             .execute("ALTER TABLE copias ADD COLUMN importe REAL NOT NULL DEFAULT 0", []);
+        // Lo añadido en los últimos 3 días antes de existir la marca de novedad
+        // se conserva como "Nuevo" al actualizar.
+        if db.get_config("migracion_nuevo").ok().flatten().is_none() {
+            let _ = db.conn.execute(
+                "UPDATE media SET nuevo = agregado WHERE nuevo = 0 AND agregado > ?",
+                params![now() - 3.0 * 86_400.0],
+            );
+            let _ = db.set_config("migracion_nuevo", "1");
+        }
+        // La música siempre pertenece a la categoría Música, aunque su carpeta
+        // se haya añadido por error a otra categoría (Documentales, Infantil...).
+        if let Ok(lista) = db.media() {
+            for m in lista {
+                if crate::parse::es_audio(&m.ruta) && !m.categoria.eq_ignore_ascii_case("Musica") {
+                    let _ = db.conn.execute(
+                        "UPDATE media SET categoria = 'Musica' WHERE id = ?",
+                        params![m.id],
+                    );
+                }
+            }
+        }
         Ok(db)
     }
 
@@ -157,7 +180,17 @@ impl Db {
             );",
         )?;
         let _ = self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS dispositivos (\n+                id INTEGER PRIMARY KEY AUTOINCREMENT,\n+                huella TEXT UNIQUE,\n+                marca TEXT DEFAULT '',\n+                modelo TEXT DEFAULT '',\n+                user_agent TEXT DEFAULT '',\n+                ip TEXT DEFAULT '',\n+                veces INTEGER DEFAULT 0,\n+                primera REAL DEFAULT 0,\n+                ultima REAL DEFAULT 0\n+            );",
+            "CREATE TABLE IF NOT EXISTS dispositivos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                huella TEXT UNIQUE,
+                marca TEXT DEFAULT '',
+                modelo TEXT DEFAULT '',
+                user_agent TEXT DEFAULT '',
+                ip TEXT DEFAULT '',
+                veces INTEGER DEFAULT 0,
+                primera REAL DEFAULT 0,
+                ultima REAL DEFAULT 0
+            );",
         );
         let columnas = [
             ("peso", "INTEGER DEFAULT 0"),
@@ -165,6 +198,7 @@ impl Db {
             ("elenco", "TEXT DEFAULT ''"),
             ("meta_estado", "INTEGER DEFAULT 0"),
             ("meta_buscado", "REAL DEFAULT 0"),
+            ("nuevo", "REAL DEFAULT 0"),
         ];
         let existentes: Vec<String> = self
             .conn
@@ -231,6 +265,23 @@ impl Db {
         Ok(true)
     }
 
+    pub fn set_categoria(&self, ruta: &str, categoria: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media SET categoria = ? WHERE ruta = ?",
+            params![categoria, ruta],
+        )?;
+        Ok(())
+    }
+
+    /// Marca un título como novedad detectada por el escaneo automático.
+    pub fn marcar_nuevo(&self, ruta: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media SET nuevo = ? WHERE ruta = ?",
+            params![now(), ruta],
+        )?;
+        Ok(())
+    }
+
     pub fn agregar_raiz(&self, ruta: &str, categoria: &str, genero: Option<&str>) -> Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO raices (ruta, categoria, genero, agregado) VALUES (?,?,?,?)",
@@ -255,12 +306,13 @@ impl Db {
             elenco: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
             meta_estado: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
             agregado: row.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
+            nuevo: row.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
         })
     }
 
     pub fn media(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado, nuevo
              FROM media ORDER BY titulo COLLATE NOCASE",
         )?;
         let items = stmt
@@ -340,7 +392,8 @@ impl Db {
             )?;
         } else {
             self.conn.execute(
-                "INSERT INTO dispositivos (huella, marca, modelo, user_agent, ip, veces, primera, ultima)\n+                 VALUES (?,?,?,?,?,1,?,?)",
+                "INSERT INTO dispositivos (huella, marca, modelo, user_agent, ip, veces, primera, ultima)
+                 VALUES (?,?,?,?,?,1,?,?)",
                 params![huella, marca, modelo, user_agent, ip, ahora, ahora],
             )?;
         }
@@ -349,7 +402,9 @@ impl Db {
 
     pub fn dispositivos(&self) -> Result<Vec<Dispositivo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, huella, COALESCE(marca,''), COALESCE(modelo,''), COALESCE(user_agent,''),\n+                    COALESCE(ip,''), COALESCE(veces,0), COALESCE(primera,0), COALESCE(ultima,0)\n+             FROM dispositivos ORDER BY ultima DESC",
+            "SELECT id, huella, COALESCE(marca,''), COALESCE(modelo,''), COALESCE(user_agent,''),
+                    COALESCE(ip,''), COALESCE(veces,0), COALESCE(primera,0), COALESCE(ultima,0)
+             FROM dispositivos ORDER BY ultima DESC",
         )?;
         let filas = stmt
             .query_map([], |r| {

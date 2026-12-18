@@ -2,7 +2,7 @@
 
 use crate::db::Db;
 use crate::parse::{
-    buscar_portada_info, calidad_imagen, detectar_anio, detectar_genero, es_media,
+    buscar_portada_info, calidad_imagen, detectar_anio, detectar_genero, es_audio, es_media,
     parsear_titulo,
 };
 use anyhow::Result;
@@ -13,6 +13,7 @@ pub struct ScanStats {
     pub nuevos: usize,
     pub carpetas: usize,
     pub errores: usize,
+    pub eliminados: usize,
     /// Avisos legibles (imágenes duplicadas / de menor calidad, etc.).
     pub avisos: Vec<String>,
 }
@@ -23,6 +24,20 @@ pub fn scan_dir(
     raiz: &Path,
     categoria: &str,
     genero_defecto: Option<&str>,
+) -> Result<ScanStats> {
+    scan_dir_cfg(db, raiz, categoria, genero_defecto, false, false)
+}
+
+/// Escaneo configurable: `marcar_nuevos` marca lo añadido como novedad para
+/// el filtro Nuevos; `podar` quita del catálogo lo que ya no existe en el disco
+/// (solo si la raíz está accesible; nunca toca archivos).
+pub fn scan_dir_cfg(
+    db: &Db,
+    raiz: &Path,
+    categoria: &str,
+    genero_defecto: Option<&str>,
+    marcar_nuevos: bool,
+    podar: bool,
 ) -> Result<ScanStats> {
     let mut stats = ScanStats::default();
     let genero_por_defecto = if categoria.to_lowercase().contains("music") {
@@ -81,8 +96,14 @@ pub fn scan_dir(
                 }
                 let parsed = parsear_titulo(&stem);
                 let anio = parsed.anio.or_else(|| detectar_anio(archivo));
-                let genero = detectar_genero(&ruta_txt, Some(&genero_carpeta))
-                    .unwrap_or_else(|| genero_carpeta.clone());
+                let es_audio_archivo = es_audio(archivo);
+                let categoria_archivo = if es_audio_archivo { "Musica" } else { categoria };
+                let genero = if es_audio_archivo {
+                    genero_fijo.unwrap_or("Musica").to_string()
+                } else {
+                    detectar_genero(&ruta_txt, Some(&genero_carpeta))
+                        .unwrap_or_else(|| genero_carpeta.clone())
+                };
                 // Portada opcional con el mismo nombre que el vídeo.
                 let mut portada: Option<String> = None;
                 for ext in ["jpg", "jpeg", "png", "webp"] {
@@ -99,14 +120,19 @@ pub fn scan_dir(
                     &parsed.titulo,
                     &ruta_txt,
                     portada.as_deref(),
-                    categoria,
+                    categoria_archivo,
                     &genero,
                     anio,
                     parsed.temporada,
                     None,
                     peso,
                 ) {
-                    Ok(true) => stats.nuevos += 1,
+                    Ok(true) => {
+                        stats.nuevos += 1;
+                        if marcar_nuevos {
+                            let _ = db.marcar_nuevo(&ruta_txt);
+                        }
+                    }
                     Ok(false) => {}
                     Err(_) => stats.errores += 1,
                 }
@@ -116,11 +142,21 @@ pub fn scan_dir(
 
         let parsed = parsear_titulo(&nombre);
         let anio = parsed.anio.or_else(|| videos.iter().find_map(|v| detectar_anio(v)));
-        let genero = genero_carpeta;
+        let solo_audio = videos.iter().all(|v| es_audio(v));
+        let categoria_item = if solo_audio { "Musica" } else { categoria };
+        let genero = if solo_audio {
+            genero_fijo.unwrap_or("Musica").to_string()
+        } else {
+            genero_carpeta
+        };
         let ruta = carpeta.display().to_string();
         // Si ya está, no se recalcula el peso (mucho más rápido); pero si le
         // falta portada o hay una mejor, se aprovecha para actualizarla.
         if db.ruta_existe(&ruta) {
+            // Álbum/carpeta de música que estuviera en otra categoría.
+            if solo_audio && !categoria_item.eq_ignore_ascii_case("Musica") {
+                let _ = db.set_categoria(&ruta, categoria_item);
+            }
             let (portada, avisos) = buscar_portada_info(&carpeta);
             if let Some(p) = portada {
                 if let Ok(lista) = db.media() {
@@ -152,16 +188,46 @@ pub fn scan_dir(
             &parsed.titulo,
             &ruta,
             portada.as_ref().map(|p| p.display().to_string()).as_deref(),
-            categoria,
+            categoria_item,
             &genero,
             anio,
             parsed.temporada,
             None,
             peso,
         ) {
-            Ok(true) => stats.nuevos += 1,
+            Ok(true) => {
+                stats.nuevos += 1;
+                if marcar_nuevos {
+                    let _ = db.marcar_nuevo(&ruta);
+                }
+            }
             Ok(false) => {}
             Err(_) => stats.errores += 1,
+        }
+    }
+    // Quita del catálogo lo que ya no existe en el disco. Solo se hace si la
+    // raíz está accesible (si desconectan el USB, no se borra nada).
+    if podar && raiz.exists() {
+        let base = raiz
+            .display()
+            .to_string()
+            .trim()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        if !base.is_empty() {
+            let barra = format!("{}\\", base);
+            let barra_unix = format!("{}/", base);
+            if let Ok(lista) = db.media() {
+                for m in lista {
+                    let r = m.ruta.to_lowercase();
+                    if (r == base || r.starts_with(&barra) || r.starts_with(&barra_unix))
+                        && !Path::new(&m.ruta).exists()
+                        && db.borrar_media(m.id).is_ok()
+                    {
+                        stats.eliminados += 1;
+                    }
+                }
+            }
         }
     }
     Ok(stats)
