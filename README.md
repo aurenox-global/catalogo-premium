@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.91)
+# Catálogo Rust (v0.3.92)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,12 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.92
+
+- Barra de categorías adaptable: se mide el ancho real de cada chip y se
+  colocan en una sola fila cuando la ventana es ancha; solo saltan de línea
+  si no caben, aprovechando todo el espacio horizontal.
 
 ## Novedades 0.3.91
 

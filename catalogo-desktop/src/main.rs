@@ -2358,13 +2358,35 @@ impl eframe::App for App {
                 })
                 .count();
             let mut cat_elegida: Option<String> = None;
-            // Dos filas fijas para que todas las categorías queden siempre a la
-            // vista aunque la ventana no sea muy ancha.
-            ui.horizontal(|ui| {
-                if chip(ui, "Todas", self.categoria_filtro == "Todas") {
-                    cat_elegida = Some("Todas".to_string());
-                }
-                for c in &catalogo_core::parse::CATEGORIAS[..6] {
+            // Las categorías se reparten solas: en una sola fila cuando la
+            // ventana es ancha y saltando de línea solo si no caben.
+            let ancho_disp = ui.available_width().max(180.0);
+            let sep = ui.spacing().item_spacing.x.max(4.0);
+            let mut opciones: Vec<(String, bool, Option<String>, bool, f32)> = Vec::new();
+            {
+                let mut agregar = |texto: String,
+                                   activa: bool,
+                                   cat: Option<String>,
+                                   es_nuevos: bool| {
+                    let w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            texto.clone(),
+                            egui::FontId::proportional(12.0),
+                            t_texto(),
+                        )
+                        .size()
+                        .x
+                        + 24.0;
+                    opciones.push((texto, activa, cat, es_nuevos, w));
+                };
+                agregar(
+                    "Todas".to_string(),
+                    self.categoria_filtro == "Todas",
+                    Some("Todas".to_string()),
+                    false,
+                );
+                for c in catalogo_core::parse::CATEGORIAS {
                     let n = *conteo
                         .get(&sin_acentos(c).to_lowercase())
                         .unwrap_or(&0);
@@ -2373,36 +2395,58 @@ impl eframe::App for App {
                     } else {
                         (*c).to_string()
                     };
-                    if chip(ui, &texto, misma_categoria(&self.categoria_filtro, c)) {
-                        cat_elegida = Some((*c).to_string());
-                    }
+                    agregar(
+                        texto,
+                        misma_categoria(&self.categoria_filtro, c),
+                        Some((*c).to_string()),
+                        false,
+                    );
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                for c in &catalogo_core::parse::CATEGORIAS[6..] {
-                    let n = *conteo
-                        .get(&sin_acentos(c).to_lowercase())
-                        .unwrap_or(&0);
-                    let texto = if n > 0 {
-                        format!("{} ({})", c, n)
-                    } else {
-                        (*c).to_string()
-                    };
-                    if chip(ui, &texto, misma_categoria(&self.categoria_filtro, c)) {
-                        cat_elegida = Some((*c).to_string());
-                    }
-                }
-                ui.add_space(10.0);
                 let texto_nuevos = if n_nuevos_cat > 0 {
                     format!("Nuevos ({})", n_nuevos_cat)
                 } else {
                     "Nuevos".to_string()
                 };
-                if chip(ui, &texto_nuevos, self.solo_nuevos) {
-                    self.solo_nuevos = !self.solo_nuevos;
+                agregar(texto_nuevos, self.solo_nuevos, None, true);
+            }
+            let mut filas: Vec<Vec<usize>> = Vec::new();
+            let mut fila: Vec<usize> = Vec::new();
+            let mut ancho_fila = 0.0f32;
+            for (i, (_, _, _, es_nuevos, w)) in opciones.iter().enumerate() {
+                let hueco = if *es_nuevos && !fila.is_empty() { 10.0 } else { 0.0 };
+                if !fila.is_empty() && ancho_fila + hueco + *w > ancho_disp {
+                    filas.push(std::mem::take(&mut fila));
+                    ancho_fila = 0.0;
                 }
-            });
+                if !fila.is_empty() && *es_nuevos {
+                    ancho_fila += 10.0;
+                }
+                ancho_fila += *w + sep;
+                fila.push(i);
+            }
+            if !fila.is_empty() {
+                filas.push(fila);
+            }
+            for (n_fila, indices) in filas.iter().enumerate() {
+                if n_fila > 0 {
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    for (j, &i) in indices.iter().enumerate() {
+                        let (texto, activa, cat, es_nuevos, _) = &opciones[i];
+                        if *es_nuevos && j > 0 {
+                            ui.add_space(10.0);
+                        }
+                        if chip(ui, texto, *activa) {
+                            if *es_nuevos {
+                                self.solo_nuevos = !self.solo_nuevos;
+                            } else {
+                                cat_elegida = cat.clone();
+                            }
+                        }
+                    }
+                });
+            }
             if let Some(cat) = cat_elegida {
                 self.categoria_filtro = cat;
                 self.solo_nuevos = false;
