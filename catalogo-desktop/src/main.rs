@@ -805,6 +805,22 @@ struct CopiaEstado {
     duracion: f64,
 }
 
+struct ReparacionEstado {
+    letra: String,
+    etiqueta: String,
+    sectores: bool,
+    inicio: std::time::Instant,
+    log: std::path::PathBuf,
+    chk: std::path::PathBuf,
+    fase: usize,
+    fase_texto: String,
+    avance: f32,
+    pct: Option<u32>,
+    terminado: bool,
+    ok: bool,
+    mensaje: String,
+}
+
 struct App {
     db: Option<Db>,
     items: Vec<MediaItem>,
@@ -856,6 +872,9 @@ struct App {
     monitor_tx: Option<std::sync::mpsc::Sender<Vec<monitor::Nuevo>>>,
     copia_conocido: bool,
     mostrar_unidades: bool,
+    reparar_unidad: Option<Unidad>,
+    reparar_sectores: bool,
+    reparacion: Option<ReparacionEstado>,
     unidades: Vec<Unidad>,
     unidad_sel: Option<Unidad>,
     ex_ruta: std::path::PathBuf,
@@ -1232,6 +1251,9 @@ impl App {
             monitor_tx: Some(mon_tx),
             copia_conocido: false,
             mostrar_unidades: abrir_unidades,
+            reparar_unidad: None,
+            reparar_sectores: true,
+            reparacion: None,
             unidades: Vec::new(),
             unidad_sel: None,
             ex_ruta: std::path::PathBuf::new(),
@@ -1761,6 +1783,84 @@ impl eframe::App for App {
                     }
                 }
             }
+        }
+        // Reparación de memoria USB/SD en curso.
+        let mut fin_reparacion: Option<(bool, String, String)> = None;
+        let mut repaint_rep = false;
+        if let Some(rep) = self.reparacion.as_mut() {
+            if !rep.terminado {
+                let mut texto = String::new();
+                if let Ok(t) = std::fs::read_to_string(&rep.log) {
+                    texto = t;
+                }
+                let mut fase = rep.fase;
+                let mut fase_texto = rep.fase_texto.clone();
+                for linea in texto.lines() {
+                    let linea = linea.trim().trim_start_matches('\u{feff}');
+                    let partes: Vec<&str> = linea.splitn(3, '|').collect();
+                    match partes.first().copied().unwrap_or("") {
+                        "PASO" if partes.len() >= 3 => {
+                            fase = partes[1].parse().unwrap_or(fase);
+                            fase_texto = partes[2].to_string();
+                        }
+                        "DONE" => {
+                            let ok = partes.get(1).copied() == Some("OK");
+                            let msg = partes.get(2).copied().unwrap_or("").to_string();
+                            fin_reparacion = Some((ok, msg, rep.letra.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+                if fin_reparacion.is_none()
+                    && rep.fase == 0
+                    && rep.inicio.elapsed().as_secs() > 90
+                {
+                    fin_reparacion = Some((
+                        false,
+                        "No se pudo iniciar la reparación (tiempo de espera agotado).".into(),
+                        rep.letra.clone(),
+                    ));
+                }
+                let mut pct: Option<u32> = None;
+                if fase == 3 {
+                    if let Ok(bytes) = std::fs::read(&rep.chk) {
+                        let desde = bytes.len().saturating_sub(16_384);
+                        let trozo = String::from_utf8_lossy(&bytes[desde..]);
+                        pct = progreso_chkdsk(&trozo);
+                    }
+                }
+                rep.fase = fase;
+                rep.fase_texto = fase_texto;
+                rep.pct = pct;
+                rep.avance = match fase {
+                    0 => 0.03,
+                    1 => 0.06,
+                    2 => 0.13,
+                    3 => 0.2 + 0.7 * (pct.map(|p| p as f32 / 100.0).unwrap_or(0.0)),
+                    4 => 0.95,
+                    _ => rep.avance,
+                };
+                repaint_rep = true;
+            }
+        }
+        if let Some((ok, msg, letra)) = fin_reparacion {
+            if let Some(rep) = self.reparacion.as_mut() {
+                rep.terminado = true;
+                rep.ok = ok;
+                rep.mensaje = msg.clone();
+                rep.avance = 1.0;
+            }
+            self.estado = if ok {
+                format!("Memoria {} reparada correctamente.", letra)
+            } else {
+                format!("No se pudo reparar {}: {}", letra, msg)
+            };
+            self.unidades = usb::unidades();
+            bitacora::registrar("memoria", &self.estado.clone());
+            repaint_rep = false;
+        }
+        if repaint_rep {
+            ctx.request_repaint_after(std::time::Duration::from_millis(350));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.cerrar_de_verdad {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2710,6 +2810,9 @@ impl eframe::App for App {
         }
         if self.mostrar_unidades {
             self.ventana_unidades(ctx);
+        }
+        if self.reparar_unidad.is_some() || self.reparacion.is_some() {
+            self.ventana_reparar(ctx);
         }
         if self.unidad_sel.is_some() {
             self.ventana_explorador(ctx);
@@ -4357,6 +4460,7 @@ capitulos={}
         let mut abierta = self.mostrar_unidades;
         let mut abrir: Option<Unidad> = None;
         let mut expulsar: Option<String> = None;
+        let mut reparar: Option<Unidad> = None;
         let mut refrescar = false;
         let mut abrir_tel: Option<String> = None;
         let mut copiar_tel: Option<usize> = None;
@@ -4427,8 +4531,10 @@ capitulos={}
                                             .to_uppercase()
                                     }))
                                     .map(|r| r == u.letra.trim_end_matches('\\').to_uppercase())
-                                    .unwrap_or(false);
+                                    .unwrap_or(false)
+                                    || usb::es_unidad_sistema(&u.letra);
                                 let puede_expulsar = tipo == 2 && !es_sistema;
+                                let puede_reparar = !es_sistema && (tipo == 2 || tipo == 3);
                                 let tipo_txt = match tipo {
                                     2 => "extraíble",
                                     3 => "disco fijo",
@@ -4465,6 +4571,12 @@ capitulos={}
                                         expulsar = Some(u.letra.clone());
                                         ui.close();
                                     }
+                                    if puede_reparar
+                                        && ui.button("Reparar memoria (solo lectura y errores)").clicked()
+                                    {
+                                        reparar = Some(u.clone());
+                                        ui.close();
+                                    }
                                     if ui.button("Actualizar lista").clicked() {
                                         refrescar = true;
                                         ui.close();
@@ -4488,6 +4600,18 @@ capitulos={}
                                             .on_disabled_hover_text(
                                                 "Windows trata esta unidad como disco fijo: no se puede expulsar desde aquí.",
                                             );
+                                        }
+                                        if puede_reparar {
+                                            if ui
+                                                .button("Reparar")
+                                                .on_hover_text("Reparar memoria: quita la protección de escritura y revisa errores y sectores dañados")
+                                                .clicked()
+                                            {
+                                                reparar = Some(u.clone());
+                                            }
+                                        } else {
+                                            ui.add_enabled(false, egui::Button::new("Reparar"))
+                                                .on_disabled_hover_text("No disponible para el disco del sistema, redes u ópticos.");
                                         }
                                     },
                                 );
@@ -4638,6 +4762,11 @@ capitulos={}
         if refrescar {
             self.unidades = usb::unidades();
         }
+        if let Some(u) = reparar {
+            self.reparar_unidad = Some(u);
+            self.reparar_sectores = true;
+            self.estado.clear();
+        }
         if let Some(u) = abrir {
             self.abrir_carpeta_ex(u.raiz.clone());
             self.ex_msg.clear();
@@ -4650,6 +4779,339 @@ capitulos={}
         self.mostrar_unidades = abierta;
     }
 
+
+    fn iniciar_reparacion(&mut self, u: &Unidad) {
+        let Some(letra) = usb::letra_de_raiz(&u.letra) else {
+            self.estado = "Esa unidad no tiene una letra válida.".into();
+            return;
+        };
+        match usb::reparar_memoria(&letra, self.reparar_sectores, &carpeta_datos()) {
+            Ok((log, chk)) => {
+                let etiqueta = if u.etiqueta.trim().is_empty() {
+                    format!("Unidad {}", letra)
+                } else {
+                    format!("{} ({})", u.etiqueta.trim(), letra)
+                };
+                self.reparacion = Some(ReparacionEstado {
+                    letra: letra.clone(),
+                    etiqueta,
+                    sectores: self.reparar_sectores,
+                    inicio: std::time::Instant::now(),
+                    log,
+                    chk,
+                    fase: 0,
+                    fase_texto: "Iniciando la reparación…".into(),
+                    avance: 0.02,
+                    pct: None,
+                    terminado: false,
+                    ok: false,
+                    mensaje: String::new(),
+                });
+                self.reparar_unidad = None;
+                self.estado = format!("Reparando memoria {}…", letra);
+            }
+            Err(e) => {
+                self.estado = format!("No se pudo iniciar la reparación: {}", e);
+            }
+        }
+    }
+
+    fn ventana_reparar(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        if let Some(u) = self.reparar_unidad.clone() {
+            let mut iniciar = false;
+            let mut cancelar = false;
+            egui::Window::new("Reparar memoria")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(440.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(tarjeta_flotante())
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(
+                            egui::vec2(40.0, 40.0),
+                            egui::Sense::hover(),
+                        );
+                        pintar_disco(ui.painter(), ir, u.extraible);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new("Reparar memoria")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            let nombre = if u.etiqueta.trim().is_empty() {
+                                "Unidad".to_string()
+                            } else {
+                                u.etiqueta.trim().to_string()
+                            };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} · {} · {} libres de {}",
+                                    nombre,
+                                    u.letra.trim_end_matches('\\'),
+                                    fmt_bytes(u.libre),
+                                    fmt_bytes(u.total)
+                                ))
+                                .size(11.0)
+                                .color(p.tenue),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icono_t(ui, "✕", "Cerrar").clicked() {
+                                cancelar = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    egui::Frame::NONE
+                        .fill(p.panel2)
+                        .corner_radius(14.0)
+                        .stroke(egui::Stroke::new(1.0, p.borde))
+                        .inner_margin(egui::Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Se quitará la protección contra escritura y se revisará la memoria. Tus archivos no se borran, pero por seguridad ten una copia.",
+                                )
+                                .size(12.0)
+                                .color(p.texto),
+                            );
+                            ui.add_space(8.0);
+                            for (n, txt) in [
+                                ("1", "Quitar solo lectura del disco y del volumen"),
+                                ("2", "Corregir la política de escritura de Windows"),
+                                ("3", "Reparar el sistema de archivos (chkdsk /f)"),
+                                ("4", "Analizar y reparar sectores dañados (chkdsk /r)"),
+                            ] {
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(20.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(
+                                        r.center(),
+                                        9.0,
+                                        egui::Color32::from_rgba_unmultiplied(
+                                            p.acento.r(),
+                                            p.acento.g(),
+                                            p.acento.b(),
+                                            46,
+                                        ),
+                                    );
+                                    ui.painter().text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        n,
+                                        egui::FontId::proportional(10.0),
+                                        p.acento,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(txt).size(12.0).color(p.texto),
+                                    );
+                                });
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut self.reparar_sectores,
+                        "Analizar y reparar sectores dañados (más lento)",
+                    );
+                    ui.label(
+                        egui::RichText::new(if self.reparar_sectores {
+                            "Recomendado. En memorias grandes puede tardar bastante; la ventana mostrará el avance."
+                        } else {
+                            "Solo se revisará el sistema de archivos (más rápido)."
+                        })
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                    if !self.estado.is_empty() {
+                        ui.add_space(4.0);
+                        ui.colored_label(p.aviso, &self.estado);
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let b = egui::Button::new(
+                            egui::RichText::new("Reparar ahora")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(p.acento)
+                        .corner_radius(10.0);
+                        if ui.add(b).clicked() {
+                            iniciar = true;
+                        }
+                        ui.add_space(4.0);
+                        if ui.button("Cancelar").clicked() {
+                            cancelar = true;
+                        }
+                    });
+                });
+            if iniciar {
+                self.iniciar_reparacion(&u);
+            }
+            if cancelar {
+                self.reparar_unidad = None;
+                self.estado.clear();
+            }
+            return;
+        }
+        if let Some(rep) = self.reparacion.as_ref() {
+            let mut cerrar = false;
+            egui::Window::new("Reparando memoria")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(440.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(tarjeta_flotante())
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(
+                            egui::vec2(40.0, 40.0),
+                            egui::Sense::hover(),
+                        );
+                        pintar_disco(ui.painter(), ir, true);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            let titulo = if !rep.terminado {
+                                "Reparando memoria"
+                            } else if rep.ok {
+                                "Memoria reparada"
+                            } else {
+                                "No se pudo reparar"
+                            };
+                            ui.label(
+                                egui::RichText::new(titulo)
+                                    .size(16.0)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}{}",
+                                    rep.etiqueta,
+                                    if rep.sectores {
+                                        " · revisión completa"
+                                    } else {
+                                        ""
+                                    }
+                                ))
+                                .size(11.0)
+                                .color(p.tenue),
+                            );
+                        });
+                    });
+                    ui.add_space(10.0);
+                    if !rep.terminado {
+                        ui.label(
+                            egui::RichText::new(&rep.fase_texto)
+                                .size(12.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        ui.add_space(8.0);
+                        let texto_barra = if rep.fase == 3 {
+                            if let Some(pct) = rep.pct {
+                                format!("{} %", pct)
+                            } else {
+                                "Analizando…".to_string()
+                            }
+                        } else {
+                            format!("Paso {} de 4", rep.fase.max(1))
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(rep.avance.clamp(0.0, 1.0))
+                                .desired_width(390.0)
+                                .animate(true)
+                                .text(egui::RichText::new(texto_barra).size(10.0)),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            let s = rep.inicio.elapsed().as_secs();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Tiempo: {:02}:{:02}",
+                                    s / 60,
+                                    s % 60
+                                ))
+                                .size(11.0)
+                                .color(p.tenue),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Puede tardar bastante al analizar sectores dañados. Déjalo terminar; el catálogo sigue funcionando.",
+                            )
+                            .size(10.0)
+                            .color(p.tenue),
+                        );
+                    } else {
+                        let (titulo, color, detalle) = if rep.ok {
+                            (
+                                "Todo listo",
+                                p.verde,
+                                if rep.mensaje.is_empty() {
+                                    "La memoria ya se puede escribir y borrar.".to_string()
+                                } else {
+                                    rep.mensaje.clone()
+                                },
+                            )
+                        } else {
+                            (
+                                "No se pudo reparar",
+                                p.error,
+                                if rep.mensaje.is_empty() {
+                                    "No se pudo completar la reparación.".to_string()
+                                } else {
+                                    rep.mensaje.clone()
+                                },
+                            )
+                        };
+                        ui.label(
+                            egui::RichText::new(titulo)
+                                .size(15.0)
+                                .strong()
+                                .color(color),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(detalle).size(12.0).color(p.texto),
+                        );
+                        if !rep.ok {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Si sigue protegida, revisa el interruptor físico de la tarjeta o prueba otra memoria: las memorias dañadas suelen quedarse en solo lectura para proteger los datos.",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                        ui.add_space(10.0);
+                        let b = egui::Button::new(
+                            egui::RichText::new("Cerrar")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(p.acento)
+                        .corner_radius(10.0);
+                        if ui.add(b).clicked() {
+                            cerrar = true;
+                        }
+                    }
+                });
+            if cerrar {
+                self.reparacion = None;
+            }
+        }
+    }
 
     fn ventana_tel_explorador(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
@@ -7902,6 +8364,24 @@ fn preparar_firewall() {
 
 #[cfg(not(target_os = "windows"))]
 fn preparar_firewall() {}
+
+/// Extrae el porcentaje que muestra chkdsk en su salida (español o inglés).
+fn progreso_chkdsk(txt: &str) -> Option<u32> {
+    for linea in txt.lines().rev() {
+        let low = linea.to_lowercase();
+        if low.contains("por ciento") || low.contains("porcentaje") || low.contains("percent") {
+            let nums: Vec<u32> = low
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect();
+            if let Some(&n) = nums.iter().rev().find(|&&n| n <= 100) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
 
 fn ahora() -> i64 {
     std::time::SystemTime::now()

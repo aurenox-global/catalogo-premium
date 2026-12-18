@@ -283,6 +283,201 @@ pub fn transferir(origen: &Path, destino_dir: &Path, mover: bool) -> Result<(), 
     }
 }
 
+/// Devuelve la letra normalizada ("E:") a partir de una ruta como "E:\".
+pub fn letra_de_raiz(letra: &str) -> Option<String> {
+    let t = letra.trim().trim_end_matches(['\\', '/']);
+    let bytes = t.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(format!("{}:", (bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+/// true si es la unidad donde está Windows o el propio programa.
+pub fn es_unidad_sistema(letra: &str) -> bool {
+    let Some(l) = letra_de_raiz(letra) else {
+        return false;
+    };
+    let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    if l.eq_ignore_ascii_case(sys.trim().trim_end_matches(['\\', '/'])) {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()))
+        .and_then(|r| letra_de_raiz(&r))
+        .map(|r| l.eq_ignore_ascii_case(&r))
+        .unwrap_or(false)
+}
+
+fn ps_cadena(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Genera el script de PowerShell (elevado) que repara una memoria USB/SD.
+pub fn script_reparacion(
+    letra: &str,
+    sectores: bool,
+    log: &Path,
+    chk: &Path,
+    chk_err: &Path,
+    diskpart: &Path,
+) -> String {
+    let plantilla = r####"$ErrorActionPreference = 'SilentlyContinue'
+$letra = @@LETRA@@
+$usarSectores = @@SECTORES@@
+$log = @@LOG@@
+$chk = @@CHK@@
+$chkErr = @@CHKERR@@
+$diskpart = @@DISKPART@@
+function Log([string]$linea) { Add-Content -LiteralPath $log -Value $linea -Encoding ASCII }
+Set-Content -LiteralPath $log -Value ("INICIO|" + $letra) -Encoding ASCII
+Set-Content -LiteralPath $chk -Value "" -Encoding ASCII
+Set-Content -LiteralPath $chkErr -Value "" -Encoding ASCII
+$dl = $letra.TrimEnd(':')
+if ($dl -notmatch '^[A-Za-z]$') { Log 'DONE|ERR|Letra de unidad no valida.'; exit 1 }
+$sysDl = ($env:SystemDrive + '').TrimEnd(':')
+if ($dl -ieq $sysDl) { Log 'DONE|ERR|No se puede reparar el disco del sistema.'; exit 1 }
+$part = Get-Partition -DriveLetter $dl -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $part) { Log "DONE|ERR|No se encontro la unidad $letra."; exit 1 }
+$sysPart = Get-Partition -DriveLetter $sysDl -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($sysPart -and $part.DiskNumber -eq $sysPart.DiskNumber) { Log 'DONE|ERR|La unidad pertenece al disco del sistema.'; exit 1 }
+$diskNum = $part.DiskNumber
+$roD = $false
+$roV = $false
+$disk = Get-Disk -Number $diskNum -ErrorAction SilentlyContinue
+if ($disk) { $roD = [bool]$disk.IsReadOnly }
+if ($null -ne $part.IsReadOnly) { $roV = [bool]$part.IsReadOnly }
+Log ("INFO|0|Diagnostico: disco " + $diskNum + " | solo lectura disco=" + $roD + " volumen=" + $roV)
+Log 'PASO|1|Quitando la proteccion de escritura del disco y del volumen...'
+$sep = [Environment]::NewLine
+$dpLineas = @(
+  "select disk $diskNum",
+  "attributes disk clear readonly",
+  "select volume $dl",
+  "attributes volume clear readonly",
+  "exit"
+)
+$dp = $dpLineas -join $sep
+Set-Content -LiteralPath $diskpart -Value $dp -Encoding ASCII
+$out = & diskpart.exe /s $diskpart 2>&1 | Out-String
+$resumen = (($out -split '\r?\n' | Where-Object { $_ -match 'correctamente|successfully|error|denegado|denied|solo lectura|read-only|readonly' } | Select-Object -First 4) -join ' | ')
+if ($resumen) { Log ("INFO|1|" + $resumen) }
+if (($out -match 'correctamente|successfully') -and ($out -notmatch 'error|denegado|denied')) { Log 'OK|1|Proteccion de escritura retirada.' } else { Log 'INFO|1|Se intento quitar la proteccion de escritura (ver detalle).' }
+Log 'PASO|2|Revisando la politica de proteccion de escritura de Windows...'
+$reg = 'HKLM:\SYSTEM\CurrentControlSet\Control\StorageDevicePolicies'
+if (Test-Path $reg) {
+  try { Set-ItemProperty -Path $reg -Name WriteProtect -Value 0 -Type DWord -ErrorAction Stop; Log 'OK|2|Politica WriteProtect corregida.' }
+  catch { Log 'INFO|2|No se pudo cambiar la politica WriteProtect.' }
+} else { Log 'INFO|2|No hay politica WriteProtect activa.' }
+if ($usarSectores) { Log 'PASO|3|Reparando el sistema de archivos y analizando sectores danados (puede tardar)...' } else { Log 'PASO|3|Reparando el sistema de archivos (puede tardar)...' }
+$chkArgs = @($letra, '/f', '/x')
+if ($usarSectores) { $chkArgs += '/r' }
+$proc = Start-Process -FilePath 'chkdsk.exe' -ArgumentList $chkArgs -NoNewWindow -PassThru -RedirectStandardOutput $chk -RedirectStandardError $chkErr
+$proc.WaitForExit()
+$codigo = $proc.ExitCode
+Log ("INFO|3|chkdsk termino con codigo " + $codigo)
+if ($codigo -le 2) { Log 'OK|3|Revision del sistema de archivos completada.' } else { Log ("INFO|3|chkdsk no pudo completar la revision (codigo " + $codigo + ").") }
+Log 'PASO|4|Comprobando que la unidad permite escribir...'
+$test = Join-Path ($letra + '\') 'catalogo_write_test.tmp'
+$okW = $false
+try {
+  [System.IO.File]::WriteAllText($test, 'ok')
+  [System.IO.File]::Delete($test)
+  $okW = $true
+} catch {
+  Log ("INFO|4|" + $_.Exception.Message)
+}
+if ($okW) {
+  Log 'OK|4|Escritura restaurada.'
+  Log 'DONE|OK|La memoria ya se puede escribir y borrar.'
+  exit 0
+} else {
+  Log 'DONE|ERR|La memoria sigue protegida. Revisa el interruptor fisico de la tarjeta o que la memoria no este danada.'
+  exit 2
+}
+"####;
+    plantilla
+        .replace("@@LETRA@@", &ps_cadena(letra))
+        .replace("@@SECTORES@@", if sectores { "$true" } else { "$false" })
+        .replace("@@LOG@@", &ps_cadena(&log.to_string_lossy()))
+        .replace("@@CHK@@", &ps_cadena(&chk.to_string_lossy()))
+        .replace("@@CHKERR@@", &ps_cadena(&chk_err.to_string_lossy()))
+        .replace("@@DISKPART@@", &ps_cadena(&diskpart.to_string_lossy()))
+        .replace('\n', "\r\n")
+}
+
+/// Lanza (con UAC) el script de reparación. Devuelve las rutas de log y progreso.
+#[cfg(target_os = "windows")]
+pub fn reparar_memoria(
+    letra: &str,
+    sectores: bool,
+    carpeta_datos: &Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let letra = letra_de_raiz(letra).ok_or_else(|| "Letra de unidad no válida.".to_string())?;
+    if es_unidad_sistema(&letra) {
+        return Err("No se puede reparar el disco del sistema.".into());
+    }
+    std::fs::create_dir_all(carpeta_datos).map_err(|e| e.to_string())?;
+    let log = carpeta_datos.join("reparar_memoria.log");
+    let chk = carpeta_datos.join("reparar_chkdsk.txt");
+    let chk_err = carpeta_datos.join("reparar_chkdsk_err.txt");
+    let diskpart = carpeta_datos.join("reparar_diskpart.txt");
+    let script_path = carpeta_datos.join("reparar_memoria.ps1");
+    for p in [&log, &chk, &chk_err] {
+        let _ = std::fs::remove_file(p);
+    }
+    let contenido = script_reparacion(&letra, sectores, &log, &chk, &chk_err, &diskpart);
+    let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
+    bytes.extend_from_slice(contenido.as_bytes());
+    std::fs::write(&script_path, bytes).map_err(|e| format!("No se pudo crear el script: {e}"))?;
+
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            operacion: *const u16,
+            archivo: *const u16,
+            parametros: *const u16,
+            directorio: *const u16,
+            mostrar: i32,
+        ) -> isize;
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let params = format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+        script_path.display()
+    );
+    let r = unsafe {
+        ShellExecuteW(
+            0,
+            wide("runas").as_ptr(),
+            wide("powershell.exe").as_ptr(),
+            wide(&params).as_ptr(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if r <= 32 {
+        return Err("No se concedió permiso de administrador (UAC cancelado).".into());
+    }
+    Ok((log, chk))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn reparar_memoria(
+    _letra: &str,
+    _sectores: bool,
+    _carpeta_datos: &Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    Err("Reparar memoria solo está disponible en Windows.".into())
+}
+
 #[cfg(target_os = "windows")]
 pub fn formatear(unidad: &str) -> Result<(), String> {
     let limpio = unidad.trim_end_matches('\\');
