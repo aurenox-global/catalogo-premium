@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.93)
+# Catálogo Rust (v0.3.94)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,13 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.94
+
+- Las ventanas de Reparar memoria ya se pueden **mover** arrastrando la
+  cabecera y **minimizar** a una barra compacta que sigue mostrando el avance
+  (y se puede expandir de nuevo). También se carga la lista de unidades al
+  abrir Dispositivos USB con `--unidades`.
 
 ## Novedades 0.3.93
 

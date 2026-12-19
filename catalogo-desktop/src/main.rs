@@ -805,6 +805,7 @@ struct CopiaEstado {
     duracion: f64,
 }
 
+#[derive(Clone)]
 struct ReparacionEstado {
     letra: String,
     etiqueta: String,
@@ -874,6 +875,9 @@ struct App {
     mostrar_unidades: bool,
     reparar_unidad: Option<Unidad>,
     reparar_sectores: bool,
+    reparar_min: bool,
+    reparar_conf_pos: bool,
+    reparar_prog_pos: bool,
     reparacion: Option<ReparacionEstado>,
     unidades: Vec<Unidad>,
     unidad_sel: Option<Unidad>,
@@ -1253,8 +1257,15 @@ impl App {
             mostrar_unidades: abrir_unidades,
             reparar_unidad: None,
             reparar_sectores: true,
+            reparar_min: false,
+            reparar_conf_pos: false,
+            reparar_prog_pos: false,
             reparacion: None,
-            unidades: Vec::new(),
+            unidades: if abrir_unidades {
+                usb::unidades()
+            } else {
+                Vec::new()
+            },
             unidad_sel: None,
             ex_ruta: std::path::PathBuf::new(),
             ex_entradas: Vec::new(),
@@ -4765,6 +4776,7 @@ capitulos={}
         if let Some(u) = reparar {
             self.reparar_unidad = Some(u);
             self.reparar_sectores = true;
+            self.reparar_min = false;
             self.estado.clear();
         }
         if let Some(u) = abrir {
@@ -4808,6 +4820,7 @@ capitulos={}
                     mensaje: String::new(),
                 });
                 self.reparar_unidad = None;
+                self.reparar_min = false;
                 self.estado = format!("Reparando memoria {}…", letra);
             }
             Err(e) => {
@@ -4821,15 +4834,25 @@ capitulos={}
         if let Some(u) = self.reparar_unidad.clone() {
             let mut iniciar = false;
             let mut cancelar = false;
-            egui::Window::new("Reparar memoria")
+            let pos = egui::pos2(
+                ((ctx.screen_rect().width() - 460.0) * 0.5).max(12.0),
+                ((ctx.screen_rect().height() - 340.0) * 0.5).max(12.0),
+            );
+            let mut ventana = egui::Window::new("Reparar memoria")
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .default_width(440.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_pos(pos);
+            if !self.reparar_conf_pos {
+                ventana = ventana.current_pos(pos);
+                self.reparar_conf_pos = true;
+            }
+            ventana
                 .frame(tarjeta_flotante())
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
                         let (ir, _) = ui.allocate_exact_size(
                             egui::vec2(40.0, 40.0),
                             egui::Sense::hover(),
@@ -4864,8 +4887,19 @@ capitulos={}
                             if icono_t(ui, "✕", "Cerrar").clicked() {
                                 cancelar = true;
                             }
+                            let etiqueta_min = if self.reparar_min { "Expandir" } else { "Minimizar" };
+                            if ui
+                                .small_button(etiqueta_min)
+                                .on_hover_text("Minimizar la ventana (seguirá funcionando)")
+                                .clicked()
+                            {
+                                self.reparar_min = !self.reparar_min;
+                            }
                         });
                     });
+                    if self.reparar_min {
+                        return;
+                    }
                     ui.add_space(10.0);
                     egui::Frame::NONE
                         .fill(p.panel2)
@@ -4960,17 +4994,27 @@ capitulos={}
             }
             return;
         }
-        if let Some(rep) = self.reparacion.as_ref() {
+        if let Some(rep) = self.reparacion.clone() {
             let mut cerrar = false;
-            egui::Window::new("Reparando memoria")
+            let pos = egui::pos2(
+                ((ctx.screen_rect().width() - 460.0) * 0.5).max(12.0),
+                ((ctx.screen_rect().height() - 360.0) * 0.5).max(12.0),
+            );
+            let mut ventana = egui::Window::new("Reparando memoria")
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .default_width(440.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_pos(pos);
+            if !self.reparar_prog_pos {
+                ventana = ventana.current_pos(pos);
+                self.reparar_prog_pos = true;
+            }
+            ventana
                 .frame(tarjeta_flotante())
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
                         let (ir, _) = ui.allocate_exact_size(
                             egui::vec2(40.0, 40.0),
                             egui::Sense::hover(),
@@ -4991,8 +5035,14 @@ capitulos={}
                                     .strong()
                                     .color(p.texto),
                             );
-                            ui.label(
-                                egui::RichText::new(format!(
+                            let subtitulo = if !rep.terminado && self.reparar_min {
+                                if let Some(pct) = rep.pct {
+                                    format!("{} · {} %", rep.etiqueta, pct)
+                                } else {
+                                    format!("{} · trabajando…", rep.etiqueta)
+                                }
+                            } else {
+                                format!(
                                     "{}{}",
                                     rep.etiqueta,
                                     if rep.sectores {
@@ -5000,12 +5050,26 @@ capitulos={}
                                     } else {
                                         ""
                                     }
-                                ))
-                                .size(11.0)
-                                .color(p.tenue),
+                                )
+                            };
+                            ui.label(
+                                egui::RichText::new(subtitulo).size(11.0).color(p.tenue),
                             );
                         });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let etiqueta_min = if self.reparar_min { "Expandir" } else { "Minimizar" };
+                            if ui
+                                .small_button(etiqueta_min)
+                                .on_hover_text("Minimizar la ventana (seguirá funcionando)")
+                                .clicked()
+                            {
+                                self.reparar_min = !self.reparar_min;
+                            }
+                        });
                     });
+                    if self.reparar_min {
+                        return;
+                    }
                     ui.add_space(10.0);
                     if !rep.terminado {
                         ui.label(
