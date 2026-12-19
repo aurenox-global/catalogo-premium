@@ -841,6 +841,7 @@ struct App {
     carpeta_input: String,
     mostrar_carpeta: bool,
     mostrar_ajustes: bool,
+    ajustes_tab: u8,
     mostrar_pedidos: bool,
     pedidos: Vec<Pedido>,
     pedido_sel: Option<i64>,
@@ -1114,6 +1115,12 @@ impl App {
             .and_then(|d| d.get_config("precios").ok().flatten())
             .map(|t| Precios::desde_json(&t))
             .unwrap_or_default();
+        let ajustes_tab = db
+            .as_ref()
+            .and_then(|d| d.get_config("ajustes_tab").ok().flatten())
+            .and_then(|t| t.trim().parse::<u8>().ok())
+            .filter(|n| *n <= 4)
+            .unwrap_or(3);
         let token = db
             .as_ref()
             .and_then(|d| d.get_config("token_movil").ok().flatten())
@@ -1207,6 +1214,7 @@ impl App {
             carpeta_input: String::new(),
             mostrar_carpeta: abrir_carpetas,
             mostrar_ajustes: abrir_ajustes,
+            ajustes_tab,
             mostrar_pedidos: false,
             pedidos: Vec::new(),
             pedido_sel: None,
@@ -7372,441 +7380,772 @@ capitulos={}
     }
 
     fn ventana_ajustes(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
         let mut abierta = self.mostrar_ajustes;
         let mut cambio_precios = false;
+        let ancho = (ctx.screen_rect().width() - 40.0).clamp(780.0, 980.0);
+        let alto = (ctx.screen_rect().height() - 40.0).clamp(460.0, 640.0);
+        let pos = egui::pos2(
+            ((ctx.screen_rect().width() - ancho) * 0.5).max(8.0),
+            ((ctx.screen_rect().height() - alto) * 0.5).max(8.0),
+        );
         egui::Window::new("Ajustes y QR móvil")
-            .open(&mut abierta)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
+            .fixed_size([ancho, alto])
+            .default_pos(pos)
+            .frame(tarjeta_flotante())
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(520.0)
-                    .show(ui, |ui| {
-                        ui.label("Nombre del negocio:");
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.negocio).desired_width(360.0),
+                ui.horizontal(|ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    let (r, _) = ui.allocate_exact_size(
+                        egui::vec2(36.0, 36.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(r, 11.0, p.acento);
+                    ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "C",
+                        egui::FontId::proportional(21.0),
+                        egui::Color32::WHITE,
+                    );
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Ajustes")
+                                .size(18.0)
+                                .strong()
+                                .color(p.texto),
                         );
-                        if resp.lost_focus() {
-                            if let Some(db) = &self.db {
-                                let _ = db.set_config("negocio", self.negocio.trim());
-                            }
+                        ui.label(
+                            egui::RichText::new("Catálogo Premium")
+                                .size(10.5)
+                                .color(p.tenue),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
+                            abierta = false;
                         }
-                        ui.add_space(8.0);
-                        ui.label("Tema visual:");
-                        ui.horizontal(|ui| {
-                            for t in [Tema::Aurora, Tema::Cinema, Tema::ColorOs] {
-                                if ui.selectable_label(self.tema == t, t.nombre()).clicked() {
-                                    self.tema = t;
-                                    set_tema_global(t);
-                                    aplicar_estilo(ui.ctx(), t);
-                                    if let Some(db) = &self.db {
-                                        let _ = db.set_config("tema", t.key());
+                    });
+                });
+                ui.add_space(6.0);
+                let tabs = ["General", "Apariencia", "Catálogo", "Móvil y QR", "Sistema"];
+                ui.horizontal(|ui| {
+                    let total = 520.0_f32;
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    egui::Frame::NONE
+                        .fill(p.panel2)
+                        .corner_radius(20.0)
+                        .stroke(egui::Stroke::new(1.0, p.borde))
+                        .inner_margin(egui::Margin::symmetric(5, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (i, t) in tabs.iter().enumerate() {
+                                    if tab_pill(ui, t, self.ajustes_tab == i as u8) {
+                                        self.ajustes_tab = i as u8;
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "ajustes_tab",
+                                                &self.ajustes_tab.to_string(),
+                                            );
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new("Escaneo automático de carpetas")
-                                .strong()
-                                .size(13.0),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Busca archivos nuevos en las carpetas ya añadidas y los marca como Novedades. No toca los archivos del disco.",
-                            )
-                            .size(10.0)
-                            .color(t_tenue()),
-                        );
-                        ui.horizontal(|ui| {
-                            let etiqueta_auto = match self.auto_scan_min {
-                                0 => "Desactivado",
-                                15 => "Cada 15 minutos",
-                                30 => "Cada 30 minutos",
-                                60 => "Cada 60 minutos",
-                                120 => "Cada 2 horas",
-                                _ => "Cada 30 minutos",
-                            };
-                            egui::ComboBox::from_id_salt("auto_scan_min")
-                                .selected_text(
-                                    egui::RichText::new(etiqueta_auto).size(12.0),
-                                )
-                                .show_ui(ui, |ui| {
-                                    for (min, txt) in [
-                                        (0u32, "Desactivado"),
-                                        (15, "Cada 15 minutos"),
-                                        (30, "Cada 30 minutos"),
-                                        (60, "Cada 60 minutos"),
-                                        (120, "Cada 2 horas"),
-                                    ] {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.auto_scan_min,
-                                                min,
-                                                txt,
-                                            )
-                                            .clicked()
-                                        {
-                                            if let Some(db) = &self.db {
-                                                let _ = db.set_config(
-                                                    "auto_scan_min",
-                                                    &self.auto_scan_min.to_string(),
+                });
+                ui.add_space(8.0);
+                let alto_scroll = (alto - 142.0).max(260.0);
+                egui::ScrollArea::vertical()
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.ajustes_tab {
+                        0 => {
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Negocio")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Nombre que aparece en la cabecera del catálogo y en el móvil.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(6.0);
+                                let resp = campo_texto(ui, &mut self.negocio, 360.0, "");
+                                if resp.lost_focus() {
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("negocio", self.negocio.trim());
+                                    }
+                                }
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Escaneo automático de carpetas")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Busca archivos nuevos en las carpetas ya añadidas y los marca como Novedades. No toca los archivos del disco.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    let etiqueta_auto = match self.auto_scan_min {
+                                        0 => "Desactivado",
+                                        15 => "Cada 15 minutos",
+                                        30 => "Cada 30 minutos",
+                                        60 => "Cada 60 minutos",
+                                        120 => "Cada 2 horas",
+                                        _ => "Cada 30 minutos",
+                                    };
+                                    egui::Frame::NONE
+                                        .fill(egui::Color32::from_rgb(10, 12, 28))
+                                        .corner_radius(10.0)
+                                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 63, 122)))
+                                        .inner_margin(egui::Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                                            ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+                                            egui::ComboBox::from_id_salt("auto_scan_min")
+                                        .selected_text(
+                                            egui::RichText::new(etiqueta_auto).size(12.0),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for (min, txt) in [
+                                                (0u32, "Desactivado"),
+                                                (15, "Cada 15 minutos"),
+                                                (30, "Cada 30 minutos"),
+                                                (60, "Cada 60 minutos"),
+                                                (120, "Cada 2 horas"),
+                                            ] {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.auto_scan_min,
+                                                        min,
+                                                        txt,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    if let Some(db) = &self.db {
+                                                        let _ = db.set_config(
+                                                            "auto_scan_min",
+                                                            &self.auto_scan_min.to_string(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        });
+                                    ui.add_space(10.0);
+                                    let mut inicio = self.auto_scan_inicio;
+                                    if ui.checkbox(&mut inicio, "Escanear al iniciar").changed() {
+                                        self.auto_scan_inicio = inicio;
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "auto_scan_inicio",
+                                                if inicio { "1" } else { "0" },
+                                            );
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        1 => {
+                            ui.label(
+                                egui::RichText::new("Tema visual")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            ui.label(
+                                egui::RichText::new("Elige el aspecto del catálogo. Se guarda solo.")
+                                    .size(10.5)
+                                    .color(p.tenue),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                for t in [Tema::Aurora, Tema::Cinema, Tema::ColorOs] {
+                                    let activo = self.tema == t;
+                                    let pt = paleta(t);
+                                    let res = egui::Frame::NONE
+                                        .fill(p.panel2)
+                                        .corner_radius(16.0)
+                                        .stroke(egui::Stroke::new(
+                                            if activo { 2.0 } else { 1.0 },
+                                            if activo { p.acento } else { p.borde },
+                                        ))
+                                        .inner_margin(egui::Margin::symmetric(14, 12))
+                                        .show(ui, |ui| {
+                                            ui.set_min_size(egui::vec2(200.0, 96.0));
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(t.nombre())
+                                                        .size(14.0)
+                                                        .strong()
+                                                        .color(p.texto),
                                                 );
+                                                let desc = match t {
+                                                    Tema::Aurora => "Violeta y azul · el clásico",
+                                                    Tema::Cinema => "Oscuro y dorado · cine",
+                                                    Tema::ColorOs => "Verde y limpio · moderno",
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(desc)
+                                                        .size(10.0)
+                                                        .color(p.tenue),
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.horizontal(|ui| {
+                                                    for col in [pt.acento, pt.panel2, pt.texto] {
+                                                        let (cr, _) = ui.allocate_exact_size(
+                                                            egui::vec2(16.0, 16.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter()
+                                                            .circle_filled(cr.center(), 7.5, col);
+                                                        ui.painter().circle_stroke(
+                                                            cr.center(),
+                                                            7.5,
+                                                            egui::Stroke::new(1.0, p.borde),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        })
+                                        .response;
+                                    let click = ui.interact(
+                                        res.rect,
+                                        ui.id().with(("tema_aj", t.key())),
+                                        egui::Sense::click(),
+                                    );
+                                    if click
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                        && self.tema != t
+                                    {
+                                        self.tema = t;
+                                        set_tema_global(t);
+                                        aplicar_estilo(ui.ctx(), t);
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("tema", t.key());
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        2 => {
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Portadas y reseñas · TMDB")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Clave de API gratuita de TMDB (themoviedb.org -> Configuración -> API). Con la clave se usan TMDB y TVMaze; sin clave se usan TVMaze, Wikipedia y Jikan.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(6.0);
+                                let resp_tmdb = campo_texto(
+                                    ui,
+                                    &mut self.tmdb_key,
+                                    360.0,
+                                    "Pega aquí tu clave de TMDB",
+                                );
+                                if resp_tmdb.lost_focus() {
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
+                                        self.estado = "Clave de TMDB guardada.".into();
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                if boton_sec(ui, "Reparar portadas y reseñas")
+                                    .on_hover_text(
+                                        "Borra las resenas y portadas descargadas de internet y las vuelve a buscar en todas las fuentes",
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(db) = &self.db {
+                                        match db.limpiar_meta() {
+                                            Ok(n) => {
+                                                self.estado = format!(
+                                                    "Buscando de nuevo portadas y reseñas ({} títulos)...",
+                                                    n
+                                                );
+                                            }
+                                            Err(e) => {
+                                                self.estado = format!("No se pudo limpiar: {e}");
                                             }
                                         }
                                     }
-                                });
-                            let mut inicio = self.auto_scan_inicio;
-                            if ui.checkbox(&mut inicio, "Escanear al iniciar").changed() {
-                                self.auto_scan_inicio = inicio;
-                                if let Some(db) = &self.db {
-                                    let _ = db.set_config(
-                                        "auto_scan_inicio",
-                                        if inicio { "1" } else { "0" },
-                                    );
-                                }
-                            }
-                        });
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new("Portadas y reseñas (TMDB)")
-                                .strong()
-                                .size(13.0),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Clave de API gratuita de TMDB (themoviedb.org -> Configuración -> API). Con la clave se usan TMDB y TVMaze; sin clave se usan TVMaze, Wikipedia y Jikan.",
-                            )
-                            .size(10.0)
-                            .color(t_tenue()),
-                        );
-                        let resp_tmdb = ui.add(
-                            egui::TextEdit::singleline(&mut self.tmdb_key)
-                                .desired_width(360.0)
-                                .hint_text("Pega aquí tu clave de TMDB"),
-                        );
-                        if resp_tmdb.lost_focus() {
-                            if let Some(db) = &self.db {
-                                let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
-                                self.estado = "Clave de TMDB guardada.".into();
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button("Reparar portadas y reseñas")
-                                .on_hover_text(
-                                    "Borra las resenas y portadas descargadas de internet y las vuelve a buscar en todas las fuentes",
-                                )
-                                .clicked()
-                            {
-                                if let Some(db) = &self.db {
-                                    match db.limpiar_meta() {
-                                        Ok(n) => {
-                                            self.estado = format!(
-                                                "Buscando de nuevo portadas y reseñas ({} títulos)...",
-                                                n
-                                            );
-                                        }
-                                        Err(e) => {
-                                            self.estado = format!("No se pudo limpiar: {e}");
-                                        }
+                                    self.recargar();
+                                    self.visor = None;
+                                    if let Some(w) = &self.meta_wake {
+                                        let _ = w.send(());
                                     }
                                 }
-                                self.recargar();
-                                self.visor = None;
-                                if let Some(w) = &self.meta_wake {
-                                    let _ = w.send(());
-                                }
-                            }
-                            ui.label(
-                                egui::RichText::new(
-                                    "Este producto usa la API de TMDB pero no está avalado ni certificado por TMDB. Datos e imágenes de TMDB, TVMaze, Wikipedia y Jikan.",
-                                )
-                                .size(9.0)
-                                .color(t_tenue()),
-                            );
-                        });
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new("Precios de venta")
-                                .strong()
-                                .size(13.0),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Elige cómo cobras: por GB (como hasta ahora) o un precio fijo por cada categoría.",
-                            )
-                            .size(10.0)
-                            .color(t_tenue()),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    self.precios.modo == Modo::Gb,
-                                    "Precio fijo por GB",
-                                )
-                                .clicked()
-                            {
-                                self.precios.modo = Modo::Gb;
-                                cambio_precios = true;
-                            }
-                            if ui
-                                .selectable_label(
-                                    self.precios.modo == Modo::Categoria,
-                                    "Precio por categoría",
-                                )
-                                .clicked()
-                            {
-                                self.precios.modo = Modo::Categoria;
-                                cambio_precios = true;
-                            }
-                        });
-                        ui.add_space(4.0);
-                        if self.precios.modo == Modo::Gb {
-                            ui.horizontal(|ui| {
-                                ui.label("Pesos por GB:");
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut self.precios.por_gb)
-                                            .speed(0.5)
-                                            .range(0.0..=100_000.0)
-                                            .suffix(" $"),
-                                    )
-                                    .changed()
-                                {
-                                    cambio_precios = true;
-                                }
-                            });
-                            let ejemplo = precios::dinero(1.4 * self.precios.por_gb.max(0.0));
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Ejemplo: una película de 1,4 GB cuesta {}",
-                                    ejemplo
-                                ))
-                                .size(10.0)
-                                .color(t_tenue()),
-                            );
-                        } else {
-                            egui::Grid::new("precios_categoria")
-                                .num_columns(2)
-                                .spacing([12.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label("Películas (cada una)");
-                                    if ui.add(egui::DragValue::new(&mut self.precios.peliculas)
-                                        .speed(0.5)
-                                        .range(0.0..=100_000.0)
-                                        .suffix(" $")).changed() {
-                                        cambio_precios = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("Series (por capítulo)");
-                                    if ui.add(egui::DragValue::new(&mut self.precios.series)
-                                        .speed(0.5)
-                                        .range(0.0..=100_000.0)
-                                        .suffix(" $")).changed() {
-                                        cambio_precios = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("Novelas (por capítulo)");
-                                    if ui.add(egui::DragValue::new(&mut self.precios.novelas)
-                                        .speed(0.5)
-                                        .range(0.0..=100_000.0)
-                                        .suffix(" $")).changed() {
-                                        cambio_precios = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("Show (por capítulo)");
-                                    if ui.add(egui::DragValue::new(&mut self.precios.show)
-                                        .speed(0.5)
-                                        .range(0.0..=100_000.0)
-                                        .suffix(" $")).changed() {
-                                        cambio_precios = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("Reality Show (por capítulo)");
-                                    if ui.add(egui::DragValue::new(&mut self.precios.reality)
-                                        .speed(0.5)
-                                        .range(0.0..=100_000.0)
-                                        .suffix(" $")).changed() {
-                                        cambio_precios = true;
-                                    }
-                                    ui.end_row();
-                                });
-                            ui.label(
-                                egui::RichText::new(
-                                    "Series, Anime, Animados, Novelas, Show y Reality se cobran por capítulo: el precio se multiplica por los capítulos que copies. Las películas se cobran por título.",
-                                )
-                                .size(10.0)
-                                .color(t_tenue()),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Restablecer precios").clicked() {
-                                let modo = self.precios.modo;
-                                self.precios = Precios::default();
-                                self.precios.modo = modo;
-                                cambio_precios = true;
-                            }
-                            ui.label(
-                                egui::RichText::new("Se guarda solo.")
-                                    .size(10.0)
-                                    .color(t_tenue()),
-                            );
-                        });
-                        ui.add_space(10.0);
-                        ui.label(egui::RichText::new("Creador: Yoan").small().color(t_tenue()));
-                        ui.label(
-                            egui::RichText::new("Desarrollador: Aurenox LLC")
-                                .small()
-                                .color(t_tenue()),
-                        );
-                        ui.label(egui::RichText::new("Cuba").small().color(t_tenue()));
-                        ui.separator();
-                        if self.url_movil.is_empty() {
-                            ui.colored_label(
-                                t_error(),
-                                "No se pudo iniciar el servidor (puerto ocupado).",
-                            );
-                        } else {
-                            ui.horizontal(|ui| {
-                                if ui.button("📜 Bitácora").clicked() {
-                                    self.bitacora = bitacora::leer();
-                                    self.mostrar_bitacora = true;
-                                }
-                                let etiqueta = if self.autostart {
-                                    "✓ Inicia con Windows"
-                                } else {
-                                    "Iniciar con Windows"
-                                };
-                                if ui.button(etiqueta).clicked() {
-                                    match alternar_autostart(!self.autostart) {
-                                        Ok(_) => {
-                                            self.autostart = !self.autostart;
-                                            bitacora::registrar(
-                                                "autostart",
-                                                if self.autostart {
-                                                    "activado"
-                                                } else {
-                                                    "desactivado"
-                                                },
-                                            );
-                                        }
-                                        Err(e) => self.bitacora_msg = format!("Error: {}", e),
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-                            ui.label("Abre esta dirección en el teléfono (misma WiFi):");
-                            ui.horizontal(|ui| {
-                                let visible = self.mostrar_url;
-                                let texto = if visible {
-                                    self.url_movil.clone()
-                                } else {
-                                    ocultar_url(&self.url_movil)
-                                };
-                                ui.code(texto);
-                                let ojo = if visible { "🙈" } else { "👁" };
-                                if ui
-                                    .small_button(ojo)
-                                    .on_hover_text(if visible { "Ocultar" } else { "Mostrar" })
-                                    .clicked()
-                                {
-                                    self.mostrar_url = !self.mostrar_url;
-                                }
-                                if ui.button("Copiar").clicked() {
-                                    ui.ctx().copy_text(self.url_movil.clone());
-                                }
-                            });
-                            ui.add_space(10.0);
-                            let payload = if self.urls_movil.is_empty() {
-                                self.url_movil.clone()
-                            } else {
-                                payload_qr(&self.urls_movil)
-                            };
-                            ui.vertical_centered(|ui| pintar_qr(ui, &payload, 260.0));
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "Abre la app Android y pulsa QR: se conecta sola. Si hay varias redes, el QR incluye todas las direcciones.",
-                                )
-                                .small()
-                                .color(t_tenue()),
-                            );
-                            if self.urls_movil.len() > 1 {
-                                ui.add_space(2.0);
+                                ui.add_space(4.0);
                                 ui.label(
-                                    egui::RichText::new("Direcciones preparadas:")
-                                        .small()
-                                        .color(t_tenue()),
+                                    egui::RichText::new(
+                                        "Este producto usa la API de TMDB pero no está avalado ni certificado por TMDB. Datos e imágenes de TMDB, TVMaze, Wikipedia y Jikan.",
+                                    )
+                                    .size(9.0)
+                                    .color(p.tenue),
                                 );
-                                for u in &self.urls_movil {
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Precios de venta")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Elige cómo cobras: por GB (como hasta ahora) o un precio fijo por cada categoría.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if boton_opcion(
+                                        ui,
+                                        "Precio fijo por GB",
+                                        self.precios.modo == Modo::Gb,
+                                    ) {
+                                        self.precios.modo = Modo::Gb;
+                                        cambio_precios = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if boton_opcion(
+                                        ui,
+                                        "Precio por categoría",
+                                        self.precios.modo == Modo::Categoria,
+                                    ) {
+                                        self.precios.modo = Modo::Categoria;
+                                        cambio_precios = true;
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                if self.precios.modo == Modo::Gb {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Pesos por GB:");
+                                        if campo_numero(ui, &mut self.precios.por_gb) {
+                                            cambio_precios = true;
+                                        }
+                                    });
+                                    let ejemplo =
+                                        precios::dinero(1.4 * self.precios.por_gb.max(0.0));
                                     ui.label(
-                                        egui::RichText::new(ocultar_url(u))
-                                            .small()
-                                            .color(t_tenue()),
+                                        egui::RichText::new(format!(
+                                            "Ejemplo: una película de 1,4 GB cuesta {}",
+                                            ejemplo
+                                        ))
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                    );
+                                } else {
+                                    egui::Grid::new("precios_categoria")
+                                        .num_columns(2)
+                                        .spacing([12.0, 4.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Películas (cada una)");
+                                            if campo_numero(ui, &mut self.precios.peliculas) {
+                                                cambio_precios = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Series (por capítulo)");
+                                            if campo_numero(ui, &mut self.precios.series) {
+                                                cambio_precios = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Novelas (por capítulo)");
+                                            if campo_numero(ui, &mut self.precios.novelas) {
+                                                cambio_precios = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Show (por capítulo)");
+                                            if campo_numero(ui, &mut self.precios.show) {
+                                                cambio_precios = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Reality Show (por capítulo)");
+                                            if campo_numero(ui, &mut self.precios.reality) {
+                                                cambio_precios = true;
+                                            }
+                                            ui.end_row();
+                                        });
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Series, Anime, Animados, Novelas, Show y Reality se cobran por capítulo: el precio se multiplica por los capítulos que copies. Las películas se cobran por título.",
+                                        )
+                                        .size(10.0)
+                                        .color(p.tenue),
                                     );
                                 }
-                            }
-                            ui.add_space(2.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "El puerto del firewall se prepara automáticamente al abrir la app.",
-                                )
-                                .small()
-                                .color(t_tenue()),
-                            );
-                            ui.add_space(4.0);
-                            if ui
-                                .button("Reparar Wi-Fi")
-                                .on_hover_text(
-                                    "Abre el puerto en el firewall y pone la red Wi-Fi en Privada (pide permiso de administrador una vez).",
-                                )
-                                .clicked()
-                            {
-                                reparar_red();
-                                self.estado = "Solicitando permiso de administrador para reparar la red (firewall y red Privada)…".into();
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "Restablecer precios").clicked() {
+                                        let modo = self.precios.modo;
+                                        self.precios = Precios::default();
+                                        self.precios.modo = modo;
+                                        cambio_precios = true;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new("Se guarda solo.")
+                                            .size(10.0)
+                                            .color(p.tenue),
+                                    );
+                                });
+                            });
+                        }
+                        3 => {
+                            if self.url_movil.is_empty() {
+                                marco_tarjeta(&p).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.colored_label(
+                                        p.error,
+                                        "No se pudo iniciar el servidor (puerto ocupado).",
+                                    );
+                                });
+                            } else {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Conectar el móvil")
+                                            .size(21.0)
+                                            .strong()
+                                            .color(p.texto),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Abre la app Android, pulsa QR y apunta a este código",
+                                        )
+                                        .size(11.5)
+                                        .color(p.tenue),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let w = 228.0_f32;
+                                    ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
+                                    let payload = if self.urls_movil.is_empty() {
+                                        self.url_movil.clone()
+                                    } else {
+                                        payload_qr(&self.urls_movil)
+                                    };
+                                    egui::Frame::NONE
+                                        .fill(p.panel)
+                                        .corner_radius(22.0)
+                                        .stroke(egui::Stroke::new(1.0, p.borde))
+                                        .inner_margin(egui::Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(w - 24.0);
+                                            ui.vertical_centered(|ui| {
+                                                pintar_qr(ui, &payload, 178.0);
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Abre la app Android y pulsa QR",
+                                                    )
+                                                    .size(10.5)
+                                                    .color(p.tenue),
+                                                );
+                                            });
+                                        });
+                                });
+                                ui.add_space(5.0);
+                                ui.horizontal(|ui| {
+                                    let color = egui::Color32::from_rgb(99, 226, 172);
+                                    let gal = ui.painter().layout_no_wrap(
+                                        "Servidor activo · puerto 8765".to_string(),
+                                        egui::FontId::proportional(11.5),
+                                        color,
+                                    );
+                                    let w = gal.size().x + 46.0;
+                                    ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(w, 27.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        999.0,
+                                        egui::Color32::from_rgb(18, 51, 40),
+                                    );
+                                    ui.painter().circle_filled(
+                                        egui::pos2(rect.left() + 15.0, rect.center().y),
+                                        3.5,
+                                        color,
+                                    );
+                                    ui.painter().galley(
+                                        egui::pos2(
+                                            rect.left() + 26.0,
+                                            rect.center().y - gal.size().y * 0.5,
+                                        ),
+                                        gal,
+                                        color,
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let w = 540.0_f32;
+                                    ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
+                                    egui::Frame::NONE
+                                        .fill(egui::Color32::from_rgb(13, 15, 34))
+                                        .corner_radius(12.0)
+                                        .stroke(egui::Stroke::new(1.0, p.borde))
+                                        .inner_margin(egui::Margin::symmetric(12, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width(w - 26.0);
+                                            ui.horizontal(|ui| {
+                                                let visible = self.mostrar_url;
+                                                let texto = if visible {
+                                                    self.url_movil.clone()
+                                                } else {
+                                                    ocultar_url(&self.url_movil)
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(texto)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(egui::Color32::from_rgb(168, 230, 255)),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.small_button("Copiar").clicked() {
+                                                            ui.ctx().copy_text(self.url_movil.clone());
+                                                        }
+                                                        if ui
+                                                            .small_button(if visible {
+                                                                "Ocultar"
+                                                            } else {
+                                                                "Ver"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            self.mostrar_url = !self.mostrar_url;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let total = 130.0 + 8.0 + 92.0 + 8.0 + 180.0;
+                                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                                    if ui
+                                        .add_sized(
+                                            [130.0, 38.0],
+                                            egui::Button::new(
+                                                egui::RichText::new("Reparar Wi-Fi")
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(p.acento)
+                                            .corner_radius(12.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        reparar_red();
+                                        self.estado = "Solicitando permiso de administrador para reparar la red (firewall y red Privada)…".into();
+                                    }
+                                    ui.add_space(8.0);
+                                    if boton_sec_sized(ui, 92.0, 38.0, "Bitácora").clicked()
+                                    {
+                                        self.bitacora = bitacora::leer();
+                                        self.mostrar_bitacora = true;
+                                    }
+                                    ui.add_space(8.0);
+                                    let etiqueta = if self.autostart {
+                                        "Inicia con Windows (activo)"
+                                    } else {
+                                        "Iniciar con Windows"
+                                    };
+                                    if boton_sec_sized(ui, 180.0, 38.0, &etiqueta).clicked()
+                                    {
+                                        match alternar_autostart(!self.autostart) {
+                                            Ok(_) => {
+                                                self.autostart = !self.autostart;
+                                                bitacora::registrar(
+                                                    "autostart",
+                                                    if self.autostart {
+                                                        "activado"
+                                                    } else {
+                                                        "desactivado"
+                                                    },
+                                                );
+                                            }
+                                            Err(e) => self.bitacora_msg = format!("Error: {}", e),
+                                        }
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "1  Abre la app Android   ·   2  Pulsa QR   ·   3  Se conecta sola",
+                                        )
+                                        .size(10.5)
+                                        .color(p.tenue),
+                                    );
+                                    if self.urls_movil.len() > 1 {
+                                        let dirs: Vec<String> = self
+                                            .urls_movil
+                                            .iter()
+                                            .map(|u| ocultar_url(u))
+                                            .collect();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Direcciones: {}",
+                                                dirs.join("  ·  ")
+                                            ))
+                                            .size(9.5)
+                                            .color(p.tenue),
+                                        );
+                                    }
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "El puerto del firewall se prepara automáticamente. Si no conecta, pulsa «Reparar Wi-Fi» y acepta el aviso de administrador.",
+                                        )
+                                        .size(9.5)
+                                        .color(p.tenue),
+                                    );
+                                });
                             }
                         }
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("Antivirus / Windows Defender")
-                                .strong()
-                                .size(13.0),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Si Windows Defender marca el programa como falso positivo, añade una exclusión para esta carpeta y proceso (pide permiso de administrador una sola vez).",
-                            )
-                            .size(10.0)
-                            .color(t_tenue()),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.button("Añadir exclusión en Windows Defender").clicked() {
-                                excluir_defender();
-                                self.estado =
-                                    "Solicitando permiso de administrador para excluir el catálogo del antivirus…"
-                                        .into();
-                            }
-                            if ui.button("Ver imágenes duplicadas / de menor calidad").clicked() {
-                                self.mostrar_duplicados = true;
-                            }
-                        });
+                        _ => {
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Inicio y herramientas")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "Bitácora").clicked() {
+                                        self.bitacora = bitacora::leer();
+                                        self.mostrar_bitacora = true;
+                                    }
+                                    let etiqueta = if self.autostart {
+                                        "Inicia con Windows (activo)"
+                                    } else {
+                                        "Iniciar con Windows"
+                                    };
+                                    if boton_sec(ui, &etiqueta).clicked() {
+                                        match alternar_autostart(!self.autostart) {
+                                            Ok(_) => {
+                                                self.autostart = !self.autostart;
+                                                bitacora::registrar(
+                                                    "autostart",
+                                                    if self.autostart {
+                                                        "activado"
+                                                    } else {
+                                                        "desactivado"
+                                                    },
+                                                );
+                                            }
+                                            Err(e) => self.bitacora_msg = format!("Error: {}", e),
+                                        }
+                                    }
+                                    if boton_sec(ui, "Ver imágenes duplicadas / de menor calidad").clicked() {
+                                        self.mostrar_duplicados = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Antivirus / Windows Defender")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Si Windows Defender marca el programa como falso positivo, añade una exclusión para esta carpeta y proceso (pide permiso de administrador una sola vez).",
+                                    )
+                                    .size(10.5)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(4.0);
+                                if boton_sec(ui, "Añadir exclusión en Windows Defender").clicked() {
+                                    excluir_defender();
+                                    self.estado =
+                                        "Solicitando permiso de administrador para excluir el catálogo del antivirus…"
+                                            .into();
+                                }
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Créditos")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("Creador: Yoan")
+                                        .small()
+                                        .color(p.tenue),
+                                );
+                                ui.label(
+                                    egui::RichText::new("Desarrollador: Aurenox LLC")
+                                        .small()
+                                        .color(p.tenue),
+                                );
+                                ui.label(
+                                    egui::RichText::new("Cuba").small().color(p.tenue),
+                                );
+                            });
+                        }
                     });
+                if !self.estado.is_empty() {
+                    ui.add_space(3.0);
+                    ui.label(
+                        egui::RichText::new(&self.estado)
+                            .size(10.5)
+                            .color(p.aviso),
+                    );
+                }
             });
         self.mostrar_ajustes = abierta;
         if cambio_precios {
             self.guardar_precios();
         }
     }
+
 }
 
 /// Contenido del QR: incluye todas las direcciones para que el teléfono
@@ -7908,6 +8247,121 @@ fn pintar_marcador(ui: &egui::Ui, rect: egui::Rect, titulo: &str) {
         egui::FontId::proportional(10.0),
         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 150),
     );
+}
+
+fn marco_tarjeta(p: &Paleta) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(p.panel2)
+        .corner_radius(16.0)
+        .stroke(egui::Stroke::new(1.0, p.borde))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+}
+
+fn tab_pill(ui: &mut egui::Ui, texto: &str, activo: bool) -> bool {
+    let gal = ui
+        .painter()
+        .layout_no_wrap(texto.to_string(), egui::FontId::proportional(12.5), t_texto());
+    let tam = gal.size() + egui::vec2(34.0, 18.0);
+    let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+    let p = paleta(tema_actual());
+    let bg = if activo {
+        p.acento
+    } else if resp.hovered() {
+        p.borde
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, 999.0, bg);
+    let fg = if activo {
+        egui::Color32::WHITE
+    } else {
+        p.tenue
+    };
+    ui.painter().galley(rect.center() - gal.size() * 0.5, gal, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn campo_texto(ui: &mut egui::Ui, valor: &mut String, ancho: f32, hint: &str) -> egui::Response {
+    egui::Frame::NONE
+        .fill(egui::Color32::from_rgb(10, 12, 28))
+        .corner_radius(10.0)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 63, 122)))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(valor)
+                    .frame(false)
+                    .hint_text(hint)
+                    .desired_width(ancho),
+            )
+        })
+        .inner
+}
+
+fn campo_numero(ui: &mut egui::Ui, valor: &mut f64) -> bool {
+    egui::Frame::NONE
+        .fill(egui::Color32::from_rgb(10, 12, 28))
+        .corner_radius(9.0)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 63, 122)))
+        .inner_margin(egui::Margin::symmetric(9, 5))
+        .show(ui, |ui| {
+            ui.add(
+                egui::DragValue::new(valor)
+                    .speed(0.5)
+                    .range(0.0..=100_000.0)
+                    .suffix(" $"),
+            )
+        })
+        .inner
+        .changed()
+}
+
+fn boton_sec(ui: &mut egui::Ui, texto: &str) -> egui::Response {
+    let p = paleta(tema_actual());
+    ui.add(
+        egui::Button::new(egui::RichText::new(texto).size(12.0).color(p.texto))
+            .fill(egui::Color32::from_rgb(38, 42, 92))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(78, 84, 155)))
+            .corner_radius(10.0)
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+}
+
+fn boton_sec_sized(ui: &mut egui::Ui, w: f32, h: f32, texto: &str) -> egui::Response {
+    let p = paleta(tema_actual());
+    ui.add_sized(
+        [w, h],
+        egui::Button::new(egui::RichText::new(texto).size(12.0).color(p.texto))
+            .fill(egui::Color32::from_rgb(38, 42, 92))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(78, 84, 155)))
+            .corner_radius(12.0),
+    )
+}
+
+fn boton_opcion(ui: &mut egui::Ui, texto: &str, activo: bool) -> bool {
+    let p = paleta(tema_actual());
+    let (fill, stroke, fg) = if activo {
+        (
+            p.acento,
+            egui::Color32::from_rgb(140, 136, 255),
+            egui::Color32::WHITE,
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(38, 42, 92),
+            egui::Color32::from_rgb(78, 84, 155),
+            p.texto,
+        )
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(texto).size(12.0).color(fg))
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, stroke))
+            .corner_radius(10.0)
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+    .clicked()
 }
 
 fn pintar_qr(ui: &mut egui::Ui, texto: &str, lado: f32) {

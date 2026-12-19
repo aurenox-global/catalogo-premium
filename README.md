@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.94)
+# Catálogo Rust (v0.3.95)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,14 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.95
+
+- Nueva interfaz de **Ajustes y QR móvil** (diseños B + C): ventana con
+  pestañas (General, Apariencia, Catálogo, Móvil y QR, Sistema) y tarjetas
+  compactas. La pestaña Móvil y QR muestra el QR grande y los botones
+  principales; los campos de texto y los botones tienen estilos claramente
+  diferenciados. Se recuerda la última pestaña usada.
 
 ## Novedades 0.3.94
 
