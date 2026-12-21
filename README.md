@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.95)
+# Catálogo Rust (v0.3.96)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,18 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.96
+
+- Una licencia FULL válida ya no se bloquea si el ejecutable no coincide con su
+  sello `.sig` (falso positivo del antivirus o mezcla de archivos de versiones).
+  Se muestra un aviso claro, pero el catálogo sigue funcionando.
+- La ventana de Licencia explica el aviso de integridad y aclara que la licencia
+  no se pierde.
+- «Añadir exclusión en Windows Defender» ahora avisa del permiso de
+  administrador, espera la respuesta y confirma si se añadió o falló.
+- La verificación de integridad reintenta lecturas bloqueadas por el antivirus y
+  no confunde un archivo ocupado con un ejecutable alterado.
 
 ## Novedades 0.3.95
 

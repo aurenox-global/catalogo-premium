@@ -837,7 +837,11 @@ struct App {
     trial_manipulado: bool,
     licencia_chequeo: std::time::Instant,
     integridad_ok: bool,
+    integridad_motivo: String,
     bajo_debug: bool,
+    exclusion_pendiente: bool,
+    exclusion_desde: std::time::Instant,
+    estado_exclusion: String,
     carpeta_input: String,
     mostrar_carpeta: bool,
     mostrar_ajustes: bool,
@@ -1097,10 +1101,15 @@ impl App {
             abrir_licencia = true;
         }
         let trial_manipulado = trial_manipulado_flag();
-        let integridad_ok = guardia::integridad_ok();
+        let integridad_motivo = guardia::diagnostico();
+        let integridad_ok = integridad_motivo.is_none();
         let bajo_debug = guardia::depurador();
-        if !integridad_ok {
-            bitacora::registrar("integridad", "el ejecutable no coincide con el sello");
+        if let Some(ref motivo) = integridad_motivo {
+            arranque::log(&format!(
+                "integridad: {} (la licencia válida no se bloquea)",
+                motivo
+            ));
+            bitacora::registrar("integridad", motivo);
         }
         if bajo_debug {
             bitacora::registrar("debug", "se detectó un depurador");
@@ -1210,7 +1219,11 @@ impl App {
             trial_manipulado: trial_manipulado,
             licencia_chequeo: std::time::Instant::now(),
             integridad_ok,
+            integridad_motivo: integridad_motivo.unwrap_or_default(),
             bajo_debug,
+            exclusion_pendiente: false,
+            exclusion_desde: std::time::Instant::now(),
+            estado_exclusion: String::new(),
             carpeta_input: String::new(),
             mostrar_carpeta: abrir_carpetas,
             mostrar_ajustes: abrir_ajustes,
@@ -1576,9 +1589,8 @@ impl App {
     }
 
     fn es_premium(&self) -> bool {
-        if !self.integridad_ok || self.bajo_debug {
-            return false;
-        }
+        // Una licencia FULL firmada y vigente manda: un falso positivo de
+        // integridad (antivirus o mezcla de versiones) no debe bloquearla.
         self.licencia
             .as_ref()
             .map(|l| l.payload.plan == Plan::Full && !l.is_expired(ahora()))
@@ -1586,7 +1598,9 @@ impl App {
     }
 
     fn puede_usar(&self) -> bool {
-        self.es_premium() || self.trial_dias_restantes > 0
+        // La prueba local sí exige que el ejecutable esté íntegro.
+        self.es_premium()
+            || (self.trial_dias_restantes > 0 && self.integridad_ok && !self.bajo_debug)
     }
 }
 
@@ -1737,6 +1751,24 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        if self.exclusion_pendiente {
+            ctx.request_repaint_after(std::time::Duration::from_millis(700));
+            if let Ok(texto) = std::fs::read_to_string(ruta_resultado_exclusion()) {
+                let t = texto.trim().trim_start_matches('\u{feff}');
+                if let Some(ok) = t.strip_prefix("OK|") {
+                    self.exclusion_pendiente = false;
+                    self.estado_exclusion = format!("Listo: {}", ok.trim());
+                    self.estado = "Exclusión añadida en Windows Defender.".into();
+                    bitacora::registrar("antivirus", "exclusion agregada en Defender");
+                } else if let Some(err) = t.strip_prefix("ERR|") {
+                    self.exclusion_pendiente = false;
+                    self.estado_exclusion = format!("No se pudo añadir la exclusión: {}", err.trim());
+                }
+            } else if self.exclusion_desde.elapsed().as_secs() > 120 {
+                self.exclusion_pendiente = false;
+                self.estado_exclusion = "No se recibió confirmación de Windows (¿se canceló el aviso de administrador?). Vuelve a intentarlo.".into();
+            }
+        }
         if self.telefono_copiando {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
             if let Some(log) = self.telefono_log.clone() {
@@ -2127,7 +2159,9 @@ impl eframe::App for App {
 
         if self.licencia_chequeo.elapsed().as_secs() >= 300 {
             self.licencia_chequeo = std::time::Instant::now();
-            self.integridad_ok = guardia::integridad_ok();
+            let motivo_integridad = guardia::diagnostico();
+            self.integridad_ok = motivo_integridad.is_none();
+            self.integridad_motivo = motivo_integridad.unwrap_or_default();
             self.bajo_debug = guardia::depurador();
             if self.licencia.is_some() {
                 let (nueva, dias, _msj) = estado_licencia_info();
@@ -2240,11 +2274,17 @@ impl eframe::App for App {
                             ("Prueba vencida".to_string(), paleta(tema_actual()).error)
                         };
                         if !self.integridad_ok || self.bajo_debug {
+                            let detalle = if self.integridad_motivo.is_empty() {
+                                "no coincide el ejecutable con su sello (.sig)".to_string()
+                            } else {
+                                self.integridad_motivo.clone()
+                            };
                             ui.label(
-                                egui::RichText::new("⚠ verificación de integridad fallida")
+                                egui::RichText::new("⚠ aviso de integridad (no afecta a tu licencia)")
                                     .size(9.0)
-                                    .color(paleta(tema_actual()).error),
-                            );
+                                    .color(paleta(tema_actual()).aviso),
+                            )
+                            .on_hover_text(detalle);
                         }
                         if self.trial_manipulado && !self.es_premium() {
                             ui.label(
@@ -3651,6 +3691,22 @@ capitulos={}
                     if ui.button("📂 Importar licencia desde archivo…").clicked() {
                         pedir_archivo = true;
                     }
+                }
+                if !self.integridad_ok || self.bajo_debug {
+                    let detalle = if self.integridad_motivo.is_empty() {
+                        "El ejecutable no coincide con su sello (.sig).".to_string()
+                    } else {
+                        self.integridad_motivo.clone()
+                    };
+                    ui.add_space(4.0);
+                    ui.colored_label(p.aviso, format!("Aviso de integridad: {detalle}"));
+                    ui.label(
+                        egui::RichText::new(
+                            "No afecta a tu licencia. Si aparece tras copiar solo el .exe, reinstala el zip completo o añade la exclusión del antivirus en Ajustes → Sistema.",
+                        )
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
                 }
                 ui.separator();
                 ui.label("Código de este equipo (envíaselo al vendedor):");
@@ -8099,10 +8155,37 @@ capitulos={}
                                 );
                                 ui.add_space(4.0);
                                 if boton_sec(ui, "Añadir exclusión en Windows Defender").clicked() {
-                                    excluir_defender();
-                                    self.estado =
-                                        "Solicitando permiso de administrador para excluir el catálogo del antivirus…"
-                                            .into();
+                                    match excluir_defender() {
+                                        Ok(()) => {
+                                            self.exclusion_pendiente = true;
+                                            self.exclusion_desde = std::time::Instant::now();
+                                            self.estado_exclusion =
+                                                "Se abrió el aviso de Windows: pulsa «Sí» para permitir la exclusión…"
+                                                    .into();
+                                            self.estado =
+                                                "Solicitando permiso de administrador para excluir el catálogo del antivirus…"
+                                                    .into();
+                                        }
+                                        Err(e) => {
+                                            self.exclusion_pendiente = false;
+                                            self.estado_exclusion = e;
+                                        }
+                                    }
+                                }
+                                if !self.estado_exclusion.is_empty() {
+                                    ui.add_space(4.0);
+                                    let color = if self.estado_exclusion.starts_with("Listo") {
+                                        p.verde
+                                    } else if self.estado_exclusion.starts_with("No ") {
+                                        p.error
+                                    } else {
+                                        p.aviso
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(&self.estado_exclusion)
+                                            .size(10.5)
+                                            .color(color),
+                                    );
                                 }
                             });
                             ui.add_space(12.0);
@@ -9584,7 +9667,11 @@ fn abrir_archivo(ruta: &str) {
 /// Pide permiso de administrador y añade la carpeta del programa y sus datos
 /// a las exclusiones de Windows Defender / antivirus (falso positivo típico de
 /// ejecutables sin firma de código).
-fn excluir_defender() {
+fn ruta_resultado_exclusion() -> PathBuf {
+    carpeta_datos().join("exclusion_defender.txt")
+}
+
+fn excluir_defender() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::ffi::OsStr;
@@ -9608,24 +9695,49 @@ fn excluir_defender() {
             if let Some(dir) = exe.parent() {
                 rutas.push(dir.display().to_string());
             }
+            rutas.push(exe.display().to_string());
         }
         rutas.push(carpeta_datos().display().to_string());
+        rutas.push(carpeta_local_antigua().display().to_string());
         rutas.sort();
         rutas.dedup();
+        let resultado = ruta_resultado_exclusion();
+        let _ = std::fs::remove_file(&resultado);
+        let script = carpeta_datos().join("excluir_defender.ps1");
+        let esc = |s: &str| s.replace('\'', "''");
         let mut ps = String::new();
+        ps.push_str("$ErrorActionPreference = 'SilentlyContinue'\r\n");
+        ps.push_str(&format!(
+            "$res = '{}'\r\n",
+            esc(&resultado.display().to_string())
+        ));
+        ps.push_str("try {\r\n  $rutas = @(");
+        let items: Vec<String> = rutas.iter().map(|r| format!("'{}'", esc(r))).collect();
+        ps.push_str(&items.join(", "));
+        ps.push_str(")\r\n  foreach ($p in $rutas) { Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue }\r\n");
         for r in &rutas {
-            let esc = r.replace('\'', "''");
-            ps.push_str(&format!(
-                "Add-MpPreference -ExclusionPath '{}' -ErrorAction SilentlyContinue; ",
-                esc
-            ));
+            if r.to_lowercase().ends_with(".exe") {
+                ps.push_str(&format!(
+                    "  Add-MpPreference -ExclusionProcess '{}' -ErrorAction SilentlyContinue\r\n",
+                    esc(r)
+                ));
+            }
         }
-        ps.push_str("Add-MpPreference -ExclusionProcess 'Catalogo.exe' -ErrorAction SilentlyContinue; Add-MpPreference -ExclusionProcess 'Catalogo32.exe' -ErrorAction SilentlyContinue");
+        ps.push_str("  Add-MpPreference -ExclusionProcess 'Catalogo.exe' -ErrorAction SilentlyContinue\r\n");
+        ps.push_str("  Add-MpPreference -ExclusionProcess 'Catalogo32.exe' -ErrorAction SilentlyContinue\r\n");
+        ps.push_str("  $prefs = Get-MpPreference\r\n");
+        ps.push_str("  $add = @($rutas | Where-Object { $prefs.ExclusionPath -contains $_ })\r\n");
+        ps.push_str("  if ($add.Count -gt 0) { Set-Content -Path $res -Value ('OK|Carpetas excluidas: ' + ($add -join '; ')) -Encoding UTF8 } else { Set-Content -Path $res -Value 'ERR|Windows Defender no confirmo ninguna exclusion' -Encoding UTF8 }\r\n");
+        ps.push_str("} catch {\r\n  Set-Content -Path $res -Value ('ERR|' + $_.Exception.Message) -Encoding UTF8\r\n}\r\n");
+        let mut datos = vec![0xEF, 0xBB, 0xBF];
+        datos.extend_from_slice(ps.as_bytes());
+        std::fs::write(&script, datos)
+            .map_err(|e| format!("No se pudo preparar el script de exclusión: {e}"))?;
         let params = format!(
-            "-NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
-            ps
+            "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+            script.display()
         );
-        unsafe {
+        let rc = unsafe {
             ShellExecuteW(
                 0,
                 wide("runas").as_ptr(),
@@ -9633,8 +9745,17 @@ fn excluir_defender() {
                 wide(&params).as_ptr(),
                 std::ptr::null(),
                 0,
-            );
+            )
+        };
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err("No se abrió el aviso de administrador (permiso cancelado). Vuelve a intentarlo.".into())
         }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("La exclusión del antivirus solo está disponible en Windows.".into())
     }
 }
 
