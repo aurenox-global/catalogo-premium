@@ -94,6 +94,20 @@ section[id],article[id],div[id]{scroll-margin-top:84px}
 .paso h3{font-family:var(--display);text-transform:uppercase;font-size:22px;margin:0 0 8px;letter-spacing:-.01em}
 .paso p{margin:0;color:rgba(253,251,244,.78);font-size:14.5px}
 
+/* tutorial */
+.tutorial-sec{padding:66px 0}
+.tut-grid{display:grid;grid-template-columns:1.05fr .82fr;gap:44px;align-items:center}
+.tut-intro{font-size:16.5px;color:rgba(253,251,244,.78);max-width:52ch;margin:0 0 20px}
+.tut-pasos{list-style:none;margin:0 0 26px;padding:0;display:grid;gap:10px}
+.tut-pasos li{display:flex;gap:12px;align-items:flex-start;border-top:1px solid rgba(253,251,244,.18);padding-top:10px}
+.tut-pasos b{font-family:var(--display);font-size:12px;letter-spacing:.12em;color:var(--naranja);flex:0 0 auto;margin-top:3px}
+.tut-pasos span{font-size:14px;color:rgba(253,251,244,.78)}
+.tut-pasos strong{color:var(--papel)}
+.tut-video{display:flex;justify-content:center}
+.telefono{width:min(300px,78vw);border-radius:34px;padding:9px;background:linear-gradient(160deg,#2a2f5c,#0b1026);
+  border:1px solid rgba(253,251,244,.25);box-shadow:0 30px 70px rgba(0,0,0,.45),0 0 0 6px rgba(255,90,31,.08)}
+.telefono video{display:block;width:100%;aspect-ratio:9/16;border-radius:26px;background:#000;object-fit:cover}
+
 /* secciones claras */
 .sec{padding:74px 0}
 .sec.papel{background:var(--papel)}
@@ -372,6 +386,7 @@ details[open] summary::marker{color:var(--naranja)}
   .collage .polaroid:nth-child(3){--rot:-0.8deg !important}
   .collage .polaroid:nth-child(4){--rot:1.2deg !important}
   .pasos{grid-template-columns:1fr;gap:18px}
+  .tut-grid{grid-template-columns:1fr;gap:30px}
   .precios,.descargas,.dos,.fotos{grid-template-columns:1fr}
   .ejemplo{grid-template-columns:1fr 1fr}
   .nav{display:none}
@@ -395,6 +410,7 @@ details[open] summary::marker{color:var(--naranja)}
       <a href="#precios">Precios</a>
       <a href="#guia">Guía</a>
       <a href="#capturas">Capturas</a>
+      <a href="#tutorial">Tutorial</a>
       <a href="#descargas">Descargas</a>
       <a href="#movil">Móvil</a>
       <a href="#licencia">Licencia</a>
@@ -526,6 +542,32 @@ details[open] summary::marker{color:var(--naranja)}
       <figure class="foto" data-i="3"><img src="capturas/captura-1.jpg" alt="Pedidos, reportes y QR" loading="lazy"><figcaption>Todo en una ventana</figcaption></figure>
       <figure class="foto" data-i="4"><img src="capturas/captura-2.jpg" alt="Las mismas ventanas con Cinema Pro" loading="lazy"><figcaption>Las mismas ventanas · Cinema Pro</figcaption></figure>
       <figure class="foto" data-i="5"><img src="capturas/captura-3.jpg" alt="Ventanas en modo claro" loading="lazy"><figcaption>Modo claro · ColorOS 17</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="tinta-sec patron tutorial-sec" id="tutorial">
+  <div class="wrap tut-grid">
+    <div class="tut-txt reveal">
+      <p class="et" style="color:var(--naranja)">Tutorial en vídeo</p>
+      <h2 class="d" style="font-size:clamp(28px,4vw,50px);color:var(--papel);margin:0 0 16px">Míralo en un minuto</h2>
+      <p class="tut-intro">Del catálogo al USB y del PC al móvil, en 60 segundos. Cinco pasos para ver todo lo que hace la app antes de empezar.</p>
+      <ul class="tut-pasos">
+        <li><b>01</b><span><strong>Añade tus carpetas.</strong> La app lee títulos, portadas y peso; todo queda en tu PC.</span></li>
+        <li><b>02</b><span><strong>Arma la lista.</strong> Marca títulos o capítulos sueltos y mira el tamaño y el precio al instante.</span></li>
+        <li><b>03</b><span><strong>Tú decides cuánto cobrar.</strong> Por GB o por capítulo; los precios se guardan solos.</span></li>
+        <li><b>04</b><span><strong>Copia al USB y cobra.</strong> Historial de cada copia y reporte mensual de capital.</span></li>
+        <li><b>05</b><span><strong>El móvil como mando.</strong> Escanea el QR, misma WiFi y los pedidos llegan al PC.</span></li>
+      </ul>
+      <a class="cta" href="#descargas">Descargar la app</a>
+    </div>
+    <div class="tut-video reveal" style="--d:.12s">
+      <div class="telefono">
+        <video controls playsinline preload="metadata" poster="capturas/tutorial-poster.jpg" aria-label="Tutorial en vídeo de Catálogo Premium">
+          <source src="capturas/tutorial.mp4" type="video/mp4">
+          Tu navegador no soporta vídeo. <a href="capturas/tutorial.mp4">Descarga el tutorial</a>.
+        </video>
+      </div>
     </div>
   </div>
 </section>
