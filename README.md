@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.99)
+# Catálogo Rust (v0.3.100)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,12 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.100
+
+- Nuevo **Importar novedades del paquete**: elige una carpeta/unidad, compara con el
+  catálogo sin modificar nada y muestra cuántos títulos nuevos añadiría y cuáles ya
+  existen. Al confirmar, añade la carpeta y marca los títulos nuevos como Novedad.
 
 ## Novedades 0.3.99
 

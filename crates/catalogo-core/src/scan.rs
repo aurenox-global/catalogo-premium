@@ -233,6 +233,88 @@ pub fn scan_dir_cfg(
     Ok(stats)
 }
 
+#[derive(Debug, Clone)]
+pub struct NovedadPreview {
+    pub titulo: String,
+    pub ruta: String,
+    pub peso: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreviewScan {
+    pub carpetas: usize,
+    pub total: usize,
+    pub nuevos: Vec<NovedadPreview>,
+    pub existentes: usize,
+}
+
+/// Compara una carpeta/unidad con el catálogo actual sin modificar la base.
+/// Devuelve títulos nuevos que se añadirían y cuántos ya existen.
+pub fn previsualizar_scan(db: &Db, raiz: &Path) -> Result<PreviewScan> {
+    let mut out = PreviewScan::default();
+    for carpeta in walkdir(raiz) {
+        if !carpeta.is_dir() {
+            continue;
+        }
+        let videos: Vec<String> = std::fs::read_dir(&carpeta)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|n| es_media(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if videos.is_empty() {
+            continue;
+        }
+        out.carpetas += 1;
+        if carpeta == raiz && videos.len() > 1 {
+            for archivo in &videos {
+                let ruta_archivo = carpeta.join(archivo);
+                let ruta_txt = ruta_archivo.display().to_string();
+                out.total += 1;
+                if db.ruta_existe(&ruta_txt) {
+                    out.existentes += 1;
+                    continue;
+                }
+                let stem = Path::new(archivo)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| archivo.clone());
+                let parsed = parsear_titulo(&stem);
+                let peso = std::fs::metadata(&ruta_archivo)
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0);
+                out.nuevos.push(NovedadPreview {
+                    titulo: parsed.titulo,
+                    ruta: ruta_txt,
+                    peso,
+                });
+            }
+            continue;
+        }
+        let nombre = carpeta
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| carpeta.display().to_string());
+        let ruta = carpeta.display().to_string();
+        out.total += 1;
+        if db.ruta_existe(&ruta) {
+            out.existentes += 1;
+            continue;
+        }
+        let parsed = parsear_titulo(&nombre);
+        let peso = peso_carpeta(&carpeta);
+        out.nuevos.push(NovedadPreview {
+            titulo: parsed.titulo,
+            ruta,
+            peso,
+        });
+    }
+    Ok(out)
+}
+
 /// Corrige rutas de Windows con barras duplicadas (C:\\\\Users -> C:\\Users).
 pub fn normalizar_ruta(ruta: &str) -> String {
     let bytes = ruta.as_bytes();
@@ -273,6 +355,31 @@ fn sumar_peso(dir: &Path, total: &mut i64) {
         } else if let Ok(m) = std::fs::metadata(&p) {
             *total += m.len() as i64;
         }
+    }
+}
+
+
+#[cfg(test)]
+mod pruebas_preview {
+    use super::*;
+
+    #[test]
+    fn preview_detecta_nuevos_y_existentes() {
+        let base = std::env::temp_dir().join(format!("catalogo_preview_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let carpeta = base.join("Pelicula Prueba 2020");
+        std::fs::create_dir_all(&carpeta).unwrap();
+        std::fs::write(carpeta.join("Pelicula.Prueba.2020.mp4"), b"x").unwrap();
+        let db_path = base.join("test.db");
+        let db = Db::open(db_path.to_str().unwrap()).unwrap();
+        let p = previsualizar_scan(&db, &base).unwrap();
+        assert_eq!(p.total, 1);
+        assert_eq!(p.nuevos.len(), 1);
+        let _ = scan_dir(&db, &base, "Peliculas", None).unwrap();
+        let p2 = previsualizar_scan(&db, &base).unwrap();
+        assert_eq!(p2.existentes, 1);
+        assert!(p2.nuevos.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

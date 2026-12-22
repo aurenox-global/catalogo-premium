@@ -887,6 +887,14 @@ struct App {
     equipo_info_rx: Option<std::sync::mpsc::Receiver<equipo::InfoArranque>>,
     equipo_dispositivos: Vec<DispositivoHw>,
     mostrar_estadisticas: bool,
+    mostrar_importar: bool,
+    importar_ruta: String,
+    importar_categoria: String,
+    importar_genero: String,
+    importar_preview: Option<catalogo_core::scan::PreviewScan>,
+    importar_rx: Option<std::sync::mpsc::Receiver<Result<catalogo_core::scan::PreviewScan, String>>>,
+    importar_analizando: bool,
+    importar_msg: String,
     stats_cargadas: bool,
     stats_resumen: StatsResumen,
     stats_dias: Vec<StatsDia>,
@@ -1082,6 +1090,7 @@ impl App {
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
         let abrir_equipo = std::env::args().any(|a| a == "--equipo");
         let abrir_estadisticas = std::env::args().any(|a| a == "--estadisticas");
+        let abrir_importar = std::env::args().any(|a| a == "--importar");
         let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
         let mut abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
@@ -1356,6 +1365,14 @@ impl App {
             equipo_info_rx: Some(eqi_rx),
             equipo_dispositivos,
             mostrar_estadisticas: abrir_estadisticas,
+            mostrar_importar: abrir_importar,
+            importar_ruta: String::new(),
+            importar_categoria: "Peliculas".into(),
+            importar_genero: String::new(),
+            importar_preview: None,
+            importar_rx: None,
+            importar_analizando: false,
+            importar_msg: String::new(),
             stats_cargadas: false,
             stats_resumen: StatsResumen::default(),
             stats_dias: Vec::new(),
@@ -1558,7 +1575,13 @@ impl App {
         }
     }
 
-    fn anadir_carpeta(&mut self, ruta: &Path, categoria: &str, genero: Option<&str>) {
+    fn anadir_carpeta(
+        &mut self,
+        ruta: &Path,
+        categoria: &str,
+        genero: Option<&str>,
+        marcar_nuevos: bool,
+    ) {
         let Some(db) = &self.db else { return };
         let ruta_txt = ruta.display().to_string();
         let categoria = categoria_canonica(categoria);
@@ -1581,8 +1604,15 @@ impl App {
             .name("escaneo-carpeta".into())
             .spawn(move || {
                 let res = match Db::open(&db_ruta) {
-                    Ok(d) => scan_dir(&d, &ruta, &categoria, genero.as_deref())
-                        .map_err(|e| e.to_string()),
+                    Ok(d) => catalogo_core::scan_dir_cfg(
+                        &d,
+                        &ruta,
+                        &categoria,
+                        genero.as_deref(),
+                        marcar_nuevos,
+                        false,
+                    )
+                    .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = tx.send(res);
@@ -2030,6 +2060,35 @@ impl eframe::App for App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.equipo_cargando = false;
+                }
+            }
+        }
+        if let Some(rx) = self.importar_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(preview)) => {
+                    let total = preview.total;
+                    let nuevos = preview.nuevos.len();
+                    let existentes = preview.existentes;
+                    self.importar_msg = format!(
+                        "{} ficha(s): {} nueva(s), {} ya existente(s).",
+                        total, nuevos, existentes
+                    );
+                    self.importar_preview = Some(preview);
+                    self.importar_analizando = false;
+                    ctx.request_repaint();
+                }
+                Ok(Err(e)) => {
+                    self.importar_msg = format!("Error al analizar: {}", e);
+                    self.importar_analizando = false;
+                    self.importar_preview = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.importar_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.importar_analizando = false;
+                    self.importar_msg = "El análisis se interrumpió.".into();
                 }
             }
         }
@@ -3199,6 +3258,9 @@ impl eframe::App for App {
         if self.mostrar_estadisticas {
             self.ventana_estadisticas(ctx);
         }
+        if self.mostrar_importar {
+            self.ventana_importar(ctx);
+        }
         if self.visor.is_some() {
             self.ventana_visor(ctx);
         }
@@ -4116,7 +4178,7 @@ capitulos={}
                     if ruta.is_dir() {
                         let cat = self.categoria_nueva.clone();
                         let gen = self.genero_nueva.clone();
-                        self.anadir_carpeta(&ruta, &cat, Some(&gen));
+                        self.anadir_carpeta(&ruta, &cat, Some(&gen), false);
                         self.categoria_filtro = cat.clone();
                         self.solo_nuevos = false;
                         if let Some(db) = &self.db {
@@ -4236,7 +4298,7 @@ capitulos={}
                         if let Some(ruta) = self.carpeta_pendiente.take() {
                             let cat = self.categoria_nueva.clone();
                             let gen = self.genero_nueva.clone();
-                            self.anadir_carpeta(&ruta, &cat, Some(&gen));
+                            self.anadir_carpeta(&ruta, &cat, Some(&gen), false);
                             self.mostrar_carpeta = false;
                             cerrar = true;
                             self.categoria_filtro = cat.clone();
@@ -6629,6 +6691,226 @@ capitulos={}
         if self.avisos_voz && !voz.is_empty() {
             avisos::hablar(voz);
         }
+    }
+
+    fn analizar_importar(&mut self) {
+        if self.importar_rx.is_some() {
+            return;
+        }
+        let ruta = PathBuf::from(normalizar_ruta(self.importar_ruta.trim()));
+        if !ruta.is_dir() {
+            self.importar_msg = "Esa carpeta no existe o no es una carpeta.".into();
+            return;
+        }
+        self.importar_analizando = true;
+        self.importar_preview = None;
+        self.importar_msg = "Analizando carpeta…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db_ruta = ruta_db().display().to_string();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<catalogo_core::scan::PreviewScan, String> {
+                let db = Db::open(&db_ruta).map_err(|e| e.to_string())?;
+                catalogo_core::scan::previsualizar_scan(&db, &ruta).map_err(|e| e.to_string())
+            })();
+            let _ = tx.send(res);
+        });
+        self.importar_rx = Some(rx);
+    }
+
+    fn ventana_importar(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_importar;
+        let mut analizar = false;
+        let mut agregar = false;
+        let scr = ctx.screen_rect();
+        let ancho = (scr.width() - 28.0).clamp(440.0, 780.0);
+        let alto = (scr.height() - 28.0).max(260.0);
+        let pos = egui::pos2(
+            scr.left() + ((scr.width() - ancho) * 0.5).max(8.0),
+            scr.top() + ((scr.height() - alto) * 0.5).max(8.0),
+        );
+        egui::Window::new("Importar novedades del paquete")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(ancho)
+            .max_width(ancho)
+            .max_height(alto)
+            .default_pos(pos)
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Importar novedades del paquete")
+                            .size(15.0)
+                            .strong()
+                            .color(p.texto),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
+                            abierta = false;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Elige la carpeta o unidad del paquete nuevo. Se compara con tu catálogo sin modificar nada hasta que pulses Añadir.",
+                    )
+                    .size(10.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let _ = campo_texto(
+                        ui,
+                        &mut self.importar_ruta,
+                        430.0,
+                        "C:\\Paquete o unidad externa…",
+                    );
+                    if boton_sec(ui, "Elegir carpeta…").clicked() {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.importar_ruta = dir.display().to_string();
+                            analizar = true;
+                        }
+                    }
+                    if boton_sec(ui, "Analizar").clicked() {
+                        analizar = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Categoría:").size(10.0).color(p.tenue));
+                    let _ = campo_texto(ui, &mut self.importar_categoria, 170.0, "Peliculas");
+                    ui.label(
+                        egui::RichText::new("Género (opcional):").size(10.0).color(p.tenue),
+                    );
+                    let _ = campo_texto(ui, &mut self.importar_genero, 170.0, "Terror, Accion…");
+                });
+                if self.importar_analizando {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Comparando con el catálogo…")
+                                .size(10.0)
+                                .color(p.aviso),
+                        );
+                    });
+                }
+                if !self.importar_msg.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.importar_msg)
+                            .size(10.0)
+                            .color(p.tenue),
+                    );
+                }
+                ui.add_space(6.0);
+                let alto_scroll = (alto - 190.0).max(160.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("importar_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(preview) = self.importar_preview.clone() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} carpeta(s) · {} ficha(s) · {} nueva(s) · {} ya existente(s)",
+                                    preview.carpetas,
+                                    preview.total,
+                                    preview.nuevos.len(),
+                                    preview.existentes
+                                ))
+                                .size(11.0)
+                                .strong()
+                                .color(p.texto),
+                            );
+                            if preview.nuevos.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "No hay títulos nuevos en esa carpeta. Todo lo que hay ya está en tu catálogo.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("Títulos nuevos que se añadirían:")
+                                        .size(10.5)
+                                        .color(p.tenue),
+                                );
+                                for n in preview.nuevos.iter().take(300) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&n.titulo)
+                                                .size(11.0)
+                                                .strong()
+                                                .color(p.texto),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{:.2} GB",
+                                                n.peso as f64 / 1_073_741_824.0
+                                            ))
+                                            .size(9.5)
+                                            .color(p.tenue),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&n.ruta)
+                                                .size(9.0)
+                                                .color(p.tenue),
+                                        );
+                                    });
+                                }
+                                if preview.nuevos.len() > 300 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "… y {} título(s) más.",
+                                            preview.nuevos.len() - 300
+                                        ))
+                                        .size(9.5)
+                                        .color(p.tenue),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+                let hay_nuevos = self
+                    .importar_preview
+                    .as_ref()
+                    .map(|x| !x.nuevos.is_empty())
+                    .unwrap_or(false);
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(hay_nuevos && !self.importar_analizando, |ui| {
+                        if boton_sec(ui, "Añadir al catálogo y marcar como nuevos").clicked() {
+                            agregar = true;
+                        }
+                    });
+                    if self.importar_analizando {
+                        ui.label(
+                            egui::RichText::new("Espera al análisis…")
+                                .size(9.5)
+                                .color(p.tenue),
+                        );
+                    }
+                });
+            });
+        if analizar {
+            self.analizar_importar();
+        }
+        if agregar {
+            let ruta = PathBuf::from(normalizar_ruta(self.importar_ruta.trim()));
+            if ruta.is_dir() {
+                let cat = self.importar_categoria.trim().to_string();
+                let cat = if cat.is_empty() {
+                    "Peliculas".to_string()
+                } else {
+                    cat
+                };
+                let gen = self.importar_genero.trim().to_string();
+                self.anadir_carpeta(&ruta, &cat, Some(&gen), true);
+                self.importar_preview = None;
+                self.importar_msg.clear();
+            }
+        }
+        self.mostrar_importar = if agregar { false } else { abierta };
     }
 
     fn recargar_equipo(&mut self) {
@@ -9024,6 +9306,10 @@ capitulos={}
                                     if boton_sec(ui, "Estadísticas").clicked() {
                                         self.mostrar_estadisticas = true;
                                         self.recargar_estadisticas();
+                                    }
+                                    if boton_sec(ui, "Importar novedades").clicked() {
+                                        self.mostrar_importar = true;
+                                        self.importar_msg.clear();
                                     }
                                     let voz_txt = if self.avisos_voz {
                                         "Voz: activada"
