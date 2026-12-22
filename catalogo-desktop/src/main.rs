@@ -9566,39 +9566,65 @@ capitulos={}
                                         .color(p.tenue),
                                     );
                                 } else {
-                                    egui::Grid::new("precios_categoria")
-                                        .num_columns(2)
-                                        .spacing([12.0, 4.0])
-                                        .show(ui, |ui| {
-                                            ui.label("Películas (cada una)");
-                                            if campo_numero(ui, &mut self.precios.peliculas) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Nombre de la categoría")
+                                                .size(10.5)
+                                                .color(p.tenue),
+                                        );
+                                        ui.add_space(250.0);
+                                        ui.label(
+                                            egui::RichText::new("Precio")
+                                                .size(10.5)
+                                                .color(p.tenue),
+                                        );
+                                    });
+                                    let mut quitar: Option<usize> = None;
+                                    for (i, fila) in self.precios.filas.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            if campo_texto(ui, &mut fila.nombre, 230.0, "Nombre de la categoría")
+                                                .changed()
+                                            {
                                                 cambio_precios = true;
                                             }
-                                            ui.end_row();
-                                            ui.label("Series (por capítulo)");
-                                            if campo_numero(ui, &mut self.precios.series) {
+                                            if campo_numero(ui, &mut fila.precio) {
                                                 cambio_precios = true;
                                             }
-                                            ui.end_row();
-                                            ui.label("Novelas (por capítulo)");
-                                            if campo_numero(ui, &mut self.precios.novelas) {
+                                            if ui
+                                                .checkbox(&mut fila.por_capitulo, "Por capítulo")
+                                                .on_hover_text("Si está marcado, el precio se multiplica por los capítulos que copies")
+                                                .changed()
+                                            {
                                                 cambio_precios = true;
                                             }
-                                            ui.end_row();
-                                            ui.label("Show (por capítulo)");
-                                            if campo_numero(ui, &mut self.precios.show) {
-                                                cambio_precios = true;
+                                            if boton_sec(ui, "✕")
+                                                .on_hover_text("Quitar esta categoría")
+                                                .clicked()
+                                            {
+                                                quitar = Some(i);
                                             }
-                                            ui.end_row();
-                                            ui.label("Reality Show (por capítulo)");
-                                            if campo_numero(ui, &mut self.precios.reality) {
-                                                cambio_precios = true;
-                                            }
-                                            ui.end_row();
                                         });
+                                    }
+                                    if let Some(i) = quitar {
+                                        if i < self.precios.filas.len() {
+                                            self.precios.filas.remove(i);
+                                            cambio_precios = true;
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    if boton_sec(ui, "+ Añadir categoría").clicked() {
+                                        let n = self.precios.filas.len() + 1;
+                                        self.precios.filas.push(precios::FilaPrecio {
+                                            clave: None,
+                                            nombre: format!("Categoría {n}"),
+                                            precio: 10.0,
+                                            por_capitulo: true,
+                                        });
+                                        cambio_precios = true;
+                                    }
                                     ui.label(
                                         egui::RichText::new(
-                                            "Series, Anime, Animados, Novelas, Show y Reality se cobran por capítulo: el precio se multiplica por los capítulos que copies. Las películas se cobran por título.",
+                                            "Cada categoría se busca por su nombre (sin importar mayúsculas ni acentos). Si marcas Por capítulo, el precio se multiplica por los capítulos que copies; si no, se cobra una vez por título. Puedes añadir todas las categorías que quieras.",
                                         )
                                         .size(10.0)
                                         .color(p.tenue),

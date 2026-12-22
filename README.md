@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.102)
+# Catálogo Rust (v0.3.103)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,14 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.103
+
+- **Precios por categoría**: ahora los nombres de las categorías se pueden
+  editar igual que los precios, se pueden añadir todas las filas
+  nombre + precio que quieras y quitar las que no uses. Cada fila puede
+  cobrarse por capítulo o una vez por título; **Restablecer precios** vuelve a
+  las cinco categorías originales.
 
 ## Novedades 0.3.102
 
