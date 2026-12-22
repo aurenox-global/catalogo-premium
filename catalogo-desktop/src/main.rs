@@ -6,6 +6,7 @@
 mod arranque;
 mod bitacora;
 mod enriquecer;
+mod equipo;
 mod guardia;
 mod monitor;
 mod portadas;
@@ -873,6 +874,15 @@ struct App {
     bitacora_anio: i32,
     bitacora_mes: u32,
     bitacora_msg: String,
+    mostrar_equipo: bool,
+    equipo_eventos: Vec<equipo::Evento>,
+    equipo_historial: Vec<equipo::Evento>,
+    equipo_ultimo_encendido: Option<i64>,
+    equipo_error: String,
+    equipo_cargando: bool,
+    equipo_msg: String,
+    equipo_rx: Option<std::sync::mpsc::Receiver<equipo::Evento>>,
+    equipo_info_rx: Option<std::sync::mpsc::Receiver<equipo::InfoArranque>>,
     autostart: bool,
     monitor_rx: Option<std::sync::mpsc::Receiver<Vec<monitor::Nuevo>>>,
     monitor_tx: Option<std::sync::mpsc::Sender<Vec<monitor::Nuevo>>>,
@@ -1054,6 +1064,7 @@ impl App {
         set_tema_global(tema);
         aplicar_estilo(&cc.egui_ctx, tema);
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
+        let abrir_equipo = std::env::args().any(|a| a == "--equipo");
         let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
         let mut abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
@@ -1164,6 +1175,13 @@ impl App {
 
         let (mon_tx, mon_rx) = std::sync::mpsc::channel();
         monitor::iniciar(mon_tx.clone());
+        let (eq_tx, eq_rx) = std::sync::mpsc::channel();
+        equipo::iniciar_monitor(eq_tx);
+        equipo::registrar_encendido_si_nuevo();
+        let (eqi_tx, eqi_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = eqi_tx.send(equipo::info_arranque());
+        });
         let cat_guardada = db
             .as_ref()
             .and_then(|d| d.get_config("cat_filtro").ok().flatten())
@@ -1271,6 +1289,15 @@ impl App {
             bitacora_anio: Local::now().year(),
             bitacora_mes: Local::now().month(),
             bitacora_msg: String::new(),
+            mostrar_equipo: abrir_equipo,
+            equipo_eventos: equipo::leer(200),
+            equipo_historial: Vec::new(),
+            equipo_ultimo_encendido: None,
+            equipo_error: String::new(),
+            equipo_cargando: true,
+            equipo_msg: String::new(),
+            equipo_rx: Some(eq_rx),
+            equipo_info_rx: Some(eqi_rx),
             autostart: autostart_activo(),
             monitor_rx: Some(mon_rx),
             monitor_tx: Some(mon_tx),
@@ -1751,6 +1778,45 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        if let Some(rx) = self.equipo_rx.take() {
+            let mut recibidos = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => recibidos.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            for ev in recibidos {
+                self.estado = format!(
+                    "{}: {}",
+                    equipo::etiqueta_tipo(&ev.tipo),
+                    ev.detalle
+                );
+                self.equipo_eventos.insert(0, ev);
+                self.equipo_eventos.truncate(200);
+                ctx.request_repaint();
+            }
+            self.equipo_rx = Some(rx);
+        }
+        if let Some(rx) = self.equipo_info_rx.take() {
+            match rx.try_recv() {
+                Ok(info) => {
+                    self.equipo_ultimo_encendido = info.ultimo_encendido;
+                    self.equipo_historial = info.eventos;
+                    self.equipo_error = info.error;
+                    self.equipo_cargando = false;
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.equipo_info_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.equipo_cargando = false;
+                }
+            }
+        }
         if self.exclusion_pendiente {
             ctx.request_repaint_after(std::time::Duration::from_millis(700));
             if let Ok(texto) = std::fs::read_to_string(ruta_resultado_exclusion()) {
@@ -2881,6 +2947,9 @@ impl eframe::App for App {
         }
         if self.mostrar_bitacora {
             self.ventana_bitacora(ctx);
+        }
+        if self.mostrar_equipo {
+            self.ventana_equipo(ctx);
         }
         if self.visor.is_some() {
             self.ventana_visor(ctx);
@@ -6050,6 +6119,245 @@ capitulos={}
         }
     }
 
+    fn recargar_equipo(&mut self) {
+        self.equipo_cargando = true;
+        self.equipo_msg.clear();
+        self.equipo_eventos = equipo::leer(200);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(equipo::info_arranque());
+        });
+        self.equipo_info_rx = Some(rx);
+    }
+
+    fn ventana_equipo(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_equipo;
+        let mut refrescar = false;
+        let scr = ctx.screen_rect();
+        let ancho = (scr.width() - 28.0).clamp(360.0, 720.0);
+        let alto = (scr.height() - 28.0).max(240.0);
+        let pos = egui::pos2(
+            scr.left() + ((scr.width() - ancho) * 0.5).max(8.0),
+            scr.top() + ((scr.height() - alto) * 0.5).max(8.0),
+        );
+        egui::Window::new("Registro del equipo")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(ancho)
+            .max_width(ancho)
+            .max_height(alto)
+            .default_pos(pos)
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Registro del equipo")
+                            .size(15.0)
+                            .strong()
+                            .color(p.texto),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
+                            abierta = false;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Encendidos, reinicios y dispositivos conectados a este PC.",
+                    )
+                    .size(10.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "⟳ Actualizar").clicked() {
+                        refrescar = true;
+                    }
+                    if self.equipo_cargando {
+                        ui.label(
+                            egui::RichText::new("Leyendo historial de Windows…")
+                                .size(10.0)
+                                .color(p.aviso),
+                        );
+                    } else if !self.equipo_msg.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&self.equipo_msg)
+                                .size(10.0)
+                                .color(t_verde()),
+                        );
+                    }
+                });
+                ui.add_space(8.0);
+                let alto_scroll = (alto - 150.0).max(160.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("equipo_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        marco_tarjeta(&p).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                let enc = self
+                                    .equipo_ultimo_encendido
+                                    .unwrap_or_else(equipo::ultimo_encendido_epoch);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("ÚLTIMO ENCENDIDO")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(p.tenue),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(equipo::fecha_larga(enc))
+                                            .size(14.0)
+                                            .strong()
+                                            .color(p.texto),
+                                    );
+                                });
+                                ui.add_space(18.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("TIEMPO ENCENDIDO")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(p.tenue),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(equipo::duracion_texto(
+                                            equipo::uptime_segundos() as i64
+                                        ))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(t_verde()),
+                                    );
+                                });
+                                if let Some(ev) = self.equipo_historial.iter().find(|e| {
+                                    matches!(
+                                        e.tipo.as_str(),
+                                        "reinicio" | "apagado" | "apagado_inesperado"
+                                    )
+                                }) {
+                                    ui.add_space(18.0);
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "ÚLTIMO {}",
+                                                equipo::etiqueta_tipo(&ev.tipo)
+                                            ))
+                                            .size(9.5)
+                                            .strong()
+                                            .color(p.tenue),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(equipo::fecha_larga(ev.epoch))
+                                                .size(14.0)
+                                                .strong()
+                                                .color(p.texto),
+                                        );
+                                    });
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Dispositivos conectados (historial)")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Cambios de unidades y dispositivos USB detectados mientras la app está abierta.",
+                            )
+                            .size(9.5)
+                            .color(p.tenue),
+                        );
+                        let ahora: Vec<String> = usb::unidades()
+                            .iter()
+                            .map(|u| u.letra.trim().trim_end_matches('\\').to_string())
+                            .collect();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Unidades ahora: {}",
+                                if ahora.is_empty() {
+                                    "ninguna".to_string()
+                                } else {
+                                    ahora.join(", ")
+                                }
+                            ))
+                            .size(10.0)
+                            .color(p.tenue),
+                        );
+                        let dispositivos: Vec<&equipo::Evento> = self
+                            .equipo_eventos
+                            .iter()
+                            .filter(|e| e.tipo.starts_with("dispositivo_"))
+                            .collect();
+                        if dispositivos.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Sin cambios de dispositivos desde que se inició el monitor.",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                        for e in dispositivos.iter().take(40) {
+                            fila_evento_equipo(ui, &p, e);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Encendidos y reinicios del PC (Visor de eventos de Windows)",
+                            )
+                            .size(11.5)
+                            .strong()
+                            .color(p.texto),
+                        );
+                        if !self.equipo_error.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&self.equipo_error)
+                                    .size(10.0)
+                                    .color(p.aviso),
+                            );
+                        }
+                        let arranques: Vec<&equipo::Evento> = self
+                            .equipo_historial
+                            .iter()
+                            .filter(|e| {
+                                matches!(
+                                    e.tipo.as_str(),
+                                    "encendido"
+                                        | "apagado"
+                                        | "reinicio"
+                                        | "apagado_inesperado"
+                                )
+                            })
+                            .collect();
+                        if arranques.is_empty() {
+                            ui.label(
+                                egui::RichText::new(if self.equipo_cargando {
+                                    "Cargando…"
+                                } else {
+                                    "Sin eventos de arranque disponibles."
+                                })
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                        for e in arranques.iter().take(25) {
+                            fila_evento_equipo(ui, &p, e);
+                        }
+                    });
+            });
+        self.mostrar_equipo = abierta;
+        if refrescar {
+            self.recargar_equipo();
+        }
+    }
+
     fn ventana_bitacora(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_bitacora;
@@ -8111,6 +8419,10 @@ capitulos={}
                                         self.bitacora = bitacora::leer();
                                         self.mostrar_bitacora = true;
                                     }
+                                    if boton_sec(ui, "Registro del equipo").clicked() {
+                                        self.mostrar_equipo = true;
+                                        self.recargar_equipo();
+                                    }
                                     let etiqueta = if self.autostart {
                                         "Inicia con Windows (activo)"
                                     } else {
@@ -9426,6 +9738,35 @@ fn fecha_corta(epoch: f64) -> String {
         Some(dt) => dt.format("%d/%m/%Y %H:%M").to_string(),
         None => "—".to_string(),
     }
+}
+
+fn fila_evento_equipo(ui: &mut egui::Ui, p: &Paleta, e: &equipo::Evento) {
+    let color = match e.tipo.as_str() {
+        "encendido" | "dispositivo_conectado" => t_verde(),
+        "reinicio" => p.aviso,
+        "apagado_inesperado" | "dispositivo_desconectado" => p.error,
+        "apagado" => p.tenue,
+        _ => p.texto,
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(&e.fecha)
+                .size(10.0)
+                .monospace()
+                .color(p.tenue),
+        );
+        ui.label(
+            egui::RichText::new(equipo::etiqueta_tipo(&e.tipo))
+                .size(9.5)
+                .strong()
+                .color(color),
+        );
+        ui.label(
+            egui::RichText::new(&e.detalle)
+                .size(10.5)
+                .color(p.tenue),
+        );
+    });
 }
 
 fn fecha_larga(epoch: f64) -> String {

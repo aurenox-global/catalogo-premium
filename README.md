@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.96)
+# Catálogo Rust (v0.3.97)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,14 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.97
+
+- Nuevo **Registro del equipo** en Ajustes → Sistema:
+  - Historial de encendidos, apagados y reinicios del PC leído del Visor de
+    eventos de Windows, con último encendido y tiempo encendido.
+  - Detección de unidades y dispositivos USB al conectarse/desconectarse, con
+    fecha y hora, guardada en un historial propio.
 
 ## Novedades 0.3.96
 
