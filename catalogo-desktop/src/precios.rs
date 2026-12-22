@@ -12,6 +12,8 @@ pub enum Modo {
     Gb,
     /// Precio fijo por unidad: película, o capítulo de serie/novela/show.
     Categoria,
+    /// Precio por tramos de GB copiados (1 GB = 30 $, 1.5 GB = 40 $…).
+    Tramos,
 }
 
 impl Default for Modo {
@@ -21,6 +23,47 @@ impl Default for Modo {
 }
 
 /// Una fila de precio por categoría: nombre editable y precio por unidad.
+/// Un tramo de precio por GB: hasta `hasta_gb` se cobra `precio`.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct TramoGb {
+    #[serde(default = "uno")]
+    pub hasta_gb: f64,
+    #[serde(default = "treinta")]
+    pub precio: f64,
+}
+
+fn uno() -> f64 { 1.0 }
+fn treinta() -> f64 { 30.0 }
+
+/// Precio especial para una carpeta/directorio (y todo lo que contenga).
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct ReglaDirectorio {
+    #[serde(default)]
+    pub ruta: String,
+    #[serde(default = "diez")]
+    pub precio: f64,
+    /// Si es true se cobra una vez por carpeta, no por cada archivo.
+    #[serde(default)]
+    pub por_carpeta: bool,
+}
+
+/// Normaliza una ruta para comparar reglas por directorio.
+fn ruta_norm(ruta: &str) -> String {
+    ruta.trim()
+        .replace('/', "\\")
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase()
+}
+
+fn tramos_por_defecto() -> Vec<TramoGb> {
+    vec![
+        TramoGb { hasta_gb: 1.0, precio: 30.0 },
+        TramoGb { hasta_gb: 1.5, precio: 40.0 },
+        TramoGb { hasta_gb: 2.0, precio: 60.0 },
+        TramoGb { hasta_gb: 3.0, precio: 65.0 },
+    ]
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct FilaPrecio {
     /// Identificador de las filas originales (se conserva al renombrar).
@@ -89,6 +132,12 @@ pub struct Precios {
     /// configuración antigua se rellena a partir de los campos de arriba.
     #[serde(default)]
     pub filas: Vec<FilaPrecio>,
+    /// Tramos de GB para el modo `Tramos`.
+    #[serde(default = "tramos_por_defecto")]
+    pub tramos: Vec<TramoGb>,
+    /// Reglas de precio por directorio (se aplican en cualquier modo).
+    #[serde(default)]
+    pub reglas: Vec<ReglaDirectorio>,
 }
 
 fn veinte() -> f64 { 20.0 }
@@ -105,6 +154,8 @@ impl Default for Precios {
             show: diez(),
             reality: diez(),
             filas: filas_por_defecto(diez(), diez(), diez(), diez(), diez()),
+            tramos: tramos_por_defecto(),
+            reglas: Vec::new(),
         }
     }
 }
@@ -203,6 +254,60 @@ impl Precios {
         !categoria.trim().to_lowercase().starts_with("pel")
     }
 
+    /// Índice de la regla de directorio que corresponde a una ruta (la más
+    /// específica si hay varias).
+    pub fn regla_para(&self, ruta: &str) -> Option<usize> {
+        let r = ruta_norm(ruta);
+        if r.is_empty() {
+            return None;
+        }
+        let mut mejor: Option<(usize, usize)> = None;
+        for (i, reg) in self.reglas.iter().enumerate() {
+            let b = ruta_norm(&reg.ruta);
+            if b.is_empty() {
+                continue;
+            }
+            let coincide = r == b
+                || r.starts_with(&format!("{}\\", b))
+                || r.starts_with(&format!("{}/", b));
+            if coincide && mejor.map(|(_, l)| b.len() > l).unwrap_or(true) {
+                mejor = Some((i, b.len()));
+            }
+        }
+        mejor.map(|(i, _)| i)
+    }
+
+    /// Importe según los tramos de GB. Para cantidades mayores que el último
+    /// tramo se usa la tarifa del primer tramo por cada GB (ej.: 8 GB con
+    /// 1 GB = 30 $ da 240 $).
+    pub fn por_tramos(&self, bytes: i64) -> f64 {
+        let gb = bytes.max(0) as f64 / 1_000_000_000.0;
+        if gb <= 0.0 {
+            return 0.0;
+        }
+        let mut tramos: Vec<(f64, f64)> = self
+            .tramos
+            .iter()
+            .filter(|t| t.hasta_gb > 0.0)
+            .map(|t| (t.hasta_gb, t.precio.max(0.0)))
+            .collect();
+        tramos.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if tramos.is_empty() {
+            return gb * self.por_gb.max(0.0);
+        }
+        for (hasta, precio) in &tramos {
+            if gb <= hasta + 1e-9 {
+                return *precio;
+            }
+        }
+        let (hasta0, precio0) = tramos[0];
+        if hasta0 > 0.0 {
+            (gb / hasta0) * precio0
+        } else {
+            precio0
+        }
+    }
+
     fn por_gb(&self, bytes: i64) -> f64 {
         (bytes.max(0) as f64 / 1_000_000_000.0) * self.por_gb.max(0.0)
     }
@@ -215,6 +320,7 @@ impl Precios {
     pub fn precio(&self, categoria: &str, bytes: i64, es_capitulo: bool, capitulos: usize) -> f64 {
         match self.modo {
             Modo::Gb => self.por_gb(bytes),
+            Modo::Tramos => self.por_tramos(bytes),
             Modo::Categoria => {
                 let unidad = self.unidad(categoria);
                 if unidad < 0.0 {
@@ -265,6 +371,27 @@ mod tests {
         assert_eq!(p2.precio("Documentales", 1_000_000_000, false, 1), 4.0);
         assert_eq!(p2.unidad("Peliculas"), 7.0);
         assert_eq!(p2.unidad("Musica"), -1.0);
+    }
+
+    #[test]
+    fn tramos_y_directorios() {
+        let p = Precios::default();
+        assert_eq!(p.por_tramos(1_000_000_000), 30.0);
+        assert_eq!(p.por_tramos(1_500_000_000), 40.0);
+        assert_eq!(p.por_tramos(2_000_000_000), 60.0);
+        assert_eq!(p.por_tramos(3_000_000_000), 65.0);
+        assert_eq!(p.por_tramos(8_000_000_000), 240.0);
+        let mut q = Precios::default();
+        q.reglas.push(ReglaDirectorio {
+            ruta: r"C:\Series\Mangas".into(),
+            precio: 5.0,
+            por_carpeta: false,
+        });
+        assert_eq!(q.regla_para(r"c:\series\mangas\cap1.mp4"), Some(0));
+        assert_eq!(q.regla_para(r"C:\Series\Otras\cap1.mp4"), None);
+        let guardado = Precios::desde_json(&q.a_json());
+        assert_eq!(guardado.reglas.len(), 1);
+        assert_eq!(guardado.reglas[0].precio, 5.0);
     }
 }
 

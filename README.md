@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.103)
+# Catálogo Rust (v0.3.104)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,23 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.104
+
+- **Continuar novelas y series**: en la ventana de capítulos se elige un USB,
+  la cantidad (5 por defecto) y se borran los capítulos ya copiados de ese
+  título para copiar los siguientes.
+- **Quitar y borrar carpetas**: tecla **Supr** sobre una portada abre el diálogo
+  para quitar del catálogo o borrar la carpeta completa del disco. Las carpetas
+  quitadas quedan excluidas de próximos escaneos (se pueden volver a incluir).
+- **Finalizadas / En transmisión**: botón en la ficha del título, insignia en la
+  portada y filtro de estado en el catálogo.
+- **Deudas**: en Clientes se muestran los **días sin pagar** desde el último abono
+  y también salen en el recibo.
+- **Precios por tramos de GB** (1 GB = 30 $, 1.5 GB = 40 $, 2 GB = 60 $,
+  3 GB = 65 $, editables) y **precios por directorio** (por archivo/capítulo o
+  una vez por carpeta), combinados con el precio base; la ventana USB muestra el
+  **total a pagar** del dispositivo.
 
 ## Novedades 0.3.103
 

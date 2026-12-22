@@ -1027,6 +1027,11 @@ struct App {
     nav_redo: Vec<(String, String, String, String)>,
     nav_ultimo: (String, String, String, String),
     lic_dias: Option<i64>,
+    estado_filtro: String,
+    borrar_item: Option<MediaItem>,
+    caps_continuar: usize,
+    caps_destino: Option<PathBuf>,
+    caps_msg: String,
 }
 
 impl App {
@@ -1545,6 +1550,11 @@ impl App {
             nav_redo: Vec::new(),
             nav_ultimo: (String::new(), "Todas".into(), "Todos".into(), "Todos".into()),
             lic_dias: dias_licencia(),
+            estado_filtro: "Todos".into(),
+            borrar_item: None,
+            caps_continuar: 5,
+            caps_destino: None,
+            caps_msg: String::new(),
         }
     }
 
@@ -1615,6 +1625,7 @@ impl App {
     ) {
         let Some(db) = &self.db else { return };
         let ruta_txt = ruta.display().to_string();
+        let _ = db.quitar_exclusion(&ruta_txt);
         let categoria = categoria_canonica(categoria);
         let genero = genero.map(str::trim).filter(|g| !g.is_empty());
         self.genero_nueva.clear();
@@ -2824,9 +2835,15 @@ impl eframe::App for App {
                     let en_categoria = self.categoria_filtro == "Todas"
                         || misma_categoria(&m.categoria, &self.categoria_filtro);
                     let en_nuevos = !self.solo_nuevos || es_novedad(m);
+                    let en_estado = match self.estado_filtro.as_str() {
+                        "finalizada" => m.finalizada,
+                        "transmision" => !m.finalizada && categoria_con_estado(&m.categoria),
+                        _ => true,
+                    };
                     (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
                         && en_categoria
                         && en_nuevos
+                        && en_estado
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -3007,6 +3024,27 @@ impl eframe::App for App {
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Estado:")
+                        .size(11.0)
+                        .color(paleta(tema_actual()).tenue),
+                );
+                if chip(ui, "Finalizadas", self.estado_filtro == "finalizada") {
+                    self.estado_filtro = if self.estado_filtro == "finalizada" {
+                        "Todos".into()
+                    } else {
+                        "finalizada".into()
+                    };
+                }
+                if chip(ui, "En transmisión", self.estado_filtro == "transmision") {
+                    self.estado_filtro = if self.estado_filtro == "transmision" {
+                        "Todos".into()
+                    } else {
+                        "transmision".into()
+                    };
+                }
+            });
             if let Some(cat) = cat_elegida {
                 self.categoria_filtro = cat;
                 self.solo_nuevos = false;
@@ -3101,6 +3139,7 @@ impl eframe::App for App {
                             self.genero_filtro = "Todos".into();
                             self.anio_filtro = "Todos".into();
                             self.solo_nuevos = false;
+                            self.estado_filtro = "Todos".into();
                         }
                     }
                 });
@@ -3295,6 +3334,9 @@ impl eframe::App for App {
         if self.mostrar_clientes {
             self.ventana_clientes(ctx);
         }
+        if self.borrar_item.is_some() {
+            self.ventana_borrar_item(ctx);
+        }
         if self.visor.is_some() {
             self.ventana_visor(ctx);
         }
@@ -3451,14 +3493,32 @@ impl App {
                             });
                         }
                     }
+                    let txt_estado = if item.finalizada {
+                        "Marcar en transmisión"
+                    } else {
+                        "Marcar como finalizada"
+                    };
+                    if pill(ui, txt_estado, false).clicked() {
+                        if let Some(db) = &self.db {
+                            let _ = db.set_finalizada(item.id, !item.finalizada);
+                        }
+                        self.recargar();
+                        self.visor = None;
+                        self.estado = if item.finalizada {
+                            "Marcada como en transmisión.".into()
+                        } else {
+                            "Marcada como finalizada.".into()
+                        };
+                    }
                     if pill(ui, "Quitar del catálogo", false).clicked() {
                         if let Some(db) = &self.db {
+                            let _ = db.excluir(&item.ruta);
                             let _ = db.borrar_media(item.id);
                         }
                         self.recargar();
                         self.visor = None;
                         self.estado =
-                            "Título quitado del catálogo (el archivo sigue en el disco).".into();
+                            "Título quitado del catálogo y excluido de próximos escaneos (el archivo sigue en el disco).".into();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -3602,6 +3662,246 @@ impl App {
         self.mostrar_duplicados = abierta && self.mostrar_duplicados;
     }
 
+    fn ventana_borrar_item(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let Some(item) = self.borrar_item.clone() else { return };
+        let mut abierta = true;
+        let mut quitar = false;
+        let mut borrar = false;
+        let raices = self
+            .db
+            .as_ref()
+            .and_then(|d| d.raices().ok())
+            .unwrap_or_default();
+        let es_dir = Path::new(&item.ruta).is_dir();
+        let seguro = es_dir && carpeta_borrable(&item.ruta, &raices);
+        egui::Window::new("Eliminar carpeta")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(&item.titulo)
+                        .strong()
+                        .size(14.0)
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(&item.ruta)
+                        .size(10.0)
+                        .color(p.tenue),
+                );
+                ui.add_space(8.0);
+                ui.label("¿Qué quieres hacer con esta carpeta?");
+                ui.add_space(6.0);
+                if boton_sec(ui, "Quitar del catálogo (no borra archivos)").clicked() {
+                    quitar = true;
+                }
+                if seguro {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Eliminar carpeta completa (videos y fotos)")
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(p.error),
+                        )
+                        .clicked()
+                    {
+                        borrar = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "Esto borra del disco todo el contenido de la carpeta y no se puede deshacer.",
+                        )
+                        .size(10.0)
+                        .color(p.error),
+                    );
+                } else if es_dir {
+                    ui.label(
+                        egui::RichText::new(
+                            "Por seguridad solo se pueden borrar carpetas dentro de una carpeta incluida del catálogo (no la raíz).",
+                        )
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Este título es un archivo suelto; no se borra desde aquí.",
+                        )
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                }
+                ui.add_space(8.0);
+                if boton_sec(ui, "Cancelar").clicked() {
+                    abierta = false;
+                }
+            });
+        if quitar {
+            if let Some(db) = &self.db {
+                let _ = db.excluir(&item.ruta);
+                let _ = db.borrar_media(item.id);
+            }
+            self.recargar();
+            self.visor = None;
+            self.estado = "Título quitado del catálogo y excluido de próximos escaneos.".into();
+            self.borrar_item = None;
+            return;
+        }
+        if borrar && seguro {
+            match std::fs::remove_dir_all(&item.ruta) {
+                Ok(_) => {
+                    if let Some(db) = &self.db {
+                        let _ = db.excluir(&item.ruta);
+                        let _ = db.borrar_media(item.id);
+                    }
+                    self.recargar();
+                    self.visor = None;
+                    self.estado = "Carpeta eliminada del disco y del catálogo.".into();
+                }
+                Err(e) => self.estado = format!("No se pudo eliminar la carpeta: {e}"),
+            }
+            self.borrar_item = None;
+            return;
+        }
+        if !abierta {
+            self.borrar_item = None;
+        }
+    }
+
+    /// Borra los capítulos ya copiados de este título en el USB y copia los
+    /// siguientes N capítulos (para continuar una novela o serie).
+    fn continuar_capitulos(&mut self, destino: PathBuf) {
+        if let Some(c) = &self.copia {
+            let e = c.lock().unwrap();
+            if e.activo && !e.terminado {
+                self.caps_msg = "Ya hay una copia en curso. Espera a que termine.".into();
+                return;
+            }
+        }
+        let Some(item) = self.caps_item.clone() else { return };
+        if self.capitulos.is_empty() {
+            self.caps_msg = "No hay capítulos para copiar.".into();
+            return;
+        }
+        let n = self.caps_continuar.max(1);
+        let nombre_carpeta = |ruta: &str| -> String {
+            let grupo = Path::new(ruta)
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| item.titulo.clone());
+            limpiar_nombre(&grupo)
+        };
+        let mut carpetas: Vec<PathBuf> = Vec::new();
+        for c in &self.capitulos {
+            let p = destino.join("Catalogo").join(nombre_carpeta(&c.ruta));
+            if !carpetas.iter().any(|x| x == &p) {
+                carpetas.push(p);
+            }
+        }
+        let nombre_cap = |ruta: &str| -> String {
+            Path::new(ruta)
+                .file_name()
+                .map(|s| limpiar_nombre(&s.to_string_lossy()).to_lowercase())
+                .unwrap_or_default()
+        };
+        let mut existentes: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for carpeta in &carpetas {
+            if let Ok(rd) = std::fs::read_dir(carpeta) {
+                for e in rd.flatten() {
+                    if e.path().is_file() {
+                        existentes.insert(limpiar_nombre(&e.file_name().to_string_lossy()).to_lowercase());
+                    }
+                }
+            }
+        }
+        let mut inicio = 0usize;
+        for (i, c) in self.capitulos.iter().enumerate() {
+            if existentes.contains(&nombre_cap(&c.ruta)) {
+                inicio = i + 1;
+            }
+        }
+        if inicio >= self.capitulos.len() {
+            self.caps_msg = "Ya están copiados todos los capítulos de este título.".into();
+            return;
+        }
+        let seleccion: Vec<Capitulo> = self.capitulos[inicio..]
+            .iter()
+            .take(n)
+            .cloned()
+            .collect();
+        let nombres_todos: std::collections::HashSet<String> = self
+            .capitulos
+            .iter()
+            .map(|c| nombre_cap(&c.ruta))
+            .collect();
+        for carpeta in &carpetas {
+            if let Ok(rd) = std::fs::read_dir(carpeta) {
+                for e in rd.flatten() {
+                    let ruta = e.path();
+                    if ruta.is_file()
+                        && nombres_todos.contains(
+                            &limpiar_nombre(&e.file_name().to_string_lossy()).to_lowercase(),
+                        )
+                    {
+                        let _ = std::fs::remove_file(&ruta);
+                    }
+                }
+            }
+        }
+        let total: i64 = seleccion.iter().map(|c| c.peso).sum();
+        let sinteticos: Vec<MediaItem> = seleccion
+            .iter()
+            .map(|c| MediaItem {
+                id: -1,
+                titulo: c.titulo.clone(),
+                ruta: c.ruta.clone(),
+                imagen: item.imagen.clone(),
+                categoria: item.categoria.clone(),
+                genero: item.genero.clone(),
+                anio: item.anio,
+                temporada: item.temporada,
+                subcategoria: item.subcategoria.clone().or_else(|| Some(item.titulo.clone())),
+                peso: c.peso,
+                sinopsis: String::new(),
+                elenco: String::new(),
+                meta_estado: 0,
+                agregado: 0.0,
+                nuevo: 0.0,
+                finalizada: false,
+            })
+            .collect();
+        let importe = self.precio_items(&sinteticos);
+        let pedido = Pedido {
+            id: 0,
+            usuario: "Continuar".into(),
+            capacidad: total,
+            total,
+            creado: ahora() as f64,
+            estado: "pendiente".into(),
+            copiado_en: 0.0,
+            items: seleccion
+                .iter()
+                .map(|c| PedidoItem {
+                    media_id: 0,
+                    titulo: c.titulo.clone(),
+                    ruta: c.ruta.clone(),
+                    peso: c.peso,
+                })
+                .collect(),
+        };
+        let tipo = if self.copia_conocido { "conocido" } else { "copia" };
+        self.caps_msg = format!(
+            "Borrando capítulos anteriores y copiando {} capítulo(s) más…",
+            seleccion.len()
+        );
+        empezar_copia(self, &pedido, destino, tipo, importe);
+        self.mostrar_capitulos = false;
+    }
+
     fn ventana_renombrar(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
         let Some(ren) = self.renombrar.clone() else { return };
@@ -3713,8 +4013,11 @@ impl App {
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
         let resp_tarjeta = resp_tarjeta.on_hover_text(
-            "Clic: abrir carpeta · Doble clic: abrir imagen/portada · Clic derecho: detalles, sinopsis y elenco",
+            "Clic: abrir carpeta · Doble clic: abrir imagen/portada · Clic derecho: detalles, sinopsis y elenco · Supr: quitar o borrar carpeta",
         );
+        if resp_tarjeta.hovered() && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            self.borrar_item = Some(item.clone());
+        }
         let marco = egui::Rect::from_center_size(
             egui::pos2(celda.center().x, celda.center().y),
             egui::vec2(ancho_carta, alto_total),
@@ -3777,6 +4080,26 @@ impl App {
             .rect_filled(r, 7.0, egui::Color32::from_black_alpha(150));
         ui.painter()
             .galley(r.center() - gal.size() * 0.5, gal, egui::Color32::WHITE);
+        if item.finalizada || categoria_con_estado(&item.categoria) {
+            let (txt, fondo) = if item.finalizada {
+                ("FINALIZADA", egui::Color32::from_rgb(22, 122, 82))
+            } else {
+                ("EN TRANSMISIÓN", egui::Color32::from_rgb(38, 42, 74))
+            };
+            let gal = ui.painter().layout_no_wrap(
+                txt.to_string(),
+                egui::FontId::proportional(8.5),
+                egui::Color32::WHITE,
+            );
+            let tam = gal.size() + egui::vec2(10.0, 5.0);
+            let r = egui::Rect::from_min_size(
+                egui::pos2(zona_img.right() - tam.x - 10.0, zona_img.top() + 10.0),
+                tam,
+            );
+            ui.painter().rect_filled(r, 7.0, fondo);
+            ui.painter()
+                .galley(r.center() - gal.size() * 0.5, gal, egui::Color32::WHITE);
+        }
         // El precio ya no se pinta sobre la portada.
 
         let pie = egui::Rect::from_min_max(
@@ -3863,6 +4186,8 @@ capitulos={}
             if caps.len() > 1 {
                 self.caps_item = Some(item.clone());
                 self.capitulos = caps;
+                self.caps_msg.clear();
+                self.caps_destino = None;
                 self.mostrar_capitulos = true;
                 return;
             }
@@ -3930,8 +4255,8 @@ capitulos={}
         n
     }
 
-    /// Precio de venta de un artículo según la configuración actual.
-    fn precio_item(&mut self, item: &MediaItem) -> f64 {
+    /// Precio base de un artículo (sin reglas por directorio).
+    fn precio_item_base(&mut self, item: &MediaItem) -> f64 {
         let es_capitulo = item.subcategoria.is_some();
         let caps = if !es_capitulo
             && self.precios.modo == Modo::Categoria
@@ -3945,6 +4270,40 @@ capitulos={}
             .precio(&item.categoria, item.peso, es_capitulo, caps)
     }
 
+    /// Precio de venta de un artículo (con reglas por directorio).
+    fn precio_item(&mut self, item: &MediaItem) -> f64 {
+        self.precio_items(std::slice::from_ref(item))
+    }
+
+    /// Precio total de una lista: reglas por directorio + tarifa base.
+    fn precio_items(&mut self, items: &[MediaItem]) -> f64 {
+        let mut total = 0.0;
+        let mut cobradas: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut bytes_base: i64 = 0;
+        let mut hay_base = false;
+        for item in items {
+            if let Some(i) = self.precios.regla_para(&item.ruta) {
+                let regla = &self.precios.reglas[i];
+                if regla.por_carpeta {
+                    if cobradas.insert(i) {
+                        total += regla.precio.max(0.0);
+                    }
+                } else {
+                    total += regla.precio.max(0.0);
+                }
+            } else if self.precios.modo == Modo::Tramos {
+                bytes_base += item.peso.max(0);
+                hay_base = true;
+            } else {
+                total += self.precio_item_base(item);
+            }
+        }
+        if hay_base {
+            total += self.precios.por_tramos(bytes_base);
+        }
+        total
+    }
+
     fn precio_texto_item(&mut self, item: &MediaItem) -> String {
         precios::dinero(self.precio_item(item))
     }
@@ -3952,33 +4311,66 @@ capitulos={}
     /// Importe total de "Mi lista".
     fn precio_lista(&mut self) -> f64 {
         let items: Vec<MediaItem> = self.cola.clone();
-        items.iter().map(|i| self.precio_item(i)).sum()
+        self.precio_items(&items)
     }
 
     /// Capital de un volumen copiado, al precio por GB configurado.
     fn precio_volumen(&self, bytes: i64) -> String {
-        let gb = bytes.max(0) as f64 / 1_000_000_000.0;
-        precios::dinero(gb * self.precios.por_gb.max(0.0))
+        precios::dinero(self.precio_gb_num(bytes))
     }
 
     /// Importe por volumen, en número.
     fn precio_gb_num(&self, bytes: i64) -> f64 {
-        (bytes.max(0) as f64 / 1_000_000_000.0) * self.precios.por_gb.max(0.0)
+        match self.precios.modo {
+            Modo::Tramos => self.precios.por_tramos(bytes),
+            _ => (bytes.max(0) as f64 / 1_000_000_000.0) * self.precios.por_gb.max(0.0),
+        }
     }
 
     /// Importe de un pedido: cada título se busca en el catálogo.
     fn importe_pedido(&mut self, p: &Pedido) -> f64 {
         let cat: Vec<MediaItem> = self.items.clone();
-        let mut total = 0.0;
+        let mut resueltos: Vec<MediaItem> = Vec::new();
+        let mut desconocidos: i64 = 0;
         for it in &p.items {
-            let m = cat.iter().find(|m| m.titulo == it.titulo).cloned();
-            total += match m {
-                Some(m) => self.precio_item(&m),
-                None => self.precio_gb_num(it.peso),
+            if let Some(m) = cat.iter().find(|m| m.titulo == it.titulo).cloned() {
+                resueltos.push(m);
+            } else if self.precios.regla_para(&it.ruta).is_some() {
+                resueltos.push(MediaItem {
+                    id: -1,
+                    titulo: it.titulo.clone(),
+                    ruta: it.ruta.clone(),
+                    imagen: None,
+                    categoria: String::new(),
+                    genero: String::new(),
+                    anio: None,
+                    temporada: None,
+                    subcategoria: None,
+                    peso: it.peso,
+                    sinopsis: String::new(),
+                    elenco: String::new(),
+                    meta_estado: 0,
+                    agregado: 0.0,
+                    nuevo: 0.0,
+                    finalizada: false,
+                });
+            } else {
+                desconocidos += it.peso;
+            }
+        }
+        let mut total = self.precio_items(&resueltos);
+        if desconocidos > 0 {
+            total += match self.precios.modo {
+                Modo::Tramos => self.precios.por_tramos(desconocidos),
+                Modo::Categoria => self.precio_gb_num(desconocidos),
+                Modo::Gb => self.precio_gb_num(desconocidos),
             };
         }
         if total <= 0.0 {
-            total = self.precio_gb_num(p.total);
+            total = match self.precios.modo {
+                Modo::Tramos => self.precios.por_tramos(p.total),
+                _ => self.precio_gb_num(p.total),
+            };
         }
         total
     }
@@ -4260,12 +4652,50 @@ capitulos={}
                 }
                 if let Some((id, ruta)) = quitar {
                     if let Some(db) = &self.db {
+                        let _ = db.excluir(&ruta);
                         let _ = db.borrar_raiz(id);
                         let n = db.borrar_media_de_ruta(&ruta).unwrap_or(0);
-                        self.estado =
-                            format!("Carpeta quitada: {} títulos fuera del catálogo.", n);
+                        self.estado = format!(
+                            "Carpeta quitada y excluida de próximos escaneos: {} títulos fuera del catálogo.",
+                            n
+                        );
                     }
                     self.recargar();
+                }
+                ui.separator();
+                ui.label("Carpetas excluidas (no vuelven a salir al escanear):");
+                if let Some(db) = &self.db {
+                    let excluidas = db.excluidas().unwrap_or_default();
+                    if excluidas.is_empty() {
+                        ui.label(
+                            egui::RichText::new("Ninguna.")
+                                .small()
+                                .color(t_tenue()),
+                        );
+                    } else {
+                        let mut volver: Option<String> = None;
+                        egui::ScrollArea::vertical()
+                            .max_height(120.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for e in &excluidas {
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Quitar exclusión").clicked() {
+                                            volver = Some(e.clone());
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(e)
+                                                .small()
+                                                .color(t_tenue()),
+                                        );
+                                    });
+                                }
+                            });
+                        if let Some(e) = volver {
+                            let _ = db.quitar_exclusion(&e);
+                            self.estado = "Exclusión quitada. Vuelve a escanear o añade la carpeta para incluirla.".into();
+                        }
+                    }
                 }
             });
         if cerrar {
@@ -7153,7 +7583,12 @@ capitulos={}
                                 .show(izq, |ui| {
                                     for c in self.clientes.clone() {
                                         let texto = if c.saldo > 0.0 {
-                                            format!("{} · debe {:.2} $", c.nombre, c.saldo)
+                                            let dias = if c.dias_sin_pagar > 0 {
+                                                format!(" · {} días sin pagar", c.dias_sin_pagar)
+                                            } else {
+                                                String::new()
+                                            };
+                                            format!("{} · debe {:.2} $ {}", c.nombre, c.saldo, dias)
                                         } else if c.saldo < 0.0 {
                                             format!("{} · a favor {:.2} $", c.nombre, -c.saldo)
                                         } else {
@@ -7217,6 +7652,18 @@ capitulos={}
                                         .strong()
                                         .color(col_saldo),
                                 );
+                                if c.saldo > 0.0 {
+                                    let txt_dias = if c.dias_sin_pagar > 0 {
+                                        format!("Lleva {} día(s) sin pagar.", c.dias_sin_pagar)
+                                    } else {
+                                        "Sin pagar desde hoy.".to_string()
+                                    };
+                                    der.label(
+                                        egui::RichText::new(txt_dias)
+                                            .size(11.0)
+                                            .color(p.aviso),
+                                    );
+                                }
                                 der.separator();
                                 der.label(
                                     egui::RichText::new("Nuevo movimiento")
@@ -8327,6 +8774,7 @@ capitulos={}
             .map(|i| i.titulo.clone())
             .unwrap_or_else(|| "Capítulos".to_string());
         let mut anadir: Option<Vec<Capitulo>> = None;
+        let mut continuar: Option<PathBuf> = None;
         egui::Window::new("Elegir capítulos")
             .title_bar(false)
             .resizable(true)
@@ -8448,6 +8896,65 @@ capitulos={}
                         abierta = false;
                     }
                 });
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Continuar la novela/serie en un USB")
+                        .size(11.5)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Borra los capítulos ya copiados de este título en el USB y copia los siguientes.",
+                    )
+                    .size(9.5)
+                    .color(p.tenue),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Capítulos a copiar:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.caps_continuar)
+                            .speed(1.0)
+                            .range(1..=200),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let discos = Disks::new_with_refreshed_list();
+                    for d in discos.list() {
+                        if d.total_space() == 0 {
+                            continue;
+                        }
+                        let elegido = self
+                            .caps_destino
+                            .as_ref()
+                            .map(|x| x == d.mount_point())
+                            .unwrap_or(false);
+                        let etiqueta = format!(
+                            "{}  ({})",
+                            d.mount_point().display(),
+                            fmt_bytes(d.available_space())
+                        );
+                        if boton_opcion(ui, &etiqueta, elegido) {
+                            self.caps_destino = Some(d.mount_point().to_path_buf());
+                        }
+                    }
+                });
+                if self.caps_destino.is_some() {
+                    let etiqueta = format!(
+                        "Borrar y copiar {} capítulos más",
+                        self.caps_continuar.max(1)
+                    );
+                    if boton_sec(ui, &etiqueta).clicked() {
+                        continuar = self.caps_destino.clone();
+                    }
+                }
+                if !self.caps_msg.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.caps_msg)
+                            .size(10.0)
+                            .color(p.aviso),
+                    );
+                }
             });
         if let Some(lista) = anadir {
             for c in lista {
@@ -8480,6 +8987,7 @@ capitulos={}
                         meta_estado: 0,
                         agregado: 0.0,
                         nuevo: 0.0,
+                        finalizada: false,
                     });
                 }
             }
@@ -8487,6 +8995,9 @@ capitulos={}
             self.mostrar_cola = true;
         }
         self.mostrar_capitulos = abierta;
+        if let Some(dest) = continuar {
+            self.continuar_capitulos(dest);
+        }
     }
 
     fn ventana_cola(&mut self, ctx: &egui::Context) {
@@ -9019,6 +9530,20 @@ capitulos={}
                     fmt_bytes(total_real),
                     pedido.items.len()
                 ));
+                let importe_previo = if self.pedido_sel.is_none() && !self.cola.is_empty() {
+                    self.precio_lista()
+                } else {
+                    self.importe_pedido(&pedido)
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Total a pagar por este dispositivo: {}",
+                        precios::dinero(importe_previo)
+                    ))
+                    .size(13.0)
+                    .strong()
+                    .color(paleta(tema_actual()).aviso),
+                );
                 ui.separator();
 
 
@@ -9522,13 +10047,13 @@ capitulos={}
                                 );
                                 ui.label(
                                     egui::RichText::new(
-                                        "Elige cómo cobras: por GB (como hasta ahora) o un precio fijo por cada categoría.",
+                                        "Elige cómo cobras: precio fijo por GB, precio por categoría o tramos de GB. También puedes poner un precio por directorio.",
                                     )
                                     .size(10.0)
                                     .color(p.tenue),
                                 );
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if boton_opcion(
                                         ui,
                                         "Precio fijo por GB",
@@ -9544,6 +10069,15 @@ capitulos={}
                                         self.precios.modo == Modo::Categoria,
                                     ) {
                                         self.precios.modo = Modo::Categoria;
+                                        cambio_precios = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if boton_opcion(
+                                        ui,
+                                        "Precio por tramos (GB)",
+                                        self.precios.modo == Modo::Tramos,
+                                    ) {
+                                        self.precios.modo = Modo::Tramos;
                                         cambio_precios = true;
                                     }
                                 });
@@ -9562,6 +10096,61 @@ capitulos={}
                                             "Ejemplo: una película de 1,4 GB cuesta {}",
                                             ejemplo
                                         ))
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                    );
+                                } else if self.precios.modo == Modo::Tramos {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Precio total según los GB que copie el dispositivo:",
+                                        )
+                                        .size(10.5)
+                                        .color(p.tenue),
+                                    );
+                                    let mut quitar_t: Option<usize> = None;
+                                    for (i, t) in self.precios.tramos.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Hasta:");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut t.hasta_gb)
+                                                        .speed(0.1)
+                                                        .range(0.1..=100_000.0)
+                                                        .suffix(" GB"),
+                                                )
+                                                .changed()
+                                            {
+                                                cambio_precios = true;
+                                            }
+                                            if campo_numero(ui, &mut t.precio) {
+                                                cambio_precios = true;
+                                            }
+                                            if boton_sec(ui, "✕")
+                                                .on_hover_text("Quitar este tramo")
+                                                .clicked()
+                                            {
+                                                quitar_t = Some(i);
+                                            }
+                                        });
+                                    }
+                                    if let Some(i) = quitar_t {
+                                        if i < self.precios.tramos.len() {
+                                            self.precios.tramos.remove(i);
+                                            cambio_precios = true;
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    if boton_sec(ui, "+ Añadir tramo").clicked() {
+                                        self.precios.tramos.push(precios::TramoGb {
+                                            hasta_gb: 4.0,
+                                            precio: 80.0,
+                                        });
+                                        cambio_precios = true;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Ejemplo: 1 GB = 30 $, 1.5 GB = 40 $, 2 GB = 60 $, 3 GB = 65 $. Si copia más GB que el último tramo se usa la tarifa del primer tramo por cada GB (8 GB = 240 $).",
+                                        )
                                         .size(10.0)
                                         .color(p.tenue),
                                     );
@@ -9630,6 +10219,70 @@ capitulos={}
                                         .color(p.tenue),
                                     );
                                 }
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Precios por directorio (opcional)")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Cobra una carpeta o directorio a un precio propio. Se suma a lo copiado por GB o por categoría y se aplica la regla más específica.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                let mut quitar_r: Option<usize> = None;
+                                for (i, reg) in self.precios.reglas.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        if campo_texto(ui, &mut reg.ruta, 280.0, "Ruta del directorio")
+                                            .changed()
+                                        {
+                                            cambio_precios = true;
+                                        }
+                                        if campo_numero(ui, &mut reg.precio) {
+                                            cambio_precios = true;
+                                        }
+                                        if ui
+                                            .checkbox(&mut reg.por_carpeta, "Por carpeta")
+                                            .on_hover_text("Marcado: cobra una sola vez por carpeta. Desmarcado: cobra por cada archivo o capítulo.")
+                                            .changed()
+                                        {
+                                            cambio_precios = true;
+                                        }
+                                        if boton_sec(ui, "✕")
+                                            .on_hover_text("Quitar esta regla")
+                                            .clicked()
+                                        {
+                                            quitar_r = Some(i);
+                                        }
+                                    });
+                                }
+                                if let Some(i) = quitar_r {
+                                    if i < self.precios.reglas.len() {
+                                        self.precios.reglas.remove(i);
+                                        cambio_precios = true;
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "+ Añadir directorio").clicked() {
+                                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                            self.precios.reglas.push(precios::ReglaDirectorio {
+                                                ruta: dir.display().to_string(),
+                                                precio: 10.0,
+                                                por_carpeta: true,
+                                            });
+                                            cambio_precios = true;
+                                        }
+                                    }
+                                    ui.label(
+                                        egui::RichText::new("Ejemplo: series mangas a 5 $ por capítulo, o videos musicales a 100 $ por carpeta.")
+                                            .size(10.0)
+                                            .color(p.tenue),
+                                    );
+                                });
                                 ui.horizontal(|ui| {
                                     if boton_sec(ui, "Restablecer precios").clicked() {
                                         let modo = self.precios.modo;
@@ -11383,6 +12036,9 @@ fn texto_recibo_cliente(
         s.push_str("--------------------------------\n");
         if cliente.saldo > 0.0 {
             s.push_str(&format!("Saldo pendiente: {:.2} $\n", cliente.saldo));
+            if cliente.dias_sin_pagar > 0 {
+                s.push_str(&format!("Días sin pagar: {}\n", cliente.dias_sin_pagar));
+            }
         } else if cliente.saldo < 0.0 {
             s.push_str(&format!("Saldo a favor: {:.2} $\n", -cliente.saldo));
         } else {
@@ -11397,6 +12053,9 @@ fn texto_recibo_cliente(
         s.push_str(&format!("Fecha: {}\n", fecha_corta(chrono::Local::now().timestamp() as f64)));
         if cliente.saldo > 0.0 {
             s.push_str(&format!("Saldo pendiente: {:.2} $\n", cliente.saldo));
+            if cliente.dias_sin_pagar > 0 {
+                s.push_str(&format!("Días sin pagar: {}\n", cliente.dias_sin_pagar));
+            }
         } else if cliente.saldo < 0.0 {
             s.push_str(&format!("Saldo a favor: {:.2} $\n", -cliente.saldo));
         } else {
@@ -11901,6 +12560,36 @@ fn espacio_libre(dir: &Path) -> u64 {
         }
     }
     0
+}
+
+/// Categorías que se pueden marcar como finalizadas o en transmisión.
+fn categoria_con_estado(categoria: &str) -> bool {
+    let c = categoria.trim().to_lowercase();
+    c.starts_with("serie")
+        || c.starts_with("anime")
+        || c.starts_with("animad")
+        || c.starts_with("novel")
+        || c.starts_with("show")
+        || c.starts_with("reality")
+}
+
+/// true si la carpeta está dentro de una raíz del catálogo y no es la raíz.
+fn carpeta_borrable(ruta: &str, raices: &[catalogo_core::db::Root]) -> bool {
+    let p = Path::new(ruta);
+    if !p.is_dir() {
+        return false;
+    }
+    let r = normalizar_ruta(ruta)
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
+    raices.iter().any(|root| {
+        let b = normalizar_ruta(&root.ruta)
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        !b.is_empty()
+            && r != b
+            && (r.starts_with(&format!("{}\\", b)) || r.starts_with(&format!("{}/", b)))
+    })
 }
 
 fn fmt_bytes(n: u64) -> String {

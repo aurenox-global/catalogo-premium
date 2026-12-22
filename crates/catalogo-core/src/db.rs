@@ -21,6 +21,8 @@ pub struct MediaItem {
     pub agregado: f64,
     /// Marca de novedad puesta por el escaneo automático (0 = no es nuevo).
     pub nuevo: f64,
+    /// 1 = finalizada, 0 = en transmisión (por defecto).
+    pub finalizada: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,8 @@ pub struct Cliente {
     pub ultima: f64,
     pub saldo: f64,
     pub movimientos: i64,
+    /// Días que lleva con saldo pendiente desde el último abono.
+    pub dias_sin_pagar: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -218,7 +222,8 @@ impl Db {
                 sinopsis TEXT DEFAULT '',
                 elenco TEXT DEFAULT '',
                 meta_estado INTEGER DEFAULT 0,
-                meta_buscado REAL DEFAULT 0
+                meta_buscado REAL DEFAULT 0,
+                finalizada INTEGER DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS raices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -325,7 +330,11 @@ impl Db {
                 monto REAL DEFAULT 0,
                 nota TEXT DEFAULT ''
             );
-            CREATE INDEX IF NOT EXISTS idx_mov_cliente ON movimientos_cliente(cliente_id);",
+            CREATE INDEX IF NOT EXISTS idx_mov_cliente ON movimientos_cliente(cliente_id);
+            CREATE TABLE IF NOT EXISTS excluidas (
+                ruta TEXT PRIMARY KEY,
+                agregado REAL DEFAULT 0
+            );",
         );
         let columnas = [
             ("peso", "INTEGER DEFAULT 0"),
@@ -334,6 +343,7 @@ impl Db {
             ("meta_estado", "INTEGER DEFAULT 0"),
             ("meta_buscado", "REAL DEFAULT 0"),
             ("nuevo", "REAL DEFAULT 0"),
+            ("finalizada", "INTEGER DEFAULT 0"),
         ];
         let existentes: Vec<String> = self
             .conn
@@ -457,12 +467,13 @@ impl Db {
             meta_estado: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
             agregado: row.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
             nuevo: row.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+            finalizada: row.get::<_, Option<i64>>(15)?.unwrap_or(0) != 0,
         })
     }
 
     pub fn media(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado, nuevo
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado, nuevo, finalizada
              FROM media ORDER BY titulo COLLATE NOCASE",
         )?;
         let items = stmt
@@ -514,6 +525,42 @@ impl Db {
     pub fn borrar_media(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM media WHERE id = ?", params![id])?;
         Ok(())
+    }
+
+    /// Marca un título como finalizado o en transmisión.
+    pub fn set_finalizada(&self, id: i64, finalizada: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media SET finalizada = ? WHERE id = ?",
+            params![if finalizada { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+
+    /// Guarda una carpeta para que el escaneo no la vuelva a añadir.
+    pub fn excluir(&self, ruta: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO excluidas (ruta, agregado) VALUES (?,?)",
+            params![ruta.trim(), now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn quitar_exclusion(&self, ruta: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM excluidas WHERE lower(ruta) = lower(?)",
+            params![ruta.trim()],
+        )?;
+        Ok(())
+    }
+
+    pub fn excluidas(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT ruta FROM excluidas ORDER BY ruta COLLATE NOCASE")?;
+        let filas = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
     }
 
     /// Guarda una conexión de teléfono. Cuenta una vez por sesión (60 s).
@@ -1115,7 +1162,11 @@ impl Db {
                     COALESCE(c.creado,0), COALESCE(c.ultima,0),
                     CAST(COALESCE((SELECT SUM(CASE WHEN m.tipo = 'abono' THEN -m.monto ELSE m.monto END)
                         FROM movimientos_cliente m WHERE m.cliente_id = c.id), 0) AS REAL),
-                    (SELECT COUNT(*) FROM movimientos_cliente m WHERE m.cliente_id = c.id)
+                    (SELECT COUNT(*) FROM movimientos_cliente m WHERE m.cliente_id = c.id),
+                    CAST(COALESCE((SELECT MIN(m.fecha) FROM movimientos_cliente m
+                        WHERE m.cliente_id = c.id AND m.tipo = 'fiado'
+                        AND m.fecha > COALESCE((SELECT MAX(a.fecha) FROM movimientos_cliente a
+                            WHERE a.cliente_id = c.id AND a.tipo = 'abono'), 0)), 0) AS REAL)
              FROM clientes c
              ORDER BY CASE WHEN (SELECT COALESCE(SUM(CASE WHEN m.tipo = 'abono' THEN -m.monto ELSE m.monto END), 0)
                         FROM movimientos_cliente m WHERE m.cliente_id = c.id) > 0 THEN 0 ELSE 1 END,
@@ -1132,6 +1183,15 @@ impl Db {
                     ultima: r.get(5)?,
                     saldo: r.get(6)?,
                     movimientos: r.get(7)?,
+                    dias_sin_pagar: {
+                        let inicio: f64 = r.get(8)?;
+                        let saldo: f64 = r.get(6)?;
+                        if saldo > 0.0 && inicio > 0.0 {
+                            ((now() - inicio) / 86_400.0).max(0.0) as i64
+                        } else {
+                            0
+                        }
+                    },
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

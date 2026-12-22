@@ -49,9 +49,13 @@ pub fn scan_dir_cfg(
     // todos los títulos de esa carpeta (p. ej. toda la carpeta es "Terror").
     let genero_fijo = genero_defecto.map(str::trim).filter(|g| !g.is_empty());
     let genero_defecto = genero_fijo.unwrap_or(genero_por_defecto);
+    let excluidas: Vec<String> = db.excluidas().unwrap_or_default();
+    if ruta_excluida(raiz, &excluidas) {
+        return Ok(stats);
+    }
 
     for carpeta in walkdir(raiz) {
-        if !carpeta.is_dir() {
+        if !carpeta.is_dir() || ruta_excluida(&carpeta, &excluidas) {
             continue;
         }
         let videos: Vec<String> = std::fs::read_dir(&carpeta)
@@ -86,6 +90,9 @@ pub fn scan_dir_cfg(
         if carpeta == raiz && videos.len() > 1 {
             for archivo in &videos {
                 let ruta_archivo = carpeta.join(archivo);
+                if ruta_excluida(&ruta_archivo, &excluidas) {
+                    continue;
+                }
                 let ruta_txt = ruta_archivo.display().to_string();
                 let stem = Path::new(archivo)
                     .file_stem()
@@ -313,6 +320,22 @@ pub fn previsualizar_scan(db: &Db, raiz: &Path) -> Result<PreviewScan> {
         });
     }
     Ok(out)
+}
+
+/// true si la ruta está dentro de alguna carpeta excluida por el usuario.
+fn ruta_excluida(ruta: &Path, excluidas: &[String]) -> bool {
+    let r = normalizar_ruta(&ruta.display().to_string())
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
+    excluidas.iter().any(|e| {
+        let e = normalizar_ruta(e.trim())
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        if e.is_empty() {
+            return false;
+        }
+        r == e || r.starts_with(&format!("{}\\", e)) || r.starts_with(&format!("{}/", e))
+    })
 }
 
 /// Corrige rutas de Windows con barras duplicadas (C:\\\\Users -> C:\\Users).
