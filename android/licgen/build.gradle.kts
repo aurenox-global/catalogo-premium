@@ -34,8 +34,8 @@ android {
         applicationId = "com.yoanpc.licgen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 108
-        versionName = "0.3.97"
+        versionCode = 109
+        versionName = "0.3.98"
         buildConfigField("String", "LICENSE_PUBKEY", "\"" + clavePublica + "\"")
     }
 

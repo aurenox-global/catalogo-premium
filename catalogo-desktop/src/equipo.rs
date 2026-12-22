@@ -19,6 +19,14 @@ pub struct Evento {
     pub epoch: i64,
     pub tipo: String,
     pub detalle: String,
+    #[serde(default)]
+    pub huella: String,
+    #[serde(default)]
+    pub nombre: String,
+    #[serde(default)]
+    pub dispositivo_tipo: String,
+    #[serde(default)]
+    pub capacidad: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +51,15 @@ fn carpeta() -> PathBuf {
 
 pub fn ruta() -> PathBuf {
     carpeta().join("equipo.jsonl")
+}
+
+pub fn ruta_wifi_activos() -> PathBuf {
+    carpeta().join("burbuja_wifi.txt")
+}
+
+/// Escribe cuántos dispositivos WiFi hay activos para la burbuja flotante.
+pub fn escribir_wifi_activos(n: usize) {
+    let _ = std::fs::write(ruta_wifi_activos(), n.to_string());
 }
 
 fn fecha_de_epoch(epoch: i64) -> String {
@@ -115,6 +132,10 @@ pub fn registrar(tipo: &str, detalle: &str) -> Evento {
         epoch,
         tipo: tipo.to_string(),
         detalle: detalle.to_string(),
+        huella: String::new(),
+        nombre: String::new(),
+        dispositivo_tipo: String::new(),
+        capacidad: 0,
     };
     if let Ok(linea) = serde_json::to_string(&ev) {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -195,6 +216,10 @@ pub fn registrar_encendido_si_nuevo() -> Option<Evento> {
         epoch: actual,
         tipo: "encendido".to_string(),
         detalle: "PC encendido (detectado por la app)".to_string(),
+        huella: String::new(),
+        nombre: String::new(),
+        dispositivo_tipo: String::new(),
+        capacidad: 0,
     };
     if let Ok(linea) = serde_json::to_string(&ev) {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -206,6 +231,178 @@ pub fn registrar_encendido_si_nuevo() -> Option<Evento> {
         }
     }
     Some(ev)
+}
+
+/// Info de un dispositivo para asociarla a copias y a la BD.
+#[derive(Clone, Debug)]
+pub struct InfoDispositivo {
+    pub huella: String,
+    pub nombre: String,
+    pub tipo: String,
+    pub capacidad: i64,
+}
+
+/// Dispositivo correspondiente a una ruta destino (USB, disco externo...).
+pub fn dispositivo_desde_ruta(ruta: &std::path::Path) -> Option<InfoDispositivo> {
+    let raiz_txt = ruta
+        .components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .unwrap_or_default();
+    if raiz_txt.is_empty() {
+        return None;
+    }
+    let letra = raiz_txt.trim_end_matches('\\').to_string();
+    let mut nombre = letra.clone();
+    let mut total = 0u64;
+    let mut extraible = false;
+    for u in crate::usb::unidades() {
+        let l = u.letra.trim().trim_end_matches('\\').to_string();
+        if l.eq_ignore_ascii_case(&letra) {
+            if !u.etiqueta.trim().is_empty() {
+                nombre = u.etiqueta.trim().to_string();
+            }
+            total = u.total;
+            extraible = u.extraible;
+            break;
+        }
+    }
+    let serial = serial_volumen(&letra).unwrap_or(0);
+    let huella = if serial != 0 {
+        format!("vol:{}:{:X}", letra.to_uppercase(), serial)
+    } else {
+        format!("vol:{}:{}", letra.to_uppercase(), total)
+    };
+    Some(InfoDispositivo {
+        huella,
+        nombre,
+        tipo: if extraible { "USB".into() } else { "Unidad".into() },
+        capacidad: total as i64,
+    })
+}
+
+pub fn dispositivo_desde_telefono(nombre: &str, clave: &str) -> InfoDispositivo {
+    InfoDispositivo {
+        huella: format!("telefono:{}", clave.to_lowercase()),
+        nombre: nombre.to_string(),
+        tipo: "Teléfono USB".into(),
+        capacidad: 0,
+    }
+}
+
+/// Busca o crea el dispositivo en la BD y devuelve la referencia para la copia.
+pub fn resolver_dispositivo(
+    db: &catalogo_core::db::Db,
+    info: &InfoDispositivo,
+) -> Option<catalogo_core::db::DispositivoCopia> {
+    let id = db
+        .asegurar_dispositivo_hw(&info.huella, &info.nombre, &info.tipo, info.capacidad)
+        .ok()?;
+    let conocido = db
+        .dispositivo_por_huella(&info.huella)
+        .ok()
+        .flatten()
+        .map(|d| d.conocido)
+        .unwrap_or(false);
+    Some(catalogo_core::db::DispositivoCopia {
+        id,
+        huella: info.huella.clone(),
+        nombre: info.nombre.clone(),
+        tipo: info.tipo.clone(),
+        conocido,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn serial_volumen(letra: &str) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetVolumeInformationW(
+            raiz: *const u16,
+            nombre: *mut u16,
+            tam: u32,
+            serial: *mut u32,
+            max_len: *mut u32,
+            flags: *mut u32,
+            sistema: *mut u16,
+            tam_sis: u32,
+        ) -> i32;
+    }
+    let raiz = if letra.ends_with('\\') {
+        letra.to_string()
+    } else {
+        format!("{}\\", letra)
+    };
+    let wide: Vec<u16> = std::ffi::OsStr::new(&raiz)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut serial: u32 = 0;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 && serial != 0 { Some(serial) } else { None }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn serial_volumen(_letra: &str) -> Option<u32> {
+    None
+}
+
+fn info_unidad(u: &crate::usb::Unidad) -> InfoDispositivo {
+    let letra = u.letra.trim().trim_end_matches('\\').to_string();
+    let nombre = if u.etiqueta.trim().is_empty() {
+        letra.clone()
+    } else {
+        u.etiqueta.trim().to_string()
+    };
+    let serial = serial_volumen(&letra).unwrap_or(0);
+    let huella = if serial != 0 {
+        format!("vol:{}:{:X}", letra.to_uppercase(), serial)
+    } else {
+        format!("vol:{}:{}", letra.to_uppercase(), u.total)
+    };
+    InfoDispositivo {
+        huella,
+        nombre,
+        tipo: if u.extraible { "USB".into() } else { "Unidad".into() },
+        capacidad: u.total as i64,
+    }
+}
+
+pub fn registrar_dispositivo(conectado: bool, info: &InfoDispositivo, detalle: &str) -> Evento {
+    let epoch = chrono::Local::now().timestamp();
+    let ev = Evento {
+        fecha: fecha_de_epoch(epoch),
+        epoch,
+        tipo: if conectado { "dispositivo_conectado" } else { "dispositivo_desconectado" }.to_string(),
+        detalle: detalle.to_string(),
+        huella: info.huella.clone(),
+        nombre: info.nombre.clone(),
+        dispositivo_tipo: info.tipo.clone(),
+        capacidad: info.capacidad.max(0) as u64,
+    };
+    if let Ok(linea) = serde_json::to_string(&ev) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ruta())
+        {
+            let _ = writeln!(f, "{}", linea);
+            let _ = f.flush();
+        }
+    }
+    ev
 }
 
 fn descripcion_unidad(u: &crate::usb::Unidad) -> String {
@@ -229,32 +426,56 @@ fn enviar(tx: &Sender<Evento>, ev: Evento) {
     let _ = tx.send(ev);
 }
 
+/// Lanza el ayudante ligero de la burbuja flotante si está junto al ejecutable.
+pub fn iniciar_burbuja() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(dir) = exe.parent() else { return };
+    let (principal, alterno) = if cfg!(target_pointer_width = "64") {
+        ("CatalogoBurbuja.exe", "CatalogoBurbuja32.exe")
+    } else {
+        ("CatalogoBurbuja32.exe", "CatalogoBurbuja.exe")
+    };
+    let mut ruta = dir.join(principal);
+    if !ruta.is_file() {
+        ruta = dir.join(alterno);
+    }
+    if ruta.is_file() {
+        let _ = std::process::Command::new(ruta).current_dir(dir).spawn();
+    }
+}
+
 /// Monitor en segundo plano: unidades cada 2 s y dispositivos USB al instante.
 pub fn iniciar_monitor(tx: Sender<Evento>) {
     // Unidades / discos: sondeo ligero cada 2 s.
     let tx_unidades = tx.clone();
     std::thread::spawn(move || {
-        let mut previos: HashMap<String, String> = HashMap::new();
+        let mut previos: HashMap<String, (InfoDispositivo, String)> = HashMap::new();
         for u in crate::usb::unidades() {
             let letra = u.letra.trim().trim_end_matches('\\').to_string();
-            previos.insert(letra, descripcion_unidad(&u));
+            if crate::usb::es_unidad_sistema(&letra) {
+                continue;
+            }
+            previos.insert(letra, (info_unidad(&u), descripcion_unidad(&u)));
         }
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let mut mapa: HashMap<String, String> = HashMap::new();
+            let mut mapa: HashMap<String, (InfoDispositivo, String)> = HashMap::new();
             for u in crate::usb::unidades() {
                 let letra = u.letra.trim().trim_end_matches('\\').to_string();
-                mapa.insert(letra, descripcion_unidad(&u));
+                if crate::usb::es_unidad_sistema(&letra) {
+                    continue;
+                }
+                mapa.insert(letra, (info_unidad(&u), descripcion_unidad(&u)));
             }
-            for (letra, detalle) in &mapa {
+            for (letra, (info, detalle)) in &mapa {
                 if !previos.contains_key(letra) {
-                    let ev = registrar("dispositivo_conectado", &format!("Unidad {}", detalle));
+                    let ev = registrar_dispositivo(true, info, &format!("Unidad {}", detalle));
                     enviar(&tx_unidades, ev);
                 }
             }
-            for (letra, detalle) in &previos {
+            for (letra, (info, detalle)) in &previos {
                 if !mapa.contains_key(letra) {
-                    let ev = registrar("dispositivo_desconectado", &format!("Unidad {}", detalle));
+                    let ev = registrar_dispositivo(false, info, &format!("Unidad {}", detalle));
                     enviar(&tx_unidades, ev);
                 }
             }
@@ -406,7 +627,7 @@ mod monitor_usb {
     }
 
     static TX: OnceLock<Mutex<Option<Sender<Evento>>>> = OnceLock::new();
-    static ACTIVOS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    static ACTIVOS: OnceLock<Mutex<HashMap<String, super::InfoDispositivo>>> = OnceLock::new();
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s)
@@ -515,13 +736,28 @@ mod monitor_usb {
         let tx = TX.get_or_init(|| Mutex::new(None));
         if llegada {
             let nombre = nombre_amigable(&path);
+            let tipo_disp = if path.to_lowercase().contains("wpd") || path.to_lowercase().contains("e6327cad") {
+                "Teléfono USB"
+            } else {
+                "USB"
+            };
+            let info = super::InfoDispositivo {
+                huella: path.clone(),
+                nombre: nombre.clone(),
+                tipo: tipo_disp.to_string(),
+                capacidad: 0,
+            };
             let mut map = activos.lock().unwrap();
             if map.contains_key(&path) {
                 return;
             }
-            map.insert(path, nombre.clone());
+            map.insert(path, info.clone());
             drop(map);
-            let ev = registrar("dispositivo_conectado", &format!("USB: {}", nombre));
+            let ev = super::registrar_dispositivo(
+                true,
+                &info,
+                &format!("{}: {}", info.tipo, nombre),
+            );
             if let Ok(guard) = tx.lock() {
                 if let Some(t) = guard.as_ref() {
                     super::enviar(t, ev);
@@ -529,11 +765,15 @@ mod monitor_usb {
             }
         } else {
             let mut map = activos.lock().unwrap();
-            let Some(nombre) = map.remove(&path) else {
+            let Some(info) = map.remove(&path) else {
                 return;
             };
             drop(map);
-            let ev = registrar("dispositivo_desconectado", &format!("USB: {}", nombre));
+            let ev = super::registrar_dispositivo(
+                false,
+                &info,
+                &format!("{}: {}", info.tipo, info.nombre),
+            );
             if let Ok(guard) = tx.lock() {
                 if let Some(t) = guard.as_ref() {
                     super::enviar(t, ev);
@@ -741,6 +981,10 @@ fn evento_windows(epoch: i64, id: u32, proveedor: &str, mensaje: &str) -> Evento
         epoch,
         tipo: tipo.to_string(),
         detalle,
+        huella: String::new(),
+        nombre: String::new(),
+        dispositivo_tipo: String::new(),
+        capacidad: 0,
     }
 }
 

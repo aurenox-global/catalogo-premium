@@ -65,6 +65,71 @@ pub struct Copia {
 }
 
 #[derive(Debug, Clone)]
+pub struct DispositivoHw {
+    pub id: i64,
+    pub huella: String,
+    pub nombre: String,
+    pub alias: String,
+    pub tipo: String,
+    pub capacidad: i64,
+    pub primera: f64,
+    pub ultima: f64,
+    pub veces: i64,
+    pub copias: i64,
+    pub bytes: i64,
+    pub importe: f64,
+    pub conocido: bool,
+    pub bloqueado: bool,
+    pub ultima_copia: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DispositivoCopia {
+    pub id: i64,
+    pub huella: String,
+    pub nombre: String,
+    pub tipo: String,
+    pub conocido: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatsResumen {
+    pub copias: i64,
+    pub normales: i64,
+    pub conocidas: i64,
+    pub bytes: i64,
+    pub importe: f64,
+    pub dispositivos: i64,
+    pub dias_activos: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatsDia {
+    pub fecha: String,
+    pub normales: i64,
+    pub conocidas: i64,
+    pub bytes: i64,
+    pub dispositivos: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatsHora {
+    pub hora: i64,
+    pub normales: i64,
+    pub conocidas: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TopDispositivo {
+    pub nombre: String,
+    pub tipo: String,
+    pub copias: i64,
+    pub bytes: i64,
+    pub importe: f64,
+    pub conocido: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct Pedido {
     pub id: i64,
     pub usuario: String,
@@ -192,6 +257,38 @@ impl Db {
                 ultima REAL DEFAULT 0
             );",
         );
+        let _ = self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dispositivos_hw (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                huella TEXT UNIQUE,
+                nombre TEXT DEFAULT '',
+                alias TEXT DEFAULT '',
+                tipo TEXT DEFAULT '',
+                capacidad INTEGER DEFAULT 0,
+                primera REAL DEFAULT 0,
+                ultima REAL DEFAULT 0,
+                veces INTEGER DEFAULT 0,
+                copias INTEGER DEFAULT 0,
+                bytes INTEGER DEFAULT 0,
+                importe REAL DEFAULT 0,
+                conocido INTEGER DEFAULT 0,
+                bloqueado INTEGER DEFAULT 0,
+                ultima_copia REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS eventos_dispositivo (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                epoch REAL DEFAULT 0,
+                huella TEXT DEFAULT '',
+                nombre TEXT DEFAULT '',
+                tipo TEXT DEFAULT '',
+                evento TEXT DEFAULT '',
+                detalle TEXT DEFAULT '',
+                UNIQUE(epoch, huella, evento)
+            );
+            CREATE INDEX IF NOT EXISTS idx_copias_fecha ON copias(fecha);
+            CREATE INDEX IF NOT EXISTS idx_copias_dispositivo ON copias(dispositivo_id);
+            CREATE INDEX IF NOT EXISTS idx_eventos_dispositivo_epoch ON eventos_dispositivo(epoch);",
+        );
         let columnas = [
             ("peso", "INTEGER DEFAULT 0"),
             ("sinopsis", "TEXT DEFAULT ''"),
@@ -224,6 +321,18 @@ impl Db {
         if !cols_cop.is_empty() && !cols_cop.iter().any(|c| c == "tipo") {
             self.conn
                 .execute("ALTER TABLE copias ADD COLUMN tipo TEXT DEFAULT 'copia'", [])?;
+        }
+        for (nombre, tipo) in [
+            ("dispositivo_id", "INTEGER DEFAULT 0"),
+            ("dispositivo_nombre", "TEXT DEFAULT ''"),
+            ("dispositivo_tipo", "TEXT DEFAULT ''"),
+            ("dispositivo_huella", "TEXT DEFAULT ''"),
+            ("conocido", "INTEGER DEFAULT 0"),
+        ] {
+            if !cols_cop.iter().any(|c| c == nombre) {
+                self.conn
+                    .execute(&format!("ALTER TABLE copias ADD COLUMN {} {}", nombre, tipo), [])?;
+            }
         }
         if !cols_ped.iter().any(|c| c == "copiado_en") {
             self.conn
@@ -395,6 +504,166 @@ impl Db {
                 "INSERT INTO dispositivos (huella, marca, modelo, user_agent, ip, veces, primera, ultima)
                  VALUES (?,?,?,?,?,1,?,?)",
                 params![huella, marca, modelo, user_agent, ip, ahora, ahora],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Crea o actualiza un dispositivo hardware (USB, teléfono, WiFi) y devuelve su id.
+    pub fn asegurar_dispositivo_hw(
+        &self,
+        huella: &str,
+        nombre: &str,
+        tipo_disp: &str,
+        capacidad: i64,
+    ) -> Result<i64> {
+        let ahora = now();
+        if let Ok(id) = self.conn.query_row(
+            "SELECT id FROM dispositivos_hw WHERE huella = ?",
+            params![huella],
+            |r| r.get::<_, i64>(0),
+        ) {
+            let _ = self.conn.execute(
+                "UPDATE dispositivos_hw SET
+                    nombre = CASE WHEN ? <> '' THEN ? ELSE nombre END,
+                    tipo = CASE WHEN ? <> '' THEN ? ELSE tipo END,
+                    capacidad = CASE WHEN ? > 0 THEN ? ELSE capacidad END,
+                    ultima = CASE WHEN ultima = 0 THEN ? ELSE ultima END
+                 WHERE id = ?",
+                params![nombre, nombre, tipo_disp, tipo_disp, capacidad, capacidad, ahora, id],
+            );
+            return Ok(id);
+        }
+        let _ = self.conn.execute(
+            "INSERT OR IGNORE INTO dispositivos_hw (huella, nombre, tipo, capacidad, primera, ultima, veces)
+             VALUES (?,?,?,?,?,?,0)",
+            params![huella, nombre, tipo_disp, capacidad, ahora, ahora],
+        );
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM dispositivos_hw WHERE huella = ?",
+            params![huella],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// Registra un evento de conexión/desconexión. Devuelve (id, era_nuevo).
+    #[allow(clippy::too_many_arguments)]
+    pub fn registrar_evento_hw(
+        &self,
+        epoch: f64,
+        huella: &str,
+        nombre: &str,
+        tipo_disp: &str,
+        evento: &str,
+        detalle: &str,
+        capacidad: i64,
+    ) -> Result<(i64, bool)> {
+        let existia = self
+            .conn
+            .query_row(
+                "SELECT id FROM dispositivos_hw WHERE huella = ?",
+                params![huella],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok();
+        let nuevo = existia.is_none();
+        let id = match existia {
+            Some(id) => id,
+            None => self.asegurar_dispositivo_hw(huella, nombre, tipo_disp, capacidad)?,
+        };
+        let insertado = self.conn.execute(
+            "INSERT OR IGNORE INTO eventos_dispositivo (epoch, huella, nombre, tipo, evento, detalle)
+             VALUES (?,?,?,?,?,?)",
+            params![epoch, huella, nombre, tipo_disp, evento, detalle],
+        )?;
+        if insertado > 0 {
+            self.conn.execute(
+                "UPDATE dispositivos_hw SET
+                    ultima = MAX(ultima, ?),
+                    veces = veces + CASE WHEN ? = 'conectado' THEN 1 ELSE 0 END,
+                    nombre = CASE WHEN ? <> '' THEN ? ELSE nombre END,
+                    tipo = CASE WHEN ? <> '' THEN ? ELSE tipo END,
+                    capacidad = CASE WHEN ? > 0 THEN ? ELSE capacidad END
+                 WHERE id = ?",
+                params![
+                    epoch,
+                    evento,
+                    nombre,
+                    nombre,
+                    tipo_disp,
+                    tipo_disp,
+                    capacidad,
+                    capacidad,
+                    id
+                ],
+            )?;
+        }
+        Ok((id, nuevo))
+    }
+
+    pub fn dispositivos_hw(&self) -> Result<Vec<DispositivoHw>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(huella,''), COALESCE(nombre,''), COALESCE(alias,''),
+                    COALESCE(tipo,''), COALESCE(capacidad,0), COALESCE(primera,0), COALESCE(ultima,0),
+                    COALESCE(veces,0), COALESCE(copias,0), COALESCE(bytes,0),
+                    CAST(COALESCE(importe,0) AS REAL), COALESCE(conocido,0), COALESCE(bloqueado,0),
+                    COALESCE(ultima_copia,0)
+             FROM dispositivos_hw
+             ORDER BY COALESCE(conocido,0) DESC, COALESCE(ultima,0) DESC",
+        )?;
+        let filas = stmt
+            .query_map([], |r| {
+                Ok(DispositivoHw {
+                    id: r.get(0)?,
+                    huella: r.get(1)?,
+                    nombre: r.get(2)?,
+                    alias: r.get(3)?,
+                    tipo: r.get(4)?,
+                    capacidad: r.get(5)?,
+                    primera: r.get(6)?,
+                    ultima: r.get(7)?,
+                    veces: r.get(8)?,
+                    copias: r.get(9)?,
+                    bytes: r.get(10)?,
+                    importe: r.get(11)?,
+                    conocido: r.get::<_, i64>(12)? != 0,
+                    bloqueado: r.get::<_, i64>(13)? != 0,
+                    ultima_copia: r.get(14)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn dispositivo_por_huella(&self, huella: &str) -> Result<Option<DispositivoHw>> {
+        Ok(self
+            .dispositivos_hw()?
+            .into_iter()
+            .find(|d| d.huella == huella))
+    }
+
+    pub fn actualizar_dispositivo_hw(
+        &self,
+        id: i64,
+        alias: Option<&str>,
+        conocido: Option<bool>,
+        bloqueado: Option<bool>,
+    ) -> Result<()> {
+        if let Some(a) = alias {
+            self.conn
+                .execute("UPDATE dispositivos_hw SET alias = ? WHERE id = ?", params![a, id])?;
+        }
+        if let Some(c) = conocido {
+            self.conn.execute(
+                "UPDATE dispositivos_hw SET conocido = ? WHERE id = ?",
+                params![if c { 1 } else { 0 }, id],
+            )?;
+        }
+        if let Some(b) = bloqueado {
+            self.conn.execute(
+                "UPDATE dispositivos_hw SET bloqueado = ? WHERE id = ?",
+                params![if b { 1 } else { 0 }, id],
             )?;
         }
         Ok(())
@@ -708,6 +977,192 @@ impl Db {
             )?;
         }
         Ok(id)
+    }
+
+    /// Registra una copia asociada a un dispositivo (USB, teléfono...) y actualiza
+    /// los acumulados del dispositivo. Mantiene las copias antiguas intactas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn registrar_copia_disp(
+        &self,
+        fecha: f64,
+        usb: &str,
+        bytes: i64,
+        articulos: i64,
+        pedido_id: Option<i64>,
+        tipo: &str,
+        importe: f64,
+        items: &[(String, i64)],
+        disp: Option<&DispositivoCopia>,
+        conocido: bool,
+    ) -> Result<i64> {
+        let (disp_id, disp_nombre, disp_tipo, disp_huella) = match disp {
+            Some(d) => (
+                if d.id > 0 { d.id } else { 0 },
+                d.nombre.as_str(),
+                d.tipo.as_str(),
+                d.huella.as_str(),
+            ),
+            None => (0, "", "", ""),
+        };
+        let es_conocido = conocido || disp.map(|d| d.conocido).unwrap_or(false) || tipo == "conocido";
+        self.conn.execute(
+            "INSERT INTO copias (fecha, usb, bytes, articulos, pedido_id, tipo, importe,
+                                dispositivo_id, dispositivo_nombre, dispositivo_tipo,
+                                dispositivo_huella, conocido)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                fecha,
+                usb,
+                bytes,
+                articulos,
+                pedido_id,
+                tipo,
+                importe,
+                disp_id,
+                disp_nombre,
+                disp_tipo,
+                disp_huella,
+                if es_conocido { 1 } else { 0 }
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (titulo, peso) in items {
+            self.conn.execute(
+                "INSERT INTO copia_items (copia_id, titulo, peso) VALUES (?,?,?)",
+                params![id, titulo, peso],
+            )?;
+        }
+        if let Some(d) = disp {
+            if d.id > 0 {
+                self.conn.execute(
+                    "UPDATE dispositivos_hw SET copias = copias + 1, bytes = bytes + ?,
+                        importe = importe + ?, ultima = MAX(ultima, ?), ultima_copia = ?
+                     WHERE id = ?",
+                    params![bytes, importe, fecha, fecha, d.id],
+                )?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn stats_resumen(&self) -> Result<StatsResumen> {
+        let (copias, normales, conocidas, bytes, importe) = self.conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 0 ELSE 1 END),0),
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(bytes),0),
+                    CAST(COALESCE(SUM(importe),0) AS REAL)
+             FROM copias WHERE COALESCE(tipo,'') <> 'externo'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, f64>(4)?,
+                ))
+            },
+        )?;
+        let dispositivos: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM dispositivos_hw", [], |r| r.get(0))
+            .unwrap_or(0);
+        let dias_activos: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(DISTINCT date(fecha,'unixepoch','localtime')) FROM copias
+                 WHERE fecha > 0 AND COALESCE(tipo,'') <> 'externo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(StatsResumen {
+            copias,
+            normales,
+            conocidas,
+            bytes,
+            importe,
+            dispositivos,
+            dias_activos,
+        })
+    }
+
+    pub fn stats_por_dia(&self, desde: f64) -> Result<Vec<StatsDia>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT date(fecha,'unixepoch','localtime') AS d,
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 0 ELSE 1 END),0),
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(bytes),0),
+                    COUNT(DISTINCT CASE WHEN COALESCE(dispositivo_id,0) > 0 THEN dispositivo_id ELSE NULL END)
+             FROM copias
+             WHERE fecha >= ? AND COALESCE(tipo,'') <> 'externo'
+             GROUP BY d ORDER BY d",
+        )?;
+        let filas = stmt
+            .query_map(params![desde], |r| {
+                Ok(StatsDia {
+                    fecha: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    normales: r.get(1)?,
+                    conocidas: r.get(2)?,
+                    bytes: r.get(3)?,
+                    dispositivos: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn stats_por_hora(&self, desde: f64) -> Result<Vec<StatsHora>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT CAST(strftime('%H', fecha,'unixepoch','localtime') AS INTEGER) AS h,
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 0 ELSE 1 END),0),
+                    COALESCE(SUM(CASE WHEN COALESCE(conocido,0)=1 OR COALESCE(tipo,'')='conocido' THEN 1 ELSE 0 END),0)
+             FROM copias
+             WHERE fecha >= ? AND COALESCE(tipo,'') <> 'externo'
+             GROUP BY h ORDER BY h",
+        )?;
+        let filas = stmt
+            .query_map(params![desde], |r| {
+                Ok(StatsHora {
+                    hora: r.get(0)?,
+                    normales: r.get(1)?,
+                    conocidas: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn top_dispositivos(&self, limite: i64) -> Result<Vec<TopDispositivo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                COALESCE(NULLIF(d.alias,''), NULLIF(d.nombre,''), NULLIF(c.dispositivo_nombre,''), NULLIF(c.usb,''), 'Desconocido') AS nombre,
+                COALESCE(NULLIF(d.tipo,''), NULLIF(c.dispositivo_tipo,''), '') AS tipo,
+                COUNT(*) AS copias,
+                COALESCE(SUM(c.bytes),0) AS bytes,
+                CAST(COALESCE(SUM(c.importe),0) AS REAL) AS importe,
+                MAX(CASE WHEN COALESCE(c.conocido,0)=1 OR COALESCE(c.tipo,'')='conocido' OR COALESCE(d.conocido,0)=1 THEN 1 ELSE 0 END) AS conocido
+             FROM copias c
+             LEFT JOIN dispositivos_hw d ON d.id = c.dispositivo_id
+             WHERE COALESCE(c.tipo,'') <> 'externo'
+             GROUP BY COALESCE(NULLIF(c.dispositivo_huella,''), NULLIF(c.usb,''), '')
+             ORDER BY copias DESC, bytes DESC
+             LIMIT ?",
+        )?;
+        let filas = stmt
+            .query_map(params![limite], |r| {
+                Ok(TopDispositivo {
+                    nombre: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    tipo: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    copias: r.get(2)?,
+                    bytes: r.get(3)?,
+                    importe: r.get(4)?,
+                    conocido: r.get::<_, i64>(5)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
     }
 
     pub fn copias(&self) -> Result<Vec<Copia>> {

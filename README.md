@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.97)
+# Catálogo Rust (v0.3.98)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,17 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.98
+
+- Registro de dispositivos USB y WiFi con alias y marca de **Conocido**.
+- Cada copia queda asociada al dispositivo destino (USB/teléfono) y los conocidos
+  se excluyen de avisos, pero se muestran en estadísticas en otro color.
+- Nueva ventana **Estadísticas** con gráficas por día, por hora, dispositivos
+  únicos y ranking de dispositivos que más copian.
+- Avisos visuales dentro de la app y avisos por voz (TTS de Windows).
+- Nueva burbuja flotante `CatalogoBurbuja.exe`: contador de dispositivos conectados
+  cuando la app está minimizada o cerrada; arranca con Windows.
 
 ## Novedades 0.3.97
 

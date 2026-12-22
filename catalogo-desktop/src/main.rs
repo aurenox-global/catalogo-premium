@@ -4,6 +4,7 @@
 //! v0.1.0
 
 mod arranque;
+mod avisos;
 mod bitacora;
 mod enriquecer;
 mod equipo;
@@ -16,7 +17,7 @@ mod tray;
 mod trial_guard;
 mod usb;
 
-use catalogo_core::db::{Copia, Db, Dispositivo, MediaItem, Pedido, PedidoItem};
+use catalogo_core::db::{Copia, Db, Dispositivo, DispositivoCopia, DispositivoHw, MediaItem, Pedido, PedidoItem, StatsDia, StatsHora, StatsResumen, TopDispositivo};
 use usb::{Entrada, Unidad};
 use catalogo_core::license::{verify_for_machine, verifying_key_from_b64, Plan};
 use catalogo_core::machine;
@@ -883,6 +884,20 @@ struct App {
     equipo_msg: String,
     equipo_rx: Option<std::sync::mpsc::Receiver<equipo::Evento>>,
     equipo_info_rx: Option<std::sync::mpsc::Receiver<equipo::InfoArranque>>,
+    equipo_dispositivos: Vec<DispositivoHw>,
+    mostrar_estadisticas: bool,
+    stats_cargadas: bool,
+    stats_resumen: StatsResumen,
+    stats_dias: Vec<StatsDia>,
+    stats_horas: Vec<StatsHora>,
+    stats_top: Vec<TopDispositivo>,
+    aviso_rx: Option<std::sync::mpsc::Receiver<avisos::Aviso>>,
+    aviso_texto: String,
+    aviso_desde: std::time::Instant,
+    avisos_voz: bool,
+    avisos_visuales: bool,
+    wifi_ultimas: std::collections::HashMap<String, (i64, f64)>,
+    ultimo_wifi_poll: std::time::Instant,
     autostart: bool,
     monitor_rx: Option<std::sync::mpsc::Receiver<Vec<monitor::Nuevo>>>,
     monitor_tx: Option<std::sync::mpsc::Sender<Vec<monitor::Nuevo>>>,
@@ -1065,6 +1080,7 @@ impl App {
         aplicar_estilo(&cc.egui_ctx, tema);
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
         let abrir_equipo = std::env::args().any(|a| a == "--equipo");
+        let abrir_estadisticas = std::env::args().any(|a| a == "--estadisticas");
         let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
         let mut abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
@@ -1177,11 +1193,50 @@ impl App {
         monitor::iniciar(mon_tx.clone());
         let (eq_tx, eq_rx) = std::sync::mpsc::channel();
         equipo::iniciar_monitor(eq_tx);
+        equipo::iniciar_burbuja();
         equipo::registrar_encendido_si_nuevo();
         let (eqi_tx, eqi_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = eqi_tx.send(equipo::info_arranque());
         });
+        let aviso_rx = avisos::iniciar();
+        let avisos_voz = db
+            .as_ref()
+            .and_then(|d| d.get_config("avisos_voz").ok().flatten())
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let avisos_visuales = db
+            .as_ref()
+            .and_then(|d| d.get_config("avisos_visuales").ok().flatten())
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let equipo_dispositivos = db
+            .as_ref()
+            .and_then(|d| d.dispositivos_hw().ok())
+            .unwrap_or_default();
+        let wifi_ultimas: std::collections::HashMap<String, (i64, f64)> = db
+            .as_ref()
+            .and_then(|d| d.dispositivos().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.huella, (d.veces, d.ultima)))
+            .collect();
+        if let Some(d) = &db {
+            for ev in equipo::leer(500).into_iter().rev() {
+                if ev.tipo.starts_with("dispositivo_") && !ev.huella.is_empty() {
+                    let evento = if ev.tipo == "dispositivo_conectado" { "conectado" } else { "desconectado" };
+                    let _ = d.registrar_evento_hw(
+                        ev.epoch as f64,
+                        &ev.huella,
+                        &ev.nombre,
+                        &ev.dispositivo_tipo,
+                        evento,
+                        &ev.detalle,
+                        ev.capacidad as i64,
+                    );
+                }
+            }
+        }
         let cat_guardada = db
             .as_ref()
             .and_then(|d| d.get_config("cat_filtro").ok().flatten())
@@ -1298,6 +1353,20 @@ impl App {
             equipo_msg: String::new(),
             equipo_rx: Some(eq_rx),
             equipo_info_rx: Some(eqi_rx),
+            equipo_dispositivos,
+            mostrar_estadisticas: abrir_estadisticas,
+            stats_cargadas: false,
+            stats_resumen: StatsResumen::default(),
+            stats_dias: Vec::new(),
+            stats_horas: Vec::new(),
+            stats_top: Vec::new(),
+            aviso_rx: Some(aviso_rx),
+            aviso_texto: String::new(),
+            aviso_desde: std::time::Instant::now(),
+            avisos_voz,
+            avisos_visuales,
+            wifi_ultimas,
+            ultimo_wifi_poll: std::time::Instant::now(),
             autostart: autostart_activo(),
             monitor_rx: Some(mon_rx),
             monitor_tx: Some(mon_tx),
@@ -1778,6 +1847,15 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        if let Some(rx) = self.aviso_rx.as_ref() {
+            let mut nuevos = Vec::new();
+            while let Ok(a) = rx.try_recv() {
+                nuevos.push(a);
+            }
+            for a in nuevos {
+                self.mostrar_aviso(&a.visual, &a.voz);
+            }
+        }
         if let Some(rx) = self.equipo_rx.take() {
             let mut recibidos = Vec::new();
             loop {
@@ -1788,16 +1866,153 @@ impl eframe::App for App {
                 }
             }
             for ev in recibidos {
-                self.estado = format!(
-                    "{}: {}",
-                    equipo::etiqueta_tipo(&ev.tipo),
-                    ev.detalle
-                );
-                self.equipo_eventos.insert(0, ev);
+                let mut nuevo_disp = false;
+                let mut conocido = false;
+                if ev.tipo.starts_with("dispositivo_") && !ev.huella.is_empty() {
+                    if let Some(db) = &self.db {
+                        let evento = if ev.tipo == "dispositivo_conectado" {
+                            "conectado"
+                        } else {
+                            "desconectado"
+                        };
+                        if let Ok((_, nuevo)) = db.registrar_evento_hw(
+                            ev.epoch as f64,
+                            &ev.huella,
+                            &ev.nombre,
+                            &ev.dispositivo_tipo,
+                            evento,
+                            &ev.detalle,
+                            ev.capacidad as i64,
+                        ) {
+                            nuevo_disp = nuevo;
+                            conocido = db
+                                .dispositivo_por_huella(&ev.huella)
+                                .ok()
+                                .flatten()
+                                .map(|d| d.conocido)
+                                .unwrap_or(false);
+                            self.equipo_dispositivos =
+                                db.dispositivos_hw().unwrap_or_default();
+                        }
+                    }
+                }
+                self.equipo_eventos.insert(0, ev.clone());
                 self.equipo_eventos.truncate(200);
+                if ev.tipo.starts_with("dispositivo_") && !conocido {
+                    let nombre = if ev.nombre.is_empty() {
+                        ev.detalle.clone()
+                    } else {
+                        ev.nombre.clone()
+                    };
+                    if ev.tipo == "dispositivo_conectado" {
+                        let visual = format!(
+                            "{} conectado: {}",
+                            if nuevo_disp { "Nuevo dispositivo" } else { "Dispositivo" },
+                            nombre
+                        );
+                        let voz = visual.clone();
+                        self.mostrar_aviso(&visual, &voz);
+                    } else {
+                        let visual = format!("Dispositivo desconectado: {}", nombre);
+                        self.mostrar_aviso(&visual, "");
+                    }
+                } else {
+                    self.estado = format!(
+                        "{}: {}",
+                        equipo::etiqueta_tipo(&ev.tipo),
+                        ev.detalle
+                    );
+                }
                 ctx.request_repaint();
             }
             self.equipo_rx = Some(rx);
+        }
+        if self.ultimo_wifi_poll.elapsed().as_secs_f32() >= 5.0 {
+            self.ultimo_wifi_poll = std::time::Instant::now();
+            let mut activos = 0usize;
+            let mut nuevas: Vec<(f64, String, String, String, String)> = Vec::new();
+            if let Some(db) = &self.db {
+                if let Ok(lista) = db.dispositivos() {
+                    let ahora = chrono::Local::now().timestamp() as f64;
+                    for d in lista {
+                        let nombre = format!("{} {}", d.marca.trim(), d.modelo.trim())
+                            .trim()
+                            .to_string();
+                        let nombre = if nombre.is_empty() {
+                            format!("Móvil {}", d.ip)
+                        } else {
+                            nombre
+                        };
+                        if ahora - d.ultima < 120.0 {
+                            activos += 1;
+                        }
+                        let prev = self.wifi_ultimas.get(&d.huella).copied();
+                        let nueva_sesion = prev.map(|(v, _)| v != d.veces).unwrap_or(true);
+                        if nueva_sesion {
+                            self.wifi_ultimas.insert(d.huella.clone(), (d.veces, d.ultima));
+                            nuevas.push((
+                                d.ultima,
+                                format!("wifi:{}", d.huella),
+                                nombre,
+                                "WiFi".into(),
+                                format!("IP {}", d.ip),
+                            ));
+                        }
+                    }
+                }
+            }
+            for (epoch, huella, nombre, tipo_disp, detalle) in nuevas {
+                let mut nuevo_disp = false;
+                let mut conocido = false;
+                if let Some(db) = &self.db {
+                    if let Ok((_, nuevo)) = db.registrar_evento_hw(
+                        epoch,
+                        &huella,
+                        &nombre,
+                        &tipo_disp,
+                        "conectado",
+                        &detalle,
+                        0,
+                    ) {
+                        nuevo_disp = nuevo;
+                        conocido = db
+                            .dispositivo_por_huella(&huella)
+                            .ok()
+                            .flatten()
+                            .map(|d| d.conocido)
+                            .unwrap_or(false);
+                        self.equipo_dispositivos = db.dispositivos_hw().unwrap_or_default();
+                    }
+                }
+                let fecha = chrono::Local
+                    .timestamp_opt(epoch as i64, 0)
+                    .single()
+                    .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or_default();
+                let ev = equipo::Evento {
+                    fecha,
+                    epoch: epoch as i64,
+                    tipo: "dispositivo_conectado".into(),
+                    detalle: format!("WiFi: {} ({})", nombre, detalle),
+                    huella: huella.clone(),
+                    nombre: nombre.clone(),
+                    dispositivo_tipo: "WiFi".into(),
+                    capacidad: 0,
+                };
+                self.equipo_eventos.insert(0, ev);
+                self.equipo_eventos.truncate(200);
+                if !conocido {
+                    let visual = format!(
+                        "{} WiFi conectado: {}",
+                        if nuevo_disp { "Nuevo dispositivo" } else { "Dispositivo" },
+                        nombre
+                    );
+                    let voz = visual.clone();
+                    self.mostrar_aviso(&visual, &voz);
+                }
+                ctx.request_repaint();
+            }
+            equipo::escribir_wifi_activos(activos);
         }
         if let Some(rx) = self.equipo_info_rx.take() {
             match rx.try_recv() {
@@ -1884,8 +2099,20 @@ impl eframe::App for App {
                                 .unwrap_or(0.0);
                             let articulos = self.telefono_detalle.len() as i64;
                             let detalle = self.telefono_detalle.clone();
+                            let clave = self
+                                .telefono_sel
+                                .and_then(|i| self.telefonos.get(i))
+                                .map(|t| t.clave.clone())
+                                .unwrap_or_default();
+                            let info = equipo::dispositivo_desde_telefono(&nombre, &clave);
+                            let disp = self
+                                .db
+                                .as_ref()
+                                .and_then(|db| equipo::resolver_dispositivo(db, &info));
+                            let conocido = self.copia_conocido
+                                || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
                             if let Some(db) = &self.db {
-                                let _ = db.registrar_copia_tipo(
+                                let _ = db.registrar_copia_disp(
                                     fecha,
                                     &nombre,
                                     self.telefono_bytes,
@@ -1894,7 +2121,18 @@ impl eframe::App for App {
                                     "telefono",
                                     self.telefono_importe,
                                     &detalle,
+                                    disp.as_ref(),
+                                    conocido,
                                 );
+                            }
+                            self.equipo_dispositivos = self
+                                .db
+                                .as_ref()
+                                .and_then(|d| d.dispositivos_hw().ok())
+                                .unwrap_or_default();
+                            if !conocido {
+                                let texto = format!("Copia terminada en {}", nombre);
+                                avisos::enviar(texto.clone(), texto);
                             }
                         }
                     }
@@ -2119,7 +2357,11 @@ impl eframe::App for App {
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs_f64())
                                     .unwrap_or(0.0);
-                                let _ = db.registrar_copia_tipo(
+                                let info = equipo::dispositivo_desde_ruta(std::path::Path::new(&n.unidad));
+                                let disp = info
+                                    .as_ref()
+                                    .and_then(|i| equipo::resolver_dispositivo(db, i));
+                                let _ = db.registrar_copia_disp(
                                     fecha,
                                     &n.unidad,
                                     n.peso,
@@ -2128,6 +2370,8 @@ impl eframe::App for App {
                                     "externo",
                                     self.precio_gb_num(n.peso),
                                     &[(n.nombre, n.peso)],
+                                    disp.as_ref(),
+                                    false,
                                 );
                             }
                         }
@@ -2951,6 +3195,9 @@ impl eframe::App for App {
         if self.mostrar_equipo {
             self.ventana_equipo(ctx);
         }
+        if self.mostrar_estadisticas {
+            self.ventana_estadisticas(ctx);
+        }
         if self.visor.is_some() {
             self.ventana_visor(ctx);
         }
@@ -2965,6 +3212,33 @@ impl eframe::App for App {
         }
         if self.mostrar_generos {
             self.ventana_generos(ctx);
+        }
+        if !self.aviso_texto.is_empty() {
+            if self.aviso_desde.elapsed().as_secs_f32() < 7.0 {
+                let p = paleta(tema_actual());
+                let texto = self.aviso_texto.clone();
+                egui::Area::new(egui::Id::new("aviso_toast"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 78.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::NONE
+                            .fill(egui::Color32::from_rgb(27, 29, 58))
+                            .corner_radius(12.0)
+                            .stroke(egui::Stroke::new(1.5, p.acento))
+                            .inner_margin(egui::Margin::symmetric(16, 10))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(&texto)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(250, 250, 255)),
+                                );
+                            });
+                    });
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            } else {
+                self.aviso_texto.clear();
+            }
         }
         // Guarda el estado de navegación para poder deshacer/rehacer.
         let actual_nav = self.nav_estado();
@@ -6119,10 +6393,252 @@ capitulos={}
         }
     }
 
+    fn recargar_estadisticas(&mut self) {
+        self.stats_cargadas = true;
+        let ahora = chrono::Local::now().timestamp() as f64;
+        let desde = ahora - 30.0 * 86_400.0;
+        if let Some(db) = &self.db {
+            self.stats_resumen = db.stats_resumen().unwrap_or_default();
+            let por_dia = db.stats_por_dia(desde).unwrap_or_default();
+            let mut mapa: std::collections::HashMap<String, StatsDia> = por_dia
+                .into_iter()
+                .map(|d| (d.fecha.clone(), d))
+                .collect();
+            let hoy = Local::now().date_naive();
+            let mut dias = Vec::new();
+            for i in (0..30).rev() {
+                let fecha = hoy - chrono::Duration::days(i);
+                let key = fecha.format("%Y-%m-%d").to_string();
+                let mut s = mapa.remove(&key).unwrap_or_default();
+                s.fecha = fecha.format("%d/%m").to_string();
+                dias.push(s);
+            }
+            self.stats_dias = dias;
+            let por_hora = db.stats_por_hora(0.0).unwrap_or_default();
+            let mut hm: std::collections::HashMap<i64, StatsHora> = por_hora
+                .into_iter()
+                .map(|h| (h.hora, h))
+                .collect();
+            let mut horas = Vec::new();
+            for h in 0..24 {
+                let mut s = hm.remove(&h).unwrap_or_default();
+                s.hora = h;
+                horas.push(s);
+            }
+            self.stats_horas = horas;
+            self.stats_top = db.top_dispositivos(12).unwrap_or_default();
+        }
+    }
+
+    fn ventana_estadisticas(&mut self, ctx: &egui::Context) {
+        if !self.stats_cargadas {
+            self.recargar_estadisticas();
+        }
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_estadisticas;
+        let mut refrescar = false;
+        let scr = ctx.screen_rect();
+        let ancho = (scr.width() - 28.0).clamp(420.0, 860.0);
+        let alto = (scr.height() - 28.0).max(260.0);
+        let pos = egui::pos2(
+            scr.left() + ((scr.width() - ancho) * 0.5).max(8.0),
+            scr.top() + ((scr.height() - alto) * 0.5).max(8.0),
+        );
+        egui::Window::new("Estadísticas")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(ancho)
+            .max_width(ancho)
+            .max_height(alto)
+            .default_pos(pos)
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Estadísticas")
+                            .size(15.0)
+                            .strong()
+                            .color(p.texto),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
+                            abierta = false;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Actividad de copias, horarios y dispositivos. Los dispositivos conocidos se muestran en naranja.",
+                    )
+                    .size(10.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "⟳ Actualizar").clicked() {
+                        refrescar = true;
+                    }
+                    ui.add_space(8.0);
+                    ui.colored_label(p.acento, "■");
+                    ui.label(egui::RichText::new("Normal").size(10.0).color(p.tenue));
+                    ui.add_space(6.0);
+                    ui.colored_label(color_conocido(), "■");
+                    ui.label(egui::RichText::new("Conocido").size(10.0).color(p.tenue));
+                });
+                ui.add_space(8.0);
+                let alto_scroll = (alto - 150.0).max(160.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("stats_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let r = self.stats_resumen.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            stat_card(ui, &p, "COPIAS", &format!("{}", r.copias));
+                            stat_card(ui, &p, "NORMALES", &format!("{}", r.normales));
+                            stat_card(ui, &p, "CONOCIDAS", &format!("{}", r.conocidas));
+                            stat_card(
+                                ui,
+                                &p,
+                                "GB COPIADOS",
+                                &format!("{:.2}", r.bytes as f64 / 1_073_741_824.0),
+                            );
+                            stat_card(ui, &p, "IMPORTE", &format!("{:.2} $", r.importe));
+                            stat_card(ui, &p, "DISPOSITIVOS", &format!("{}", r.dispositivos));
+                            stat_card(ui, &p, "DÍAS ACTIVOS", &format!("{}", r.dias_activos));
+                        });
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new("Copias por día · últimos 30 días")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        let datos_dia: Vec<(String, i64, i64)> = self
+                            .stats_dias
+                            .iter()
+                            .map(|d| (d.fecha.clone(), d.normales, d.conocidas))
+                            .collect();
+                        grafico_barras(ui, &p, &datos_dia, 150.0, 5, p.acento);
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("Horarios con más copias · por hora")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        let datos_hora: Vec<(String, i64, i64)> = self
+                            .stats_horas
+                            .iter()
+                            .map(|h| (format!("{:02}", h.hora), h.normales, h.conocidas))
+                            .collect();
+                        grafico_barras(ui, &p, &datos_hora, 130.0, 3, p.acento);
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("Dispositivos únicos que copiaron por día")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        let datos_disp: Vec<(String, i64, i64)> = self
+                            .stats_dias
+                            .iter()
+                            .map(|d| (d.fecha.clone(), d.dispositivos, 0))
+                            .collect();
+                        grafico_barras(ui, &p, &datos_disp, 110.0, 5, t_verde());
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("Dispositivos que más copian")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        if self.stats_top.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Todavía no hay copias asociadas a dispositivos. Haz una copia y pulsa Actualizar.",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                        let maximo = self
+                            .stats_top
+                            .iter()
+                            .map(|d| d.copias)
+                            .max()
+                            .unwrap_or(1)
+                            .max(1) as f32;
+                        for d in self.stats_top.clone() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&d.nombre)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                if !d.tipo.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&d.tipo)
+                                            .size(9.5)
+                                            .color(p.tenue),
+                                    );
+                                }
+                                if d.conocido {
+                                    ui.label(
+                                        egui::RichText::new("CONOCIDO")
+                                            .size(9.0)
+                                            .strong()
+                                            .color(color_conocido()),
+                                    );
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} copias · {:.2} GB · {:.2} $",
+                                                d.copias,
+                                                d.bytes as f64 / 1_073_741_824.0,
+                                                d.importe
+                                            ))
+                                            .size(10.0)
+                                            .color(p.tenue),
+                                        );
+                                    },
+                                );
+                            });
+                            let color = if d.conocido { color_conocido() } else { p.acento };
+                            barra_horizontal(ui, &p, d.copias as f32 / maximo, color);
+                        }
+                    });
+            });
+        self.mostrar_estadisticas = abierta;
+        if refrescar {
+            self.recargar_estadisticas();
+        }
+    }
+
+    fn mostrar_aviso(&mut self, visual: &str, voz: &str) {
+        if self.avisos_visuales {
+            self.aviso_texto = visual.to_string();
+            self.aviso_desde = std::time::Instant::now();
+            self.estado = visual.to_string();
+        }
+        if self.avisos_voz && !voz.is_empty() {
+            avisos::hablar(voz);
+        }
+    }
+
     fn recargar_equipo(&mut self) {
         self.equipo_cargando = true;
         self.equipo_msg.clear();
         self.equipo_eventos = equipo::leer(200);
+        self.equipo_dispositivos = self
+            .db
+            .as_ref()
+            .and_then(|d| d.dispositivos_hw().ok())
+            .unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(equipo::info_arranque());
@@ -6134,6 +6650,7 @@ capitulos={}
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_equipo;
         let mut refrescar = false;
+        let mut marcar: Option<(i64, bool)> = None;
         let scr = ctx.screen_rect();
         let ancho = (scr.width() - 28.0).clamp(360.0, 720.0);
         let alto = (scr.height() - 28.0).max(240.0);
@@ -6262,6 +6779,80 @@ capitulos={}
                         });
                         ui.add_space(8.0);
                         ui.label(
+                            egui::RichText::new("Dispositivos registrados (USB / WiFi)")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        if self.equipo_dispositivos.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Todavía no hay dispositivos registrados. Conecta un USB o un móvil para empezar.",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                        for d in self.equipo_dispositivos.clone() {
+                            ui.horizontal_wrapped(|ui| {
+                                let nombre = if !d.alias.trim().is_empty() {
+                                    d.alias.clone()
+                                } else if !d.nombre.trim().is_empty() {
+                                    d.nombre.clone()
+                                } else {
+                                    d.huella.clone()
+                                };
+                                ui.label(
+                                    egui::RichText::new(nombre)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                if !d.tipo.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&d.tipo).size(9.5).color(p.tenue),
+                                    );
+                                }
+                                if d.conocido {
+                                    ui.label(
+                                        egui::RichText::new("CONOCIDO")
+                                            .size(9.0)
+                                            .strong()
+                                            .color(color_conocido()),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("NORMAL")
+                                            .size(9.0)
+                                            .strong()
+                                            .color(p.acento),
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} copia(s) · última: {}",
+                                        d.copias,
+                                        if d.ultima > 0.0 {
+                                            equipo::fecha_larga(d.ultima as i64)
+                                        } else {
+                                            "sin conexión".to_string()
+                                        }
+                                    ))
+                                    .size(9.5)
+                                    .color(p.tenue),
+                                );
+                                let etiqueta = if d.conocido {
+                                    "Quitar conocido"
+                                } else {
+                                    "Marcar conocido"
+                                };
+                                if boton_sec(ui, etiqueta).clicked() {
+                                    marcar = Some((d.id, !d.conocido));
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
                             egui::RichText::new("Dispositivos conectados (historial)")
                                 .size(11.5)
                                 .strong()
@@ -6352,6 +6943,12 @@ capitulos={}
                         }
                     });
             });
+        if let Some((id, conocido)) = marcar {
+            if let Some(db) = &self.db {
+                let _ = db.actualizar_dispositivo_hw(id, None, Some(conocido), None);
+                self.equipo_dispositivos = db.dispositivos_hw().unwrap_or_default();
+            }
+        }
         self.mostrar_equipo = abierta;
         if refrescar {
             self.recargar_equipo();
@@ -8423,6 +9020,38 @@ capitulos={}
                                         self.mostrar_equipo = true;
                                         self.recargar_equipo();
                                     }
+                                    if boton_sec(ui, "Estadísticas").clicked() {
+                                        self.mostrar_estadisticas = true;
+                                        self.recargar_estadisticas();
+                                    }
+                                    let voz_txt = if self.avisos_voz {
+                                        "Voz: activada"
+                                    } else {
+                                        "Voz: desactivada"
+                                    };
+                                    if boton_sec(ui, voz_txt).clicked() {
+                                        self.avisos_voz = !self.avisos_voz;
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "avisos_voz",
+                                                if self.avisos_voz { "1" } else { "0" },
+                                            );
+                                        }
+                                    }
+                                    let vis_txt = if self.avisos_visuales {
+                                        "Avisos visuales: activados"
+                                    } else {
+                                        "Avisos visuales: desactivados"
+                                    };
+                                    if boton_sec(ui, vis_txt).clicked() {
+                                        self.avisos_visuales = !self.avisos_visuales;
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "avisos_visuales",
+                                                if self.avisos_visuales { "1" } else { "0" },
+                                            );
+                                        }
+                                    }
                                     let etiqueta = if self.autostart {
                                         "Inicia con Windows (activo)"
                                     } else {
@@ -9414,6 +10043,14 @@ fn empezar_copia_lista(
         duracion: 0.0,
     }));
     let estado_hilo = estado.clone();
+    let info_disp = trabajos
+        .first()
+        .and_then(|(_, d)| equipo::dispositivo_desde_ruta(d));
+    let disp: Option<DispositivoCopia> = info_disp
+        .as_ref()
+        .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
+    let conocido_disp = disp.as_ref().map(|d| d.conocido).unwrap_or(false);
+    let _ = &info_disp;
     std::thread::spawn(move || {
         for (origen, destino) in trabajos {
             if let Some(padre) = destino.parent() {
@@ -9456,13 +10093,22 @@ fn empezar_copia_lista(
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
                 let importe = (total as f64 / 1_000_000_000.0) * precio_gb.max(0.0);
-                let _ = db.registrar_copia_explorador(
+                let _ = db.registrar_copia_disp(
                     fecha,
                     &usb_nombre,
                     total as i64,
+                    detalles.len() as i64,
+                    None,
+                    "explorador",
                     importe,
                     &detalles,
+                    disp.as_ref(),
+                    conocido_disp,
                 );
+                if !conocido_disp {
+                    let texto = format!("Copia terminada en {}", usb_nombre);
+                    avisos::enviar(texto.clone(), texto);
+                }
             }
         }
     });
@@ -9508,6 +10154,11 @@ fn empezar_copia(
         duracion: 0.0,
     }));
     let estado_hilo = estado.clone();
+    let info_disp = equipo::dispositivo_desde_ruta(&destino);
+    let disp: Option<DispositivoCopia> = info_disp
+        .as_ref()
+        .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
+    let conocido = tipo == "conocido" || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
     let items = pedido.items.clone();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
@@ -9581,7 +10232,7 @@ fn empezar_copia(
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
                 let pid = if pedido_id > 0 { Some(pedido_id) } else { None };
-                let _ = db.registrar_copia_tipo(
+                let _ = db.registrar_copia_disp(
                     fecha,
                     &usb,
                     hechos_final as i64,
@@ -9590,9 +10241,15 @@ fn empezar_copia(
                     tipo,
                     importe,
                     &detalle,
+                    disp.as_ref(),
+                    conocido,
                 );
                 if let Some(pedido_ref) = pid {
                     let _ = db.marcar_pedido(pedido_ref, "copiado");
+                }
+                if !conocido {
+                    let texto = format!("Copia terminada en {}", usb);
+                    avisos::enviar(texto.clone(), texto);
                 }
             }
         }
@@ -9737,6 +10394,117 @@ fn fecha_corta(epoch: f64) -> String {
     match Local.timestamp_opt(epoch as i64, 0).single() {
         Some(dt) => dt.format("%d/%m/%Y %H:%M").to_string(),
         None => "—".to_string(),
+    }
+}
+
+fn color_conocido() -> egui::Color32 {
+    egui::Color32::from_rgb(245, 158, 66)
+}
+
+fn stat_card(ui: &mut egui::Ui, p: &Paleta, titulo: &str, valor: &str) {
+    egui::Frame::NONE
+        .fill(p.panel2)
+        .corner_radius(10.0)
+        .stroke(egui::Stroke::new(1.0, p.borde))
+        .inner_margin(egui::Margin::symmetric(11, 8))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(titulo)
+                        .size(8.5)
+                        .strong()
+                        .color(p.tenue),
+                );
+                ui.label(
+                    egui::RichText::new(valor)
+                        .size(17.0)
+                        .strong()
+                        .color(p.texto),
+                );
+            });
+        });
+}
+
+fn barra_horizontal(ui: &mut egui::Ui, p: &Paleta, fraccion: f32, color: egui::Color32) {
+    let ancho = ui.available_width().max(80.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, 9.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, p.panel2);
+    let f = fraccion.clamp(0.02, 1.0);
+    let relleno = egui::Rect::from_min_size(
+        rect.min,
+        egui::vec2((rect.width() * f).max(2.0), rect.height()),
+    );
+    painter.rect_filled(relleno, 4.0, color);
+}
+
+fn grafico_barras(
+    ui: &mut egui::Ui,
+    p: &Paleta,
+    datos: &[(String, i64, i64)],
+    alto: f32,
+    cada_etiqueta: usize,
+    color_normal: egui::Color32,
+) {
+    let ancho = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, alto), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 10.0, p.panel2);
+    let area = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 28.0, rect.top() + 12.0),
+        egui::pos2(rect.right() - 8.0, rect.bottom() - 20.0),
+    );
+    let max = datos
+        .iter()
+        .map(|(_, n, c)| (n + c).max(0))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f32;
+    painter.text(
+        egui::pos2(rect.left() + 5.0, area.top()),
+        egui::Align2::LEFT_TOP,
+        format!("{}", max as i64),
+        egui::FontId::proportional(9.0),
+        p.tenue,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(area.left(), area.bottom()),
+            egui::pos2(area.right(), area.bottom()),
+        ],
+        egui::Stroke::new(1.0, p.borde),
+    );
+    let n = datos.len().max(1);
+    let paso = area.width() / n as f32;
+    let ancho_barra = (paso * 0.68).max(1.0);
+    for (i, (label, norm, con)) in datos.iter().enumerate() {
+        let x = area.left() + paso * i as f32 + (paso - ancho_barra) * 0.5;
+        let h_norm = area.height() * (*norm as f32) / max;
+        let h_con = area.height() * (*con as f32) / max;
+        if h_norm > 0.0 {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(x, area.bottom() - h_norm),
+                egui::pos2(x + ancho_barra, area.bottom()),
+            );
+            painter.rect_filled(r, 2.0, color_normal);
+        }
+        if h_con > 0.0 {
+            let base = area.bottom() - h_norm;
+            let r = egui::Rect::from_min_max(
+                egui::pos2(x, base - h_con),
+                egui::pos2(x + ancho_barra, base),
+            );
+            painter.rect_filled(r, 2.0, color_conocido());
+        }
+        if cada_etiqueta > 0 && i % cada_etiqueta == 0 {
+            painter.text(
+                egui::pos2(x + ancho_barra * 0.5, rect.bottom() - 4.0),
+                egui::Align2::CENTER_BOTTOM,
+                label,
+                egui::FontId::proportional(8.5),
+                p.tenue,
+            );
+        }
     }
 }
 
