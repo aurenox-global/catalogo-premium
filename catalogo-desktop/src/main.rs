@@ -2733,7 +2733,7 @@ impl eframe::App for App {
                                 self.pedidos = self
                                     .db
                                     .as_ref()
-                                    .and_then(|d| d.pedidos_pendientes().ok())
+                                    .and_then(|d| d.pedidos_activos().ok())
                                     .unwrap_or_default();
                                 self.mostrar_pedidos = true;
                             } else {
@@ -4608,6 +4608,8 @@ capitulos={}
 
     fn ventana_pedidos(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_pedidos;
+        let mut accion_estado: Option<(i64, &'static str)> = None;
+        let mut compartir: Option<String> = None;
         egui::Window::new("Usuarios y pedidos")
             .title_bar(false)
             .resizable(true)
@@ -4634,7 +4636,7 @@ capitulos={}
                         self.pedidos = self
                             .db
                             .as_ref()
-                            .and_then(|d| d.pedidos_pendientes().ok())
+                            .and_then(|d| d.pedidos_activos().ok())
                             .unwrap_or_default();
                     }
                     if ui.button("🕘 Historial").clicked() {
@@ -4676,7 +4678,7 @@ capitulos={}
                                 .size(16.0),
                         );
                         ui.label(format!("{} · {} artículos", fmt_bytes(p.total as u64), p.items.len()));
-                        let color = if p.estado == "copiado" {
+                        let color = if p.estado == "copiado" || p.estado == "en camino" {
                             t_verde()
                         } else {
                             t_aviso()
@@ -4684,6 +4686,9 @@ capitulos={}
                         ui.label(egui::RichText::new(&p.estado).color(color).small());
                         if ui.button("Ver pedido").clicked() {
                             self.pedido_sel = Some(p.id);
+                        }
+                        if ui.button("Compartir").clicked() {
+                            compartir = Some(texto_pedido_whatsapp(&self.negocio, p));
                         }
                         if ui.button("Cancelar pedido").clicked() {
                             cancelar = Some(p.id);
@@ -4697,7 +4702,7 @@ capitulos={}
                     self.pedidos = self
                         .db
                         .as_ref()
-                        .and_then(|d| d.pedidos_pendientes().ok())
+                        .and_then(|d| d.pedidos_activos().ok())
                         .unwrap_or_default();
                     if self.pedido_sel == Some(id) {
                         self.pedido_sel = None;
@@ -4712,6 +4717,23 @@ capitulos={}
                             fmt_bytes(p.capacidad as u64),
                             fmt_bytes(p.total as u64)
                         ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("Estado: {}", p.estado));
+                            if p.estado != "en camino"
+                                && ui.button("📦 En camino").clicked()
+                            {
+                                accion_estado = Some((p.id, "en camino"));
+                            }
+                            if ui.button("✅ Entregado").clicked() {
+                                accion_estado = Some((p.id, "entregado"));
+                            }
+                            if p.estado != "pendiente" && ui.button("↩ Pendiente").clicked() {
+                                accion_estado = Some((p.id, "pendiente"));
+                            }
+                            if ui.button("Compartir").clicked() {
+                                compartir = Some(texto_pedido_whatsapp(&self.negocio, &p));
+                            }
+                        });
                         ui.add_space(4.0);
                         for it in &p.items {
                             ui.label(format!("• {}  ({})", it.titulo, fmt_bytes(it.peso as u64)));
@@ -4765,6 +4787,23 @@ capitulos={}
                     }
                 }
             });
+        if let Some((id, estado)) = accion_estado {
+            if let Some(db) = &self.db {
+                let _ = db.marcar_pedido(id, estado);
+            }
+            self.pedidos = self
+                .db
+                .as_ref()
+                .and_then(|d| d.pedidos_activos().ok())
+                .unwrap_or_default();
+            if estado == "entregado" && self.pedido_sel == Some(id) {
+                self.pedido_sel = None;
+            }
+        }
+        if let Some(t) = compartir {
+            self.texto_compartir = t;
+            self.mostrar_compartir = true;
+        }
         self.mostrar_pedidos = abierta;
     }
 
@@ -4780,6 +4819,7 @@ capitulos={}
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_historial;
         let mut ver_pedido: Option<i64> = None;
+        let mut compartir: Option<String> = None;
         egui::Window::new("Historial de copias")
             .title_bar(false)
             .resizable(true)
@@ -4875,6 +4915,14 @@ capitulos={}
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if ui.button("Recibo").clicked() {
+                                            let items = self
+                                                .db
+                                                .as_ref()
+                                                .and_then(|d| d.copia_items(h.id).ok())
+                                                .unwrap_or_default();
+                                            compartir = Some(texto_recibo_copia(&self.negocio, h, &items));
+                                        }
                                         if ui.button("Ver pedido").clicked() {
                                             ver_pedido = Some(h.id);
                                         }
@@ -4953,6 +5001,10 @@ capitulos={}
                 }
             }
             self.pedido_detalle = detalle;
+        }
+        if let Some(t) = compartir {
+            self.texto_compartir = t;
+            self.mostrar_compartir = true;
         }
         self.mostrar_historial = abierta;
     }
@@ -11226,6 +11278,53 @@ fn fecha_corta(epoch: f64) -> String {
         Some(dt) => dt.format("%d/%m/%Y %H:%M").to_string(),
         None => "—".to_string(),
     }
+}
+
+fn texto_pedido_whatsapp(negocio: &str, p: &Pedido) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("Hola {}, este es tu pedido:\n", p.usuario));
+    for it in &p.items {
+        s.push_str(&format!("• {} ({})\n", it.titulo, fmt_bytes(it.peso.max(0) as u64)));
+    }
+    s.push_str(&format!(
+        "\n{} artículo(s) · Total {}\nEstado: {}\n",
+        p.items.len(),
+        fmt_bytes(p.total.max(0) as u64),
+        p.estado
+    ));
+    if !negocio.trim().is_empty() {
+        s.push_str(&format!("\n{}", negocio.trim()));
+    }
+    s
+}
+
+fn texto_recibo_copia(negocio: &str, c: &Copia, items: &[(String, i64)]) -> String {
+    let mut s = String::new();
+    if !negocio.trim().is_empty() {
+        s.push_str(negocio.trim());
+        s.push('\n');
+    }
+    s.push_str("--------------------------------\nRECIBO DE COPIA\n");
+    s.push_str(&format!("Fecha: {}\n", fecha_corta(c.fecha)));
+    s.push_str(&format!("Dispositivo: {}\n", c.usb));
+    s.push_str(&format!("Artículos: {}\n", c.articulos));
+    s.push_str(&format!("Tamaño: {}\n", fmt_bytes(c.bytes.max(0) as u64)));
+    if !items.is_empty() {
+        s.push_str("Contenido:\n");
+        for (titulo, _) in items.iter().take(40) {
+            s.push_str(&format!("• {}\n", titulo));
+        }
+        if items.len() > 40 {
+            s.push_str(&format!("… y {} más.\n", items.len() - 40));
+        }
+    }
+    if c.tipo == "conocido" {
+        s.push_str("Importe: sin costo (conocido)\n");
+    } else {
+        s.push_str(&format!("Importe: {}\n", precios::dinero(c.importe)));
+    }
+    s.push_str("--------------------------------\nGracias.\n");
+    s
 }
 
 fn texto_recibo_cliente(

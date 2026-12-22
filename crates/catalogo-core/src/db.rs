@@ -1340,6 +1340,15 @@ impl Db {
             .collect())
     }
 
+    /// Pedidos que aún no se han entregado (pendientes, copiados o en camino).
+    pub fn pedidos_activos(&self) -> Result<Vec<Pedido>> {
+        Ok(self
+            .pedidos()?
+            .into_iter()
+            .filter(|p| p.estado != "entregado")
+            .collect())
+    }
+
     pub fn pedidos_copiados(&self) -> Result<Vec<Pedido>> {
         Ok(self
             .pedidos()?
