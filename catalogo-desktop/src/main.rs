@@ -825,6 +825,21 @@ struct ReparacionEstado {
     mensaje: String,
 }
 
+#[derive(Clone)]
+struct ImgDuplicada {
+    ruta: String,
+    calidad: u64,
+    texto: String,
+    es_elegida: bool,
+}
+
+#[derive(Clone)]
+struct GrupoDuplicado {
+    titulo: String,
+    item_id: i64,
+    imagenes: Vec<ImgDuplicada>,
+}
+
 struct App {
     db: Option<Db>,
     items: Vec<MediaItem>,
@@ -1032,6 +1047,15 @@ struct App {
     caps_continuar: usize,
     caps_destino: Option<PathBuf>,
     caps_msg: String,
+    aviso_modo: String,
+    confirmar_fabrica: bool,
+    portada_descargando: std::collections::HashSet<i64>,
+    portada_tx: Option<std::sync::mpsc::Sender<(i64, Option<String>)>>,
+    portada_rx: Option<std::sync::mpsc::Receiver<(i64, Option<String>)>>,
+    grupos_duplicados: Vec<GrupoDuplicado>,
+    cruzados_duplicados: Vec<Vec<(i64, String, String)>>,
+    duplicados_analizados: bool,
+    confirmar_borrar_img: Option<(i64, String)>,
 }
 
 impl App {
@@ -1241,6 +1265,12 @@ impl App {
             .and_then(|d| d.get_config("avisos_visuales").ok().flatten())
             .map(|v| v != "0")
             .unwrap_or(true);
+        let aviso_modo = db
+            .as_ref()
+            .and_then(|d| d.get_config("aviso_modo").ok().flatten())
+            .filter(|v| v == "puerto")
+            .unwrap_or_else(|| "nombre".to_string());
+        let (portada_tx, portada_rx) = std::sync::mpsc::channel::<(i64, Option<String>)>();
         let equipo_dispositivos = db
             .as_ref()
             .and_then(|d| d.dispositivos_hw().ok())
@@ -1555,6 +1585,15 @@ impl App {
             caps_continuar: 5,
             caps_destino: None,
             caps_msg: String::new(),
+            aviso_modo,
+            confirmar_fabrica: false,
+            portada_descargando: std::collections::HashSet::new(),
+            portada_tx: Some(portada_tx),
+            portada_rx: Some(portada_rx),
+            grupos_duplicados: Vec::new(),
+            cruzados_duplicados: Vec::new(),
+            duplicados_analizados: false,
+            confirmar_borrar_img: None,
         }
     }
 
@@ -1977,16 +2016,21 @@ impl eframe::App for App {
                     } else {
                         ev.nombre.clone()
                     };
+                    let objeto = if self.aviso_modo == "puerto" {
+                        puerto_de_evento(&ev)
+                    } else {
+                        nombre
+                    };
                     if ev.tipo == "dispositivo_conectado" {
                         let visual = format!(
                             "{} conectado: {}",
                             if nuevo_disp { "Nuevo dispositivo" } else { "Dispositivo" },
-                            nombre
+                            objeto
                         );
                         let voz = visual.clone();
                         self.mostrar_aviso(&visual, &voz);
                     } else {
-                        let visual = format!("Dispositivo desconectado: {}", nombre);
+                        let visual = format!("Dispositivo desconectado: {}", objeto);
                         self.mostrar_aviso(&visual, "");
                     }
                 } else {
@@ -2353,6 +2397,42 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(120));
             }
         }
+        if let Some(rx) = self.portada_rx.take() {
+            let mut seguir = true;
+            let mut recibidas: Vec<(i64, Option<String>)> = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(x) => recibidas.push(x),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        seguir = false;
+                        break;
+                    }
+                }
+            }
+            if seguir {
+                self.portada_rx = Some(rx);
+            }
+            let mut alguna = false;
+            for (id, img) in recibidas {
+                self.portada_descargando.remove(&id);
+                match img {
+                    Some(ruta) => {
+                        if let Some(db) = &self.db {
+                            let _ = db.set_imagen(id, &ruta);
+                        }
+                        self.estado = "Portada descargada.".into();
+                        alguna = true;
+                    }
+                    None => {
+                        self.estado = "No se encontró portada en internet para ese título.".into();
+                    }
+                }
+            }
+            if alguna {
+                self.recargar();
+            }
+        }
         if let Some(rx) = self.meta_rx.take() {
             let mut seguir = true;
             let mut imagenes: Vec<String> = Vec::new();
@@ -2415,6 +2495,7 @@ impl eframe::App for App {
                     self.duplicados = s.avisos.clone();
                     if !s.avisos.is_empty() {
                         self.mostrar_duplicados = true;
+                        self.duplicados_analizados = false;
                     }
                     let retirados = if s.eliminados > 0 {
                         format!(", {} retirados", s.eliminados)
@@ -3280,6 +3361,9 @@ impl eframe::App for App {
         if self.confirmar_cierre {
             self.ventana_cierre(ctx);
         }
+        if self.confirmar_fabrica {
+            self.ventana_fabrica(ctx);
+        }
         if self.mostrar_categoria {
             self.ventana_categoria(ctx);
         }
@@ -3515,6 +3599,7 @@ impl App {
                             let _ = db.excluir(&item.ruta);
                             let _ = db.borrar_media(item.id);
                         }
+                        bitacora::registrar("borrado", &format!("Quitado del catálogo: {}", item.titulo));
                         self.recargar();
                         self.visor = None;
                         self.estado =
@@ -3627,39 +3712,325 @@ impl App {
         }
     }
 
+    fn analizar_duplicados(&mut self) {
+        let mut grupos = Vec::new();
+        let mut por_hash: std::collections::HashMap<(u64, u64), Vec<(i64, String, String)>> =
+            std::collections::HashMap::new();
+        for it in &self.items {
+            let p = Path::new(&it.ruta);
+            if !p.is_dir() {
+                continue;
+            }
+            let mut cands = catalogo_core::parse::candidatos_portada(p);
+            if cands.len() > 1 {
+                let mut ev: Vec<(PathBuf, u64, String)> = cands
+                    .drain(..)
+                    .map(|c| {
+                        let (cal, txt) = catalogo_core::parse::calidad_imagen(&c);
+                        (c, cal, txt)
+                    })
+                    .collect();
+                ev.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let elegida = it.imagen.clone().unwrap_or_default();
+                let imagenes = ev
+                    .iter()
+                    .map(|(r, c, t)| ImgDuplicada {
+                        ruta: r.display().to_string(),
+                        calidad: *c,
+                        texto: t.clone(),
+                        es_elegida: r.display().to_string() == elegida,
+                    })
+                    .collect();
+                grupos.push(GrupoDuplicado {
+                    titulo: it.titulo.clone(),
+                    item_id: it.id,
+                    imagenes,
+                });
+            }
+            if let Some(img) = &it.imagen {
+                let ip = Path::new(img);
+                if ip.is_file() {
+                    if let Some((len, h)) = hash_archivo(ip) {
+                        por_hash
+                            .entry((len, h))
+                            .or_default()
+                            .push((it.id, it.titulo.clone(), img.clone()));
+                    }
+                }
+            }
+        }
+        self.cruzados_duplicados = por_hash.into_values().filter(|v| v.len() > 1).collect();
+        self.grupos_duplicados = grupos;
+        self.duplicados_analizados = true;
+    }
+
+    fn borrar_imagen_duplicada(&mut self, item_id: i64, ruta: &str) {
+        match std::fs::remove_file(ruta) {
+            Ok(_) => {
+                bitacora::registrar("borrado", &format!("Imagen duplicada borrada: {}", ruta));
+                if let Some(db) = &self.db {
+                    if let Some(it) = self.items.iter().find(|m| m.id == item_id) {
+                        if it.imagen.as_deref() == Some(ruta) {
+                            if let Some(nueva) =
+                                catalogo_core::parse::buscar_portada(Path::new(&it.ruta))
+                            {
+                                let _ = db.set_imagen(item_id, &nueva.display().to_string());
+                            } else {
+                                let _ = db.borrar_imagen(item_id);
+                            }
+                        }
+                    }
+                }
+                self.duplicados_analizados = false;
+                self.recargar();
+                self.estado = "Imagen duplicada borrada.".into();
+            }
+            Err(e) => self.estado = format!("No se pudo borrar la imagen: {e}"),
+        }
+    }
+
     fn ventana_duplicados(&mut self, ctx: &egui::Context) {
+        if !self.duplicados_analizados {
+            self.analizar_duplicados();
+        }
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_duplicados;
+        let mut reanalizar = false;
+        let mut ver: Option<String> = None;
+        let mut pedir_confirmar: Option<(i64, String)> = None;
+        let mut confirmar_si = false;
+        let mut cancelar_confirm = false;
+        let mut cerrar_btn = false;
         egui::Window::new("Imágenes duplicadas y de menor calidad")
             .open(&mut abierta)
             .collapsible(false)
             .resizable(true)
-            .default_width(560.0)
+            .default_width(640.0)
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "El programa usa siempre la imagen de mayor calidad y conserva la original. Estas son las que se dejaron aparte:",
+                        "Se conserva la mejor portada de cada carpeta. Las demás se marcan como de menor calidad o repetidas y puedes borrarlas del disco.",
                     )
                     .size(11.0)
                     .color(p.tenue),
                 );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "Volver a analizar").clicked() {
+                        reanalizar = true;
+                    }
+                });
+                if let Some((_, ruta)) = self.confirmar_borrar_img.clone() {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.colored_label(
+                        p.error,
+                        format!("¿Borrar del disco la imagen «{}»? No se puede deshacer.", ruta),
+                    );
+                    ui.horizontal(|ui| {
+                        if boton_sec(ui, "Sí, borrar").clicked() {
+                            confirmar_si = true;
+                        }
+                        if boton_sec(ui, "Cancelar").clicked() {
+                            cancelar_confirm = true;
+                        }
+                    });
+                    ui.separator();
+                }
                 ui.add_space(6.0);
-                if self.duplicados.is_empty() {
+                if self.grupos_duplicados.is_empty() && self.cruzados_duplicados.is_empty() {
                     ui.label("No hay imágenes duplicadas ni de menor calidad.");
                 } else {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        for aviso in &self.duplicados {
-                            ui.label(egui::RichText::new(aviso).size(11.0).color(p.texto));
-                            ui.add_space(2.0);
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        if !self.grupos_duplicados.is_empty() {
+                            ui.label(
+                                egui::RichText::new("En la misma carpeta (se queda la elegida)")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            for g in self.grupos_duplicados.clone() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(&g.titulo)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.acento),
+                                );
+                                for img in &g.imagenes {
+                                    ui.horizontal(|ui| {
+                                        let (tag, color) = if img.es_elegida {
+                                            ("ELEGIDA", t_verde())
+                                        } else {
+                                            ("MENOR CALIDAD", p.aviso)
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(tag)
+                                                .size(8.5)
+                                                .strong()
+                                                .color(color),
+                                        );
+                                        let nombre = Path::new(&img.ruta)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        ui.label(
+                                            egui::RichText::new(format!("{} · {}", nombre, img.texto))
+                                                .size(10.5)
+                                                .color(p.texto),
+                                        );
+                                        if ui.small_button("Ver").clicked() {
+                                            ver = Some(img.ruta.clone());
+                                        }
+                                        if !img.es_elegida && ui.small_button("Borrar").clicked() {
+                                            pedir_confirmar = Some((g.item_id, img.ruta.clone()));
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        if !self.cruzados_duplicados.is_empty() {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Repetidas en varias carpetas (misma imagen)")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            for grupo in self.cruzados_duplicados.clone() {
+                                ui.add_space(4.0);
+                                for (item_id, titulo, ruta) in grupo {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("REPETIDA")
+                                                .size(8.5)
+                                                .strong()
+                                                .color(p.aviso),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!("{} — {}", titulo, ruta))
+                                                .size(10.0)
+                                                .color(p.texto),
+                                        );
+                                        if ui.small_button("Ver").clicked() {
+                                            ver = Some(ruta.clone());
+                                        }
+                                        if ui.small_button("Borrar").clicked() {
+                                            pedir_confirmar = Some((item_id, ruta.clone()));
+                                        }
+                                    });
+                                }
+                            }
                         }
                     });
                 }
                 ui.add_space(6.0);
                 if ui.button("Entendido").clicked() {
-                    self.mostrar_duplicados = false;
+                    cerrar_btn = true;
                 }
             });
-        self.mostrar_duplicados = abierta && self.mostrar_duplicados;
+        if reanalizar {
+            self.duplicados_analizados = false;
+        }
+        if let Some(x) = pedir_confirmar {
+            self.confirmar_borrar_img = Some(x);
+        } else if cancelar_confirm {
+            self.confirmar_borrar_img = None;
+        } else if confirmar_si {
+            if let Some((id, ruta)) = self.confirmar_borrar_img.take() {
+                self.borrar_imagen_duplicada(id, &ruta);
+            }
+        }
+        if let Some(r) = ver {
+            abrir_archivo(&r);
+        }
+        self.mostrar_duplicados = abierta && !cerrar_btn && self.mostrar_duplicados;
+    }
+
+    fn ejecutar_restaurar_fabrica(&mut self) {
+        if let Some(db) = &self.db {
+            if let Err(e) = db.restaurar_fabrica() {
+                self.estado = format!("No se pudo restaurar de fábrica: {e}");
+                return;
+            }
+        }
+        self.items.clear();
+        self.cola.clear();
+        self.clientes.clear();
+        self.copias.clear();
+        self.pedidos.clear();
+        self.historial.clear();
+        self.precios = Precios::default();
+        self.negocio.clear();
+        self.tmdb_key.clear();
+        self.auto_scan_min = 0;
+        self.auto_scan_inicio = false;
+        self.estado = "Programa restaurado de fábrica. Tu licencia sigue activa.".into();
+        bitacora::registrar("fabrica", "Programa restaurado de fábrica (licencia conservada)");
+        self.recargar();
+    }
+
+    fn ventana_fabrica(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = true;
+        let mut confirmar = false;
+        let mut cancelar = false;
+        egui::Window::new("Restaurar de fábrica")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(540.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("Restaurar de fábrica")
+                        .size(15.0)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Se borrarán el catálogo, las carpetas incluidas, clientes y fiados, pedidos, historial de copias, exclusiones, precios y ajustes. Podrás empezar un catálogo nuevo desde cero.",
+                    )
+                    .size(11.5)
+                    .color(p.texto),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "NO se borra la licencia activa ni los archivos de tus carpetas.",
+                    )
+                    .size(11.5)
+                    .strong()
+                    .color(t_verde()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Sí, borrar todo y empezar de nuevo")
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(p.error),
+                        )
+                        .clicked()
+                    {
+                        confirmar = true;
+                    }
+                    if boton_sec(ui, "Cancelar").clicked() {
+                        cancelar = true;
+                    }
+                });
+            });
+        if confirmar {
+            self.confirmar_fabrica = false;
+            self.ejecutar_restaurar_fabrica();
+            return;
+        }
+        if cancelar || !abierta {
+            self.confirmar_fabrica = false;
+        }
     }
 
     fn ventana_borrar_item(&mut self, ctx: &egui::Context) {
@@ -3744,6 +4115,7 @@ impl App {
                 let _ = db.excluir(&item.ruta);
                 let _ = db.borrar_media(item.id);
             }
+            bitacora::registrar("borrado", &format!("Quitado del catálogo: {}", item.titulo));
             self.recargar();
             self.visor = None;
             self.estado = "Título quitado del catálogo y excluido de próximos escaneos.".into();
@@ -3757,6 +4129,7 @@ impl App {
                         let _ = db.excluir(&item.ruta);
                         let _ = db.borrar_media(item.id);
                     }
+                    bitacora::registrar("borrado", &format!("Carpeta eliminada del disco: {}", item.ruta));
                     self.recargar();
                     self.visor = None;
                     self.estado = "Carpeta eliminada del disco y del catálogo.".into();
@@ -3851,6 +4224,21 @@ impl App {
                     }
                 }
             }
+        }
+        if inicio > 0 {
+            bitacora::registrar(
+                "borrado",
+                &format!("Capítulos anteriores de {} borrados del USB", item.titulo),
+            );
+            anexar_registro_usb(
+                &destino.join("Catalogo"),
+                &format!(
+                    "{} | BORRADO | capítulos anteriores de {} en USB | ahora copia {} más",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                    item.titulo,
+                    seleccion.len()
+                ),
+            );
         }
         let total: i64 = seleccion.iter().map(|c| c.peso).sum();
         let sinteticos: Vec<MediaItem> = seleccion
@@ -4066,6 +4454,38 @@ impl App {
         if !pintada {
             pintar_marcador(ui, zona_img, &item.titulo);
         }
+        if item.imagen.is_none() {
+            let activo = !self.portada_descargando.contains(&item.id);
+            let centro = egui::pos2(zona_img.right() - 24.0, zona_img.bottom() - 24.0);
+            let br = egui::Rect::from_center_size(centro, egui::vec2(30.0, 28.0));
+            let resp = ui
+                .interact(
+                    br,
+                    ui.id().with(("descargar_portada", item.id)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text("Descargar portada desde internet");
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let fondo = if resp.hovered() {
+                p.acento
+            } else {
+                egui::Color32::from_black_alpha(150)
+            };
+            ui.painter().rect_filled(br, 9.0, fondo);
+            ui.painter().text(
+                centro,
+                egui::Align2::CENTER_CENTER,
+                if activo { "⬇" } else { "…" },
+                egui::FontId::proportional(15.0),
+                egui::Color32::WHITE,
+            );
+            if resp.clicked() && activo {
+                self.descargar_portada_item(item);
+                return;
+            }
+        }
 
         let etiqueta = fmt_bytes(item.peso as u64);
         let gal = ui.painter().layout_no_wrap(
@@ -4253,6 +4673,23 @@ capitulos={}
         self.caps_cache
             .insert(item.id, (n, std::time::Instant::now()));
         n
+    }
+
+    /// Descarga solo la portada de una carpeta/título desde internet.
+    fn descargar_portada_item(&mut self, item: &MediaItem) {
+        if self.portada_descargando.contains(&item.id) {
+            return;
+        }
+        let Some(tx) = self.portada_tx.clone() else { return };
+        self.portada_descargando.insert(item.id);
+        self.estado = format!("Buscando portada de «{}» en internet…", item.titulo);
+        let it = item.clone();
+        let key = self.tmdb_key.clone();
+        let carpeta = carpeta_datos();
+        std::thread::spawn(move || {
+            let img = enriquecer::descargar_solo_portada(&it, &key, &carpeta);
+            let _ = tx.send((it.id, img));
+        });
     }
 
     /// Precio base de un artículo (sin reglas por directorio).
@@ -7086,6 +7523,111 @@ capitulos={}
                             stat_card(ui, &p, "DISPOSITIVOS", &format!("{}", r.dispositivos));
                             stat_card(ui, &p, "DÍAS ACTIVOS", &format!("{}", r.dias_activos));
                         });
+                        let copias_hist = self
+                            .db
+                            .as_ref()
+                            .and_then(|d| d.copias().ok())
+                            .unwrap_or_default();
+                        let ahora_dt = Local::now();
+                        let inicio_dia = Local
+                            .from_local_datetime(
+                                &ahora_dt.date_naive().and_hms_opt(0, 0, 0).unwrap(),
+                            )
+                            .single()
+                            .map(|d| d.timestamp() as f64)
+                            .unwrap_or(0.0);
+                        let inicio_semana = inicio_dia
+                            - (ahora_dt.weekday().num_days_from_monday() as f64) * 86_400.0;
+                        let fin_semana = inicio_semana + 7.0 * 86_400.0;
+                        let inicio_mes = NaiveDate::from_ymd_opt(ahora_dt.year(), ahora_dt.month(), 1)
+                            .and_then(|d| d.and_hms_opt(0, 0, 0))
+                            .and_then(|x| Local.from_local_datetime(&x).single())
+                            .map(|d| d.timestamp() as f64)
+                            .unwrap_or(inicio_dia);
+                        let inicio_anio = NaiveDate::from_ymd_opt(ahora_dt.year(), 1, 1)
+                            .and_then(|d| d.and_hms_opt(0, 0, 0))
+                            .and_then(|x| Local.from_local_datetime(&x).single())
+                            .map(|d| d.timestamp() as f64)
+                            .unwrap_or(inicio_dia);
+                        let fin_mes = if ahora_dt.month() == 12 {
+                            NaiveDate::from_ymd_opt(ahora_dt.year() + 1, 1, 1)
+                        } else {
+                            NaiveDate::from_ymd_opt(ahora_dt.year(), ahora_dt.month() + 1, 1)
+                        }
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .and_then(|x| Local.from_local_datetime(&x).single())
+                        .map(|d| d.timestamp() as f64)
+                        .unwrap_or(inicio_mes + 31.0 * 86_400.0);
+                        let fin_anio = NaiveDate::from_ymd_opt(ahora_dt.year() + 1, 1, 1)
+                            .and_then(|d| d.and_hms_opt(0, 0, 0))
+                            .and_then(|x| Local.from_local_datetime(&x).single())
+                            .map(|d| d.timestamp() as f64)
+                            .unwrap_or(inicio_anio + 366.0 * 86_400.0);
+                        let ingreso = |desde: f64, hasta: f64, solo_dias: Option<bool>| -> f64 {
+                            copias_hist
+                                .iter()
+                                .filter(|c| {
+                                    if c.tipo == "conocido" || c.tipo == "externo" {
+                                        return false;
+                                    }
+                                    if c.fecha < desde || c.fecha >= hasta {
+                                        return false;
+                                    }
+                                    if let Some(entre_semana) = solo_dias {
+                                        let wd = Local
+                                            .timestamp_opt(c.fecha as i64, 0)
+                                            .single()
+                                            .map(|d| d.weekday().num_days_from_monday())
+                                            .unwrap_or(0);
+                                        return (wd < 5) == entre_semana;
+                                    }
+                                    true
+                                })
+                                .map(|c| c.importe.max(0.0))
+                                .sum()
+                        };
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("Ingresos por periodo")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            stat_card(
+                                ui,
+                                &p,
+                                "HOY",
+                                &precios::dinero(ingreso(inicio_dia, inicio_dia + 86_400.0, None)),
+                            );
+                            stat_card(
+                                ui,
+                                &p,
+                                "ESTA SEMANA",
+                                &precios::dinero(ingreso(inicio_semana, fin_semana, None)),
+                            );
+                            stat_card(
+                                ui,
+                                &p,
+                                "ESTE MES",
+                                &precios::dinero(ingreso(inicio_mes, fin_mes, None)),
+                            );
+                            stat_card(
+                                ui,
+                                &p,
+                                "ESTE AÑO",
+                                &precios::dinero(ingreso(inicio_anio, fin_anio, None)),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Esta semana: entre semana {} · fin de semana {}",
+                                precios::dinero(ingreso(inicio_semana, fin_semana, Some(true))),
+                                precios::dinero(ingreso(inicio_semana, fin_semana, Some(false)))
+                            ))
+                            .size(10.5)
+                            .color(p.tenue),
+                        );
                         ui.add_space(12.0);
                         ui.label(
                             egui::RichText::new("Copias por día · últimos 30 días")
@@ -9888,6 +10430,27 @@ capitulos={}
                                     }
                                 });
                             });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("Restaurar de fábrica")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Borra catálogo, clientes, historial y configuración para empezar de nuevo. Conserva la licencia activa y tus archivos.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(4.0);
+                                if boton_sec(ui, "Restaurar de fábrica…").clicked() {
+                                    self.confirmar_fabrica = true;
+                                }
+                            });
                         }
                         1 => {
                             ui.label(
@@ -10576,6 +11139,24 @@ capitulos={}
                                             );
                                         }
                                     }
+                                    let modo_txt = if self.aviso_modo == "puerto" {
+                                        "Aviso: puerto (letra)"
+                                    } else {
+                                        "Aviso: nombre del dispositivo"
+                                    };
+                                    if boton_sec(ui, modo_txt)
+                                        .on_hover_text("Elige si el aviso dice el nombre del dispositivo o el puerto/letra")
+                                        .clicked()
+                                    {
+                                        self.aviso_modo = if self.aviso_modo == "puerto" {
+                                            "nombre".into()
+                                        } else {
+                                            "puerto".into()
+                                        };
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("aviso_modo", &self.aviso_modo);
+                                        }
+                                    }
                                     let etiqueta = if self.autostart {
                                         "Inicia con Windows (activo)"
                                     } else {
@@ -10599,6 +11180,8 @@ capitulos={}
                                     }
                                     if boton_sec(ui, "Ver imágenes duplicadas / de menor calidad").clicked() {
                                         self.mostrar_duplicados = true;
+                                        self.duplicados_analizados = false;
+                        self.duplicados_analizados = false;
                                     }
                                 });
                             });
@@ -11563,6 +12146,15 @@ fn empezar_copia_lista(
                 .unwrap_or_else(|| d.display().to_string())
         })
         .unwrap_or_default();
+    let aviso_puerto = app.aviso_modo == "puerto";
+    let puerto_txt = trabajos
+        .first()
+        .map(|(_, d)| {
+            let s = d.display().to_string();
+            s.chars().take(2).collect::<String>()
+        })
+        .unwrap_or_default();
+    let raiz_log = PathBuf::from(&destino_txt);
     let estado = Arc::new(Mutex::new(CopiaEstado {
         activo: true,
         hechos: 0,
@@ -11643,11 +12235,24 @@ fn empezar_copia_lista(
                     disp.as_ref(),
                     conocido_disp,
                 );
+                registrar_copia_usb(&raiz_log, &usb_nombre, &detalles, total, importe, conocido_disp);
+                bitacora::registrar(
+                    "copia",
+                    &format!(
+                        "{} · {} artículo(s) · {} · {}{}",
+                        usb_nombre,
+                        detalles.len(),
+                        format!("{:.1} MB", total as f64 / 1_000_000.0),
+                        precios::dinero(importe),
+                        if conocido_disp { " · conocido" } else { "" }
+                    ),
+                );
                 if !conocido_disp {
+                    let aviso_destino = if aviso_puerto { puerto_txt.clone() } else { usb_nombre.clone() };
                     let texto = if errores > 0 {
-                        format!("Copia terminada con {} error(es) en {}", errores, usb_nombre)
+                        format!("Copia terminada con {} error(es) en {}", errores, aviso_destino)
                     } else {
-                        format!("Copia terminada en {}", usb_nombre)
+                        format!("Copia terminada en {}", aviso_destino)
                     };
                     avisos::enviar(texto.clone(), texto);
                 }
@@ -11712,6 +12317,7 @@ fn empezar_copia(
         .as_ref()
         .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
     let conocido = tipo == "conocido" || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
+    let aviso_puerto = app.aviso_modo == "puerto";
     let items = pedido.items.clone();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
@@ -11765,6 +12371,12 @@ fn empezar_copia(
             }
         }
         let usb = etiqueta_usb(&destino);
+        let aviso_destino = if aviso_puerto {
+            let t = destino.display().to_string();
+            t.chars().take(2).collect::<String>()
+        } else {
+            usb.clone()
+        };
         let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock() {
             s.activo = false;
             s.terminado = true;
@@ -11805,11 +12417,30 @@ fn empezar_copia(
                 if let Some(pedido_ref) = pid {
                     let _ = db.marcar_pedido(pedido_ref, "copiado");
                 }
+                registrar_copia_usb(
+                    &raiz,
+                    &usb,
+                    &detalle,
+                    hechos_final as u64,
+                    importe,
+                    conocido,
+                );
+                bitacora::registrar(
+                    "copia",
+                    &format!(
+                        "{} · {} artículo(s) · {} · {}{}",
+                        usb,
+                        articulos,
+                        format!("{:.1} MB", hechos_final as f64 / 1_000_000.0),
+                        precios::dinero(importe),
+                        if conocido { " · conocido" } else { "" }
+                    ),
+                );
                 if !conocido {
                     let texto = if errores_final > 0 {
-                        format!("Copia terminada con {} error(es) en {}", errores_final, usb)
+                        format!("Copia terminada con {} error(es) en {}", errores_final, aviso_destino)
                     } else {
-                        format!("Copia terminada en {}", usb)
+                        format!("Copia terminada en {}", aviso_destino)
                     };
                     avisos::enviar(texto.clone(), texto);
                 }
@@ -12590,6 +13221,70 @@ fn carpeta_borrable(ruta: &str, raices: &[catalogo_core::db::Root]) -> bool {
             && r != b
             && (r.starts_with(&format!("{}\\", b)) || r.starts_with(&format!("{}/", b)))
     })
+}
+
+/// Añade una línea al registro que se guarda dentro del USB (carpeta Catalogo).
+fn anexar_registro_usb(dir: &Path, texto: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(dir);
+    let ruta = dir.join("registro_catalogo.txt");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ruta)
+    {
+        let _ = writeln!(f, "{}", texto);
+        let _ = f.flush();
+    }
+}
+
+/// Deja un registro legible de la copia en el dispositivo USB.
+fn registrar_copia_usb(
+    dir: &Path,
+    usb: &str,
+    items: &[(String, i64)],
+    total: u64,
+    importe: f64,
+    conocido: bool,
+) {
+    let ahora = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let mut texto = format!(
+        "{} | COPIA | {} | {} artículo(s) | {} | {}{}",
+        ahora,
+        if usb.trim().is_empty() { "USB" } else { usb.trim() },
+        items.len(),
+        fmt_bytes(total),
+        precios::dinero(importe),
+        if conocido { " | conocido (sin costo)" } else { "" }
+    );
+    for (nombre, peso) in items.iter().take(200) {
+        texto.push_str(&format!("
+    - {} ({})", nombre, fmt_bytes(*peso as u64)));
+    }
+    anexar_registro_usb(dir, &texto);
+}
+
+/// Texto de puerto/letra o detalle para los avisos.
+fn puerto_de_evento(ev: &equipo::Evento) -> String {
+    let d = ev.detalle.trim();
+    let bytes = d.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return d.chars().take(2).collect::<String>();
+    }
+    if !d.is_empty() {
+        return d.chars().take(28).collect::<String>();
+    }
+    ev.huella.clone()
+}
+
+fn hash_archivo(ruta: &Path) -> Option<(u64, u64)> {
+    let datos = std::fs::read(ruta).ok()?;
+    let mut h: u64 = 1469598103934665603;
+    for b in &datos {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    Some((datos.len() as u64, h))
 }
 
 fn fmt_bytes(n: u64) -> String {

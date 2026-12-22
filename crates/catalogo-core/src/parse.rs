@@ -305,7 +305,7 @@ pub fn calidad_imagen(ruta: &Path) -> (u64, String) {
 }
 
 /// Imágenes candidatas a portada dentro de una carpeta concreta (sin bajar más).
-fn candidatos_portada(dir: &Path) -> Vec<PathBuf> {
+pub fn candidatos_portada(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };

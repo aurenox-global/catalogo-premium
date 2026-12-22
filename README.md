@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.104)
+# Catálogo Rust (v0.3.105)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,22 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.105
+
+- **Registro**: la bitácora guarda copias y borrados, y cada copia deja un
+  archivo registro_catalogo.txt dentro del USB con fecha, dispositivo,
+  artículos, tamaño e importe.
+- **Portadas**: botón pequeño de descarga en cada carpeta sin imagen para bajar
+  la portada desde internet.
+- **Duplicados**: ventana con imágenes de menor calidad marcadas y repetidas
+  entre carpetas; botón para ver y borrar (con confirmación).
+- **Restaurar de fábrica**: borra catálogo, clientes, historial, precios y
+  ajustes pero conserva la licencia activa.
+- **Estadísticas**: ingresos de hoy, semana, mes, año y reparto entre semana /
+  fin de semana.
+- **Avisos**: se puede elegir que digan el nombre del dispositivo o el
+  puerto/letra.
 
 ## Novedades 0.3.104
 

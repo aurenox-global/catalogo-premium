@@ -205,6 +205,15 @@ fn buscar(
     Some((sinopsis, elenco, imagen))
 }
 
+/// Descarga solo la portada de un título (para el botón de cada carpeta).
+pub fn descargar_solo_portada(it: &MediaItem, tmdb_key: &str, carpeta: &Path) -> Option<String> {
+    if it.categoria.eq_ignore_ascii_case("Musica") {
+        return None;
+    }
+    let (_, _, imagen) = buscar(it, carpeta, true, tmdb_key)?;
+    imagen
+}
+
 /// TMDB: busca película o serie por título, valida título/año y devuelve
 /// (sinopsis, URL de portada).
 fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option<(String, Option<String>)> {

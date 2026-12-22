@@ -911,6 +911,32 @@ impl Db {
         Ok(())
     }
 
+    /// Deja el título sin portada (tras borrar la imagen elegida).
+    pub fn borrar_imagen(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE media SET imagen = NULL WHERE id = ?", params![id])?;
+        Ok(())
+    }
+
+    /// Restaura el programa de fábrica: vacía catálogo, clientes, historial,
+    /// exclusiones y configuración. No toca la licencia (está fuera de la BD).
+    pub fn restaurar_fabrica(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM media;
+             DELETE FROM raices;
+             DELETE FROM pedidos;
+             DELETE FROM pedido_items;
+             DELETE FROM copias;
+             DELETE FROM copia_items;
+             DELETE FROM clientes;
+             DELETE FROM movimientos_cliente;
+             DELETE FROM excluidas;
+             DELETE FROM config;
+             DELETE FROM sqlite_sequence WHERE name IN ('media','raices','pedidos','pedido_items','copias','copia_items','clientes','movimientos_cliente');",
+        )?;
+        Ok(())
+    }
+
     /// Guarda la reseña y el elenco obtenidos de internet.
     /// Borra reseñas/elenco y las portadas descargadas de internet para que
     /// se vuelvan a buscar con la versión corregida del buscador. Las
