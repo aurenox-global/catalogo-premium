@@ -37,6 +37,28 @@ pub struct Dispositivo {
 }
 
 #[derive(Debug, Clone)]
+pub struct Cliente {
+    pub id: i64,
+    pub nombre: String,
+    pub telefono: String,
+    pub nota: String,
+    pub creado: f64,
+    pub ultima: f64,
+    pub saldo: f64,
+    pub movimientos: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MovimientoCliente {
+    pub id: i64,
+    pub cliente_id: i64,
+    pub fecha: f64,
+    pub tipo: String,
+    pub monto: f64,
+    pub nota: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct Root {
     pub id: i64,
     pub ruta: String,
@@ -286,8 +308,24 @@ impl Db {
                 UNIQUE(epoch, huella, evento)
             );
             CREATE INDEX IF NOT EXISTS idx_copias_fecha ON copias(fecha);
-            CREATE INDEX IF NOT EXISTS idx_copias_dispositivo ON copias(dispositivo_id);
-            CREATE INDEX IF NOT EXISTS idx_eventos_dispositivo_epoch ON eventos_dispositivo(epoch);",
+            CREATE INDEX IF NOT EXISTS idx_eventos_dispositivo_epoch ON eventos_dispositivo(epoch);
+            CREATE TABLE IF NOT EXISTS clientes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                telefono TEXT DEFAULT '',
+                nota TEXT DEFAULT '',
+                creado REAL DEFAULT 0,
+                ultima REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS movimientos_cliente (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cliente_id INTEGER NOT NULL,
+                fecha REAL DEFAULT 0,
+                tipo TEXT DEFAULT 'fiado',
+                monto REAL DEFAULT 0,
+                nota TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_mov_cliente ON movimientos_cliente(cliente_id);",
         );
         let columnas = [
             ("peso", "INTEGER DEFAULT 0"),
@@ -338,6 +376,9 @@ impl Db {
             self.conn
                 .execute("ALTER TABLE pedidos ADD COLUMN copiado_en REAL DEFAULT 0", [])?;
         }
+        let _ = self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_copias_dispositivo ON copias(dispositivo_id);",
+        );
         Ok(())
     }
 
@@ -1045,6 +1086,103 @@ impl Db {
         Ok(id)
     }
 
+    pub fn agregar_cliente(&self, nombre: &str, telefono: &str, nota: &str) -> Result<i64> {
+        let ahora = now();
+        self.conn.execute(
+            "INSERT INTO clientes (nombre, telefono, nota, creado, ultima) VALUES (?,?,?,?,?)",
+            params![nombre.trim(), telefono.trim(), nota.trim(), ahora, ahora],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn actualizar_cliente(
+        &self,
+        id: i64,
+        nombre: &str,
+        telefono: &str,
+        nota: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE clientes SET nombre = ?, telefono = ?, nota = ? WHERE id = ?",
+            params![nombre.trim(), telefono.trim(), nota.trim(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clientes(&self) -> Result<Vec<Cliente>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.nombre, COALESCE(c.telefono,''), COALESCE(c.nota,''),
+                    COALESCE(c.creado,0), COALESCE(c.ultima,0),
+                    CAST(COALESCE((SELECT SUM(CASE WHEN m.tipo = 'abono' THEN -m.monto ELSE m.monto END)
+                        FROM movimientos_cliente m WHERE m.cliente_id = c.id), 0) AS REAL),
+                    (SELECT COUNT(*) FROM movimientos_cliente m WHERE m.cliente_id = c.id)
+             FROM clientes c
+             ORDER BY CASE WHEN (SELECT COALESCE(SUM(CASE WHEN m.tipo = 'abono' THEN -m.monto ELSE m.monto END), 0)
+                        FROM movimientos_cliente m WHERE m.cliente_id = c.id) > 0 THEN 0 ELSE 1 END,
+                      lower(c.nombre)",
+        )?;
+        let filas = stmt
+            .query_map([], |r| {
+                Ok(Cliente {
+                    id: r.get(0)?,
+                    nombre: r.get(1)?,
+                    telefono: r.get(2)?,
+                    nota: r.get(3)?,
+                    creado: r.get(4)?,
+                    ultima: r.get(5)?,
+                    saldo: r.get(6)?,
+                    movimientos: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn movimientos_cliente(&self, cliente_id: i64) -> Result<Vec<MovimientoCliente>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, cliente_id, COALESCE(fecha,0), COALESCE(tipo,'fiado'),
+                    CAST(COALESCE(monto,0) AS REAL), COALESCE(nota,'')
+             FROM movimientos_cliente WHERE cliente_id = ? ORDER BY fecha DESC, id DESC",
+        )?;
+        let filas = stmt
+            .query_map(params![cliente_id], |r| {
+                Ok(MovimientoCliente {
+                    id: r.get(0)?,
+                    cliente_id: r.get(1)?,
+                    fecha: r.get(2)?,
+                    tipo: r.get(3)?,
+                    monto: r.get(4)?,
+                    nota: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
+    pub fn registrar_movimiento_cliente(
+        &self,
+        cliente_id: i64,
+        tipo: &str,
+        monto: f64,
+        nota: &str,
+    ) -> Result<i64> {
+        let tipo = if tipo.eq_ignore_ascii_case("abono") { "abono" } else { "fiado" };
+        if monto <= 0.0 {
+            anyhow::bail!("el importe debe ser mayor que 0");
+        }
+        let ahora = now();
+        self.conn.execute(
+            "INSERT INTO movimientos_cliente (cliente_id, fecha, tipo, monto, nota) VALUES (?,?,?,?,?)",
+            params![cliente_id, ahora, tipo, monto, nota.trim()],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "UPDATE clientes SET ultima = ? WHERE id = ?",
+            params![ahora, cliente_id],
+        )?;
+        Ok(id)
+    }
+
     pub fn stats_resumen(&self) -> Result<StatsResumen> {
         let (copias, normales, conocidas, bytes, importe) = self.conn.query_row(
             "SELECT COUNT(*),
@@ -1208,6 +1346,34 @@ impl Db {
             .into_iter()
             .filter(|p| p.estado == "copiado")
             .collect())
+    }
+}
+
+
+#[cfg(test)]
+mod pruebas_clientes {
+    use super::*;
+
+    #[test]
+    fn clientes_saldo_y_movimientos() {
+        let base = std::env::temp_dir().join(format!("catalogo_clientes_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let ruta = base.join("test.db");
+        let db = Db::open(ruta.to_str().unwrap()).unwrap();
+        let id = db.agregar_cliente("Juan Perez", "5555", "cliente de prueba").unwrap();
+        db.registrar_movimiento_cliente(id, "fiado", 100.0, "copia").unwrap();
+        db.registrar_movimiento_cliente(id, "abono", 40.0, "efectivo").unwrap();
+        let lista = db.clientes().unwrap();
+        assert_eq!(lista.len(), 1);
+        assert!((lista[0].saldo - 60.0).abs() < 0.01);
+        assert_eq!(lista[0].movimientos, 2);
+        let movs = db.movimientos_cliente(id).unwrap();
+        assert_eq!(movs.len(), 2);
+        db.actualizar_cliente(id, "Juan P.", "5556", "nota").unwrap();
+        let lista = db.clientes().unwrap();
+        assert_eq!(lista[0].nombre, "Juan P.");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

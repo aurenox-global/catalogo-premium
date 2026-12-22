@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.100)
+# Catálogo Rust (v0.3.101)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,14 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.101
+
+- Nuevo **Clientes y fiado**: fichas de clientes, registro de fiados y abonos,
+  saldo pendiente por cliente y lista de deudores.
+- Generador de **recibo** y **estado de cuenta** para copiar o enviar por WhatsApp.
+- Tablas `clientes` y `movimientos_cliente` (migración aditiva) y corrección del
+  índice de copias para instalaciones nuevas.
 
 ## Novedades 0.3.100
 

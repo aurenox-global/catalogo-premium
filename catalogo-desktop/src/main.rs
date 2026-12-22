@@ -17,7 +17,7 @@ mod tray;
 mod trial_guard;
 mod usb;
 
-use catalogo_core::db::{Copia, Db, Dispositivo, DispositivoCopia, DispositivoHw, MediaItem, Pedido, PedidoItem, StatsDia, StatsHora, StatsResumen, TopDispositivo};
+use catalogo_core::db::{Cliente, Copia, Db, Dispositivo, DispositivoCopia, DispositivoHw, MediaItem, MovimientoCliente, Pedido, PedidoItem, StatsDia, StatsHora, StatsResumen, TopDispositivo};
 use usb::{Entrada, Unidad};
 use catalogo_core::license::{verify_for_machine, verifying_key_from_b64, Plan};
 use catalogo_core::machine;
@@ -895,6 +895,21 @@ struct App {
     importar_rx: Option<std::sync::mpsc::Receiver<Result<catalogo_core::scan::PreviewScan, String>>>,
     importar_analizando: bool,
     importar_msg: String,
+    mostrar_clientes: bool,
+    clientes_cargados: bool,
+    clientes: Vec<Cliente>,
+    cliente_sel: Option<i64>,
+    cliente_nombre: String,
+    cliente_telefono: String,
+    cliente_nota: String,
+    cliente_movs: Vec<MovimientoCliente>,
+    cliente_monto: String,
+    cliente_concepto: String,
+    cliente_msg: String,
+    cliente_recibo: String,
+    cliente_nuevo_nombre: String,
+    cliente_nuevo_telefono: String,
+    cliente_nuevo_nota: String,
     stats_cargadas: bool,
     stats_resumen: StatsResumen,
     stats_dias: Vec<StatsDia>,
@@ -1091,6 +1106,7 @@ impl App {
         let abrir_equipo = std::env::args().any(|a| a == "--equipo");
         let abrir_estadisticas = std::env::args().any(|a| a == "--estadisticas");
         let abrir_importar = std::env::args().any(|a| a == "--importar");
+        let abrir_clientes = std::env::args().any(|a| a == "--clientes");
         let abrir_carpetas = std::env::args().any(|a| a == "--carpetas");
         let mut abrir_licencia = std::env::args().any(|a| a == "--licencia");
         let abrir_historial = std::env::args().any(|a| a == "--historial");
@@ -1373,6 +1389,21 @@ impl App {
             importar_rx: None,
             importar_analizando: false,
             importar_msg: String::new(),
+            mostrar_clientes: abrir_clientes,
+            clientes_cargados: false,
+            clientes: Vec::new(),
+            cliente_sel: None,
+            cliente_nombre: String::new(),
+            cliente_telefono: String::new(),
+            cliente_nota: String::new(),
+            cliente_movs: Vec::new(),
+            cliente_monto: String::new(),
+            cliente_concepto: String::new(),
+            cliente_msg: String::new(),
+            cliente_recibo: String::new(),
+            cliente_nuevo_nombre: String::new(),
+            cliente_nuevo_telefono: String::new(),
+            cliente_nuevo_nota: String::new(),
             stats_cargadas: false,
             stats_resumen: StatsResumen::default(),
             stats_dias: Vec::new(),
@@ -3260,6 +3291,9 @@ impl eframe::App for App {
         }
         if self.mostrar_importar {
             self.ventana_importar(ctx);
+        }
+        if self.mostrar_clientes {
+            self.ventana_clientes(ctx);
         }
         if self.visor.is_some() {
             self.ventana_visor(ctx);
@@ -6913,6 +6947,474 @@ capitulos={}
         self.mostrar_importar = if agregar { false } else { abierta };
     }
 
+    fn recargar_clientes(&mut self) {
+        self.clientes_cargados = true;
+        self.clientes = self
+            .db
+            .as_ref()
+            .and_then(|d| d.clientes().ok())
+            .unwrap_or_default();
+        if self.cliente_sel.is_none()
+            || !self.clientes.iter().any(|c| Some(c.id) == self.cliente_sel)
+        {
+            self.cliente_sel = self.clientes.first().map(|c| c.id);
+        }
+        self.cargar_cliente_actual();
+    }
+
+    fn cargar_cliente_actual(&mut self) {
+        if let Some(id) = self.cliente_sel {
+            if let Some(c) = self.clientes.iter().find(|c| c.id == id).cloned() {
+                self.cliente_nombre = c.nombre.clone();
+                self.cliente_telefono = c.telefono.clone();
+                self.cliente_nota = c.nota.clone();
+                self.cliente_movs = self
+                    .db
+                    .as_ref()
+                    .and_then(|d| d.movimientos_cliente(id).ok())
+                    .unwrap_or_default();
+                self.cliente_recibo = texto_recibo_cliente(
+                    &self.negocio,
+                    &c,
+                    None,
+                    &self.cliente_movs,
+                );
+                return;
+            }
+        }
+        self.cliente_nombre.clear();
+        self.cliente_telefono.clear();
+        self.cliente_nota.clear();
+        self.cliente_movs.clear();
+        self.cliente_recibo.clear();
+    }
+
+    fn ventana_clientes(&mut self, ctx: &egui::Context) {
+        if !self.clientes_cargados {
+            self.recargar_clientes();
+        }
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_clientes;
+        let mut agregar = false;
+        let mut guardar = false;
+        let mut nuevo_mov: Option<&'static str> = None;
+        let mut seleccionar: Option<i64> = None;
+        let mut copiar: Option<String> = None;
+        let mut whatsapp: Option<String> = None;
+        let mut generar_estado = false;
+        let scr = ctx.screen_rect();
+        let ancho = (scr.width() - 28.0).clamp(520.0, 860.0);
+        let alto = (scr.height() - 28.0).max(280.0);
+        let pos = egui::pos2(
+            scr.left() + ((scr.width() - ancho) * 0.5).max(8.0),
+            scr.top() + ((scr.height() - alto) * 0.5).max(8.0),
+        );
+        egui::Window::new("Clientes y fiado")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(ancho)
+            .max_width(ancho)
+            .max_height(alto)
+            .default_pos(pos)
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Clientes y fiado")
+                            .size(15.0)
+                            .strong()
+                            .color(p.texto),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_t(ui, "✕", "Cerrar").clicked() {
+                            abierta = false;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Cuentas por cobrar, fiado y abonos. Genera recibos para copiar o enviar por WhatsApp.",
+                    )
+                    .size(10.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                let deuda_total: f64 = self
+                    .clientes
+                    .iter()
+                    .filter(|c| c.saldo > 0.0)
+                    .map(|c| c.saldo)
+                    .sum::<f64>()
+                    .max(0.0);
+                let deudores = self.clientes.iter().filter(|c| c.saldo > 0.0).count();
+                ui.horizontal_wrapped(|ui| {
+                    stat_card(ui, &p, "CLIENTES", &format!("{}", self.clientes.len()));
+                    stat_card(ui, &p, "DEUDORES", &format!("{}", deudores));
+                    stat_card(ui, &p, "POR COBRAR", &format!("{:.2} $", deuda_total));
+                });
+                ui.add_space(8.0);
+                let alto_scroll = (alto - 180.0).max(180.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("clientes_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.columns(2, |cols| {
+                            let (izq_arr, der_arr) = cols.split_at_mut(1);
+                            let izq = &mut izq_arr[0];
+                            let der = &mut der_arr[0];
+                            izq.label(
+                                egui::RichText::new("Nuevo cliente")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            let _ = campo_texto(izq, &mut self.cliente_nuevo_nombre, 240.0, "Nombre");
+                            let _ = campo_texto(
+                                izq,
+                                &mut self.cliente_nuevo_telefono,
+                                240.0,
+                                "Teléfono (opcional)",
+                            );
+                            let _ = campo_texto(izq, &mut self.cliente_nuevo_nota, 240.0, "Nota (opcional)");
+                            if boton_sec(izq, "Agregar cliente").clicked() {
+                                agregar = true;
+                            }
+                            izq.separator();
+                            izq.label(
+                                egui::RichText::new(format!("Clientes ({})", self.clientes.len()))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            if self.clientes.is_empty() {
+                                izq.label(
+                                    egui::RichText::new("Todavía no hay clientes.")
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                );
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt("lista_clientes")
+                                .max_height(190.0)
+                                .auto_shrink([false, true])
+                                .show(izq, |ui| {
+                                    for c in self.clientes.clone() {
+                                        let texto = if c.saldo > 0.0 {
+                                            format!("{} · debe {:.2} $", c.nombre, c.saldo)
+                                        } else if c.saldo < 0.0 {
+                                            format!("{} · a favor {:.2} $", c.nombre, -c.saldo)
+                                        } else {
+                                            format!("{} · al día", c.nombre)
+                                        };
+                                        let color = if c.saldo > 0.0 {
+                                            p.aviso
+                                        } else {
+                                            p.tenue
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                Some(c.id) == self.cliente_sel,
+                                                egui::RichText::new(texto).size(11.0).color(color),
+                                            )
+                                            .clicked()
+                                        {
+                                            seleccionar = Some(c.id);
+                                        }
+                                        if !c.telefono.trim().is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(&c.telefono)
+                                                    .size(9.0)
+                                                    .color(p.tenue),
+                                            );
+                                        }
+                                    }
+                                });
+                            der.label(
+                                egui::RichText::new("Datos del cliente")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            if let Some(c) = self
+                                .cliente_sel
+                                .and_then(|id| self.clientes.iter().find(|c| c.id == id).cloned())
+                            {
+                                let _ = campo_texto(der, &mut self.cliente_nombre, 240.0, "Nombre");
+                                let _ = campo_texto(
+                                    der,
+                                    &mut self.cliente_telefono,
+                                    240.0,
+                                    "Teléfono",
+                                );
+                                let _ = campo_texto(der, &mut self.cliente_nota, 240.0, "Nota");
+                                if boton_sec(der, "Guardar cambios").clicked() {
+                                    guardar = true;
+                                }
+                                der.add_space(4.0);
+                                let (txt_saldo, col_saldo) = if c.saldo > 0.0 {
+                                    (format!("Debe: {:.2} $", c.saldo), p.error)
+                                } else if c.saldo < 0.0 {
+                                    (format!("A favor: {:.2} $", -c.saldo), t_verde())
+                                } else {
+                                    ("Al día".to_string(), t_verde())
+                                };
+                                der.label(
+                                    egui::RichText::new(txt_saldo)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(col_saldo),
+                                );
+                                der.separator();
+                                der.label(
+                                    egui::RichText::new("Nuevo movimiento")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                der.horizontal(|ui| {
+                                    let _ = campo_texto(ui, &mut self.cliente_monto, 90.0, "Importe $");
+                                    let _ = campo_texto(
+                                        ui,
+                                        &mut self.cliente_concepto,
+                                        140.0,
+                                        "Concepto",
+                                    );
+                                });
+                                der.horizontal(|ui| {
+                                    if boton_sec(ui, "Registrar fiado").clicked() {
+                                        nuevo_mov = Some("fiado");
+                                    }
+                                    if boton_sec(ui, "Registrar abono").clicked() {
+                                        nuevo_mov = Some("abono");
+                                    }
+                                });
+                                der.separator();
+                                der.label(
+                                    egui::RichText::new("Recibo / estado de cuenta")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                der.add(
+                                    egui::TextEdit::multiline(&mut self.cliente_recibo)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_rows(5)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                der.horizontal(|ui| {
+                                    if boton_sec(ui, "Copiar recibo").clicked() {
+                                        let texto = if self.cliente_recibo.trim().is_empty() {
+                                            texto_recibo_cliente(
+                                                &self.negocio,
+                                                &c,
+                                                None,
+                                                &self.cliente_movs,
+                                            )
+                                        } else {
+                                            self.cliente_recibo.clone()
+                                        };
+                                        copiar = Some(texto);
+                                    }
+                                    if boton_sec(ui, "Enviar por WhatsApp").clicked() {
+                                        let texto = if self.cliente_recibo.trim().is_empty() {
+                                            texto_recibo_cliente(
+                                                &self.negocio,
+                                                &c,
+                                                None,
+                                                &self.cliente_movs,
+                                            )
+                                        } else {
+                                            self.cliente_recibo.clone()
+                                        };
+                                        whatsapp = Some(texto);
+                                    }
+                                    if boton_sec(ui, "Estado de cuenta").clicked() {
+                                        generar_estado = true;
+                                    }
+                                });
+                                der.add_space(4.0);
+                                der.label(
+                                    egui::RichText::new(format!(
+                                        "Movimientos ({})",
+                                        self.cliente_movs.len()
+                                    ))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(p.texto),
+                                );
+                                if self.cliente_movs.is_empty() {
+                                    der.label(
+                                        egui::RichText::new("Sin movimientos todavía.")
+                                            .size(10.0)
+                                            .color(p.tenue),
+                                    );
+                                }
+                                egui::ScrollArea::vertical()
+                                    .id_salt("movs_cliente")
+                                    .max_height(170.0)
+                                    .auto_shrink([false, true])
+                                    .show(der, |ui| {
+                                        for m in self.cliente_movs.iter().take(100).cloned() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(fecha_corta(m.fecha))
+                                                        .size(9.5)
+                                                        .monospace()
+                                                        .color(p.tenue),
+                                                );
+                                                let (t, col) = if m.tipo == "abono" {
+                                                    ("ABONO", t_verde())
+                                                } else {
+                                                    ("FIADO", p.aviso)
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(t)
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(col),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!("{:.2} $", m.monto))
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .color(p.texto),
+                                                );
+                                                if !m.nota.trim().is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(&m.nota)
+                                                            .size(9.5)
+                                                            .color(p.tenue),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
+                            } else {
+                                der.label(
+                                    egui::RichText::new(
+                                        "Selecciona o crea un cliente para ver su cuenta.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                            }
+                        });
+                    });
+                if !self.cliente_msg.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.cliente_msg)
+                            .size(10.0)
+                            .color(p.tenue),
+                    );
+                }
+            });
+        if let Some(id) = seleccionar {
+            self.cliente_sel = Some(id);
+            self.cliente_msg.clear();
+            self.cargar_cliente_actual();
+        }
+        if agregar {
+            let nombre = self.cliente_nuevo_nombre.trim().to_string();
+            if nombre.is_empty() {
+                self.cliente_msg = "Escribe el nombre del cliente.".into();
+            } else if let Some(db) = &self.db {
+                match db.agregar_cliente(
+                    &nombre,
+                    self.cliente_nuevo_telefono.trim(),
+                    self.cliente_nuevo_nota.trim(),
+                ) {
+                    Ok(id) => {
+                        self.cliente_sel = Some(id);
+                        self.cliente_nuevo_nombre.clear();
+                        self.cliente_nuevo_telefono.clear();
+                        self.cliente_nuevo_nota.clear();
+                        self.cliente_monto.clear();
+                        self.cliente_concepto.clear();
+                        self.cliente_msg = "Cliente agregado.".into();
+                        self.recargar_clientes();
+                    }
+                    Err(e) => self.cliente_msg = format!("Error: {}", e),
+                }
+            }
+        }
+        if guardar {
+            if let Some(id) = self.cliente_sel {
+                if let Some(db) = &self.db {
+                    match db.actualizar_cliente(
+                        id,
+                        &self.cliente_nombre,
+                        &self.cliente_telefono,
+                        &self.cliente_nota,
+                    ) {
+                        Ok(_) => {
+                            self.cliente_msg = "Datos guardados.".into();
+                            self.recargar_clientes();
+                        }
+                        Err(e) => self.cliente_msg = format!("Error: {}", e),
+                    }
+                }
+            }
+        }
+        if let Some(tipo) = nuevo_mov {
+            if let Some(id) = self.cliente_sel {
+                let monto = self.cliente_monto.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+                if monto <= 0.0 {
+                    self.cliente_msg = "Escribe un importe mayor que 0.".into();
+                } else if let Some(db) = &self.db {
+                    match db.registrar_movimiento_cliente(
+                        id,
+                        tipo,
+                        monto,
+                        self.cliente_concepto.trim(),
+                    ) {
+                        Ok(_) => {
+                            self.cliente_monto.clear();
+                            self.cliente_concepto.clear();
+                            self.cliente_msg = if tipo == "abono" {
+                                "Abono registrado.".into()
+                            } else {
+                                "Fiado registrado.".into()
+                            };
+                            self.recargar_clientes();
+                            if let Some(c) = self.clientes.iter().find(|c| c.id == id).cloned() {
+                                self.cliente_recibo = texto_recibo_cliente(
+                                    &self.negocio,
+                                    &c,
+                                    self.cliente_movs.first(),
+                                    &self.cliente_movs,
+                                );
+                            }
+                        }
+                        Err(e) => self.cliente_msg = format!("Error: {}", e),
+                    }
+                }
+            }
+        }
+        if generar_estado {
+            if let Some(c) = self
+                .cliente_sel
+                .and_then(|id| self.clientes.iter().find(|c| c.id == id).cloned())
+            {
+                self.cliente_recibo = texto_recibo_cliente(
+                    &self.negocio,
+                    &c,
+                    None,
+                    &self.cliente_movs,
+                );
+            }
+        }
+        if let Some(t) = copiar {
+            ctx.copy_text(t);
+            self.cliente_msg = "Recibo copiado al portapapeles.".into();
+        }
+        if let Some(t) = whatsapp {
+            abrir_whatsapp(&t);
+            self.cliente_msg = "Abriendo WhatsApp…".into();
+        }
+        self.mostrar_clientes = abierta;
+    }
+
     fn recargar_equipo(&mut self) {
         self.equipo_cargando = true;
         self.equipo_msg.clear();
@@ -9311,6 +9813,10 @@ capitulos={}
                                         self.mostrar_importar = true;
                                         self.importar_msg.clear();
                                     }
+                                    if boton_sec(ui, "Clientes / fiado").clicked() {
+                                        self.mostrar_clientes = true;
+                                        self.recargar_clientes();
+                                    }
                                     let voz_txt = if self.avisos_voz {
                                         "Voz: activada"
                                     } else {
@@ -10720,6 +11226,75 @@ fn fecha_corta(epoch: f64) -> String {
         Some(dt) => dt.format("%d/%m/%Y %H:%M").to_string(),
         None => "—".to_string(),
     }
+}
+
+fn texto_recibo_cliente(
+    negocio: &str,
+    cliente: &Cliente,
+    mov: Option<&MovimientoCliente>,
+    movs: &[MovimientoCliente],
+) -> String {
+    let mut s = String::new();
+    if !negocio.trim().is_empty() {
+        s.push_str(negocio.trim());
+        s.push('\n');
+    }
+    s.push_str("--------------------------------\n");
+    if let Some(m) = mov {
+        s.push_str(if m.tipo == "abono" {
+            "RECIBO DE ABONO\n"
+        } else {
+            "RECIBO DE FIADO\n"
+        });
+        s.push_str(&format!("Fecha: {}\n", fecha_corta(m.fecha)));
+        s.push_str(&format!("Cliente: {}\n", cliente.nombre));
+        if !cliente.telefono.trim().is_empty() {
+            s.push_str(&format!("Teléfono: {}\n", cliente.telefono.trim()));
+        }
+        s.push_str(&format!("Importe: {:.2} $\n", m.monto));
+        if !m.nota.trim().is_empty() {
+            s.push_str(&format!("Concepto: {}\n", m.nota.trim()));
+        }
+        s.push_str("--------------------------------\n");
+        if cliente.saldo > 0.0 {
+            s.push_str(&format!("Saldo pendiente: {:.2} $\n", cliente.saldo));
+        } else if cliente.saldo < 0.0 {
+            s.push_str(&format!("Saldo a favor: {:.2} $\n", -cliente.saldo));
+        } else {
+            s.push_str("Saldo: al día\n");
+        }
+    } else {
+        s.push_str("ESTADO DE CUENTA\n");
+        s.push_str(&format!("Cliente: {}\n", cliente.nombre));
+        if !cliente.telefono.trim().is_empty() {
+            s.push_str(&format!("Teléfono: {}\n", cliente.telefono.trim()));
+        }
+        s.push_str(&format!("Fecha: {}\n", fecha_corta(chrono::Local::now().timestamp() as f64)));
+        if cliente.saldo > 0.0 {
+            s.push_str(&format!("Saldo pendiente: {:.2} $\n", cliente.saldo));
+        } else if cliente.saldo < 0.0 {
+            s.push_str(&format!("Saldo a favor: {:.2} $\n", -cliente.saldo));
+        } else {
+            s.push_str("Saldo: al día\n");
+        }
+        if movs.is_empty() {
+            s.push_str("Sin movimientos.\n");
+        } else {
+            s.push_str("Últimos movimientos:\n");
+            for m in movs.iter().take(10) {
+                s.push_str(&format!(
+                    "  {}  {}  {:.2} $  {}\n",
+                    fecha_corta(m.fecha),
+                    if m.tipo == "abono" { "ABONO" } else { "FIADO" },
+                    m.monto,
+                    m.nota.trim()
+                ));
+            }
+        }
+    }
+    s.push_str("--------------------------------\n");
+    s.push_str("Gracias.\n");
+    s
 }
 
 fn color_conocido() -> egui::Color32 {
