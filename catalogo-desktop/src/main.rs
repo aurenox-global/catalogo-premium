@@ -1854,6 +1854,8 @@ impl App {
                 }
                 let plan = lic.payload.plan;
                 self.licencia = Some(lic);
+                self.trial_dias_restantes = 0;
+                self.lic_dias = dias_licencia();
                 self.estado = format!("Licencia {} activada.", plan.as_str());
                 self.mostrar_licencia = false;
             }
@@ -5041,6 +5043,7 @@ capitulos={}
         let lic = self.licencia.clone();
         let trial_dias = self.trial_dias_restantes;
         let mut pedir_archivo = false;
+        let mut activada = false;
         egui::Window::new("Licencia")
             .open(&mut abierta)
             .collapsible(false)
@@ -5170,6 +5173,9 @@ capitulos={}
                     );
                     if ui.button("ACTIVAR").clicked() {
                         self.activar_clave();
+                        if self.es_premium() {
+                            activada = true;
+                        }
                     }
                     if ui.button("📂 Importar licencia desde archivo…").clicked() {
                         pedir_archivo = true;
@@ -5200,7 +5206,7 @@ capitulos={}
                     }
                 });
             });
-        self.mostrar_licencia = abierta;
+        self.mostrar_licencia = ventana_licencia_tras_activar(abierta, activada);
 
         if pedir_archivo {
             if let Some(ruta) = rfd::FileDialog::new()
@@ -5215,11 +5221,13 @@ capitulos={}
                                 let (lic, dias) = estado_licencia();
                                 self.licencia = lic;
                                 self.trial_dias_restantes = dias;
-                                self.estado = if self.es_premium() {
-                                    "Licencia activada correctamente.".into()
+                                self.lic_dias = dias_licencia();
+                                if self.es_premium() {
+                                    self.estado = "Licencia activada correctamente.".into();
+                                    self.mostrar_licencia = false;
                                 } else {
-                                    "El archivo no corresponde a este equipo.".into()
-                                };
+                                    self.estado = "El archivo no corresponde a este equipo.".into();
+                                }
                             }
                             Err(e) => self.estado = format!("No se pudo guardar: {}", e),
                         }
@@ -13803,5 +13811,28 @@ fn reparar_red() {
                 0,
             );
         }
+    }
+}
+
+fn ventana_licencia_tras_activar(abierta: bool, activada: bool) -> bool {
+    // Al activar con éxito la ventana debe cerrarse aunque egui haya dejado
+    // `abierta` en true al pintarla en este mismo frame.
+    if activada { false } else { abierta }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn licencia_se_cierra_al_activar() {
+        assert!(!ventana_licencia_tras_activar(true, true));
+        assert!(!ventana_licencia_tras_activar(false, true));
+    }
+
+    #[test]
+    fn licencia_sigue_abierta_si_no_activa() {
+        assert!(ventana_licencia_tras_activar(true, false));
+        assert!(!ventana_licencia_tras_activar(false, false));
     }
 }
