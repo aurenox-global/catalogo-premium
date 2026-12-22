@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.98)
+# Catálogo Rust (v0.3.99)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,14 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.99
+
+- Copias reanudables: si se corta la luz o se desconecta la memoria, al repetir la
+  copia se continúa desde donde quedó el archivo parcial (y se saltan los ya completos).
+- Verificación de tamaño al terminar cada archivo; los fallos se cuentan y se avisan.
+- Aviso antes de copiar si la memoria es FAT/FAT32 y algún archivo supera el límite
+  de 4 GB (o 2 GB en FAT16), con recomendación de usar exFAT/NTFS.
 
 ## Novedades 0.3.98
 

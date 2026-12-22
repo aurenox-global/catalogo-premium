@@ -805,6 +805,7 @@ struct CopiaEstado {
     cancelado: bool,
     inicio: std::time::Instant,
     duracion: f64,
+    errores: u32,
 }
 
 #[derive(Clone)]
@@ -9997,6 +9998,14 @@ fn empezar_copia_lista(
     if trabajos.is_empty() {
         return;
     }
+    let origenes: Vec<PathBuf> = trabajos.iter().map(|(o, _)| o.clone()).collect();
+    if let Some((_, destino)) = trabajos.first() {
+        if let Some(msg) = revisar_fat32(&origenes, destino) {
+            app.estado = msg.clone();
+            avisos::enviar(msg.clone(), msg);
+            return;
+        }
+    }
     let total: u64 = trabajos
         .iter()
         .map(|(o, _)| {
@@ -10041,6 +10050,7 @@ fn empezar_copia_lista(
         cancelado: false,
         inicio: std::time::Instant::now(),
         duracion: 0.0,
+        errores: 0,
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -10062,6 +10072,9 @@ fn empezar_copia_lista(
                 if e.kind() == std::io::ErrorKind::Other {
                     break;
                 }
+                if let Ok(mut s) = estado_hilo.lock() {
+                    s.errores += 1;
+                }
             }
             if mover {
                 let _ = if origen.is_dir() {
@@ -10071,7 +10084,7 @@ fn empezar_copia_lista(
                 };
             }
         }
-        let (hechos, cancelado, total) = {
+        let (hechos, cancelado, total, errores) = {
             let mut s = estado_hilo.lock().unwrap();
             s.activo = false;
             s.terminado = true;
@@ -10081,10 +10094,12 @@ fn empezar_copia_lista(
             }
             s.mensaje = if s.cancelado {
                 "Copia cancelada.".to_string()
+            } else if s.errores > 0 {
+                format!("Copia terminada con {} error(es) en {}", s.errores, destino_txt)
             } else {
                 format!("Copia terminada en {}", destino_txt)
             };
-            (s.hechos, s.cancelado, s.total)
+            (s.hechos, s.cancelado, s.total, s.errores)
         };
         if !cancelado && hechos > 0 {
             if let Ok(db) = Db::open(&ruta_db().display().to_string()) {
@@ -10106,7 +10121,11 @@ fn empezar_copia_lista(
                     conocido_disp,
                 );
                 if !conocido_disp {
-                    let texto = format!("Copia terminada en {}", usb_nombre);
+                    let texto = if errores > 0 {
+                        format!("Copia terminada con {} error(es) en {}", errores, usb_nombre)
+                    } else {
+                        format!("Copia terminada en {}", usb_nombre)
+                    };
                     avisos::enviar(texto.clone(), texto);
                 }
             }
@@ -10130,6 +10149,16 @@ fn empezar_copia(
             return;
         }
     }
+    let fuentes: Vec<PathBuf> = pedido
+        .items
+        .iter()
+        .map(|i| PathBuf::from(normalizar_ruta(&i.ruta)))
+        .collect();
+    if let Some(msg) = revisar_fat32(&fuentes, &destino) {
+        app.estado = msg.clone();
+        avisos::enviar(msg.clone(), msg);
+        return;
+    }
     let total: u64 = pedido
         .items
         .iter()
@@ -10152,6 +10181,7 @@ fn empezar_copia(
         cancelado: false,
         inicio: std::time::Instant::now(),
         duracion: 0.0,
+        errores: 0,
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);
@@ -10202,6 +10232,9 @@ fn empezar_copia(
                     if e.kind() == std::io::ErrorKind::Other {
                         break;
                     }
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        s.errores += 1;
+                    }
                 }
             } else {
                 let destino_item = raiz.join(limpiar_nombre(&it.titulo));
@@ -10209,7 +10242,7 @@ fn empezar_copia(
             }
         }
         let usb = etiqueta_usb(&destino);
-        let (hechos_final, cancelado_final) = if let Ok(mut s) = estado_hilo.lock() {
+        let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock() {
             s.activo = false;
             s.terminado = true;
             s.duracion = s.inicio.elapsed().as_secs_f64();
@@ -10218,12 +10251,14 @@ fn empezar_copia(
             }
             s.mensaje = if s.cancelado {
                 "Copia cancelada.".to_string()
+            } else if s.errores > 0 {
+                format!("Copia terminada con {} error(es) en {}", s.errores, raiz.display())
             } else {
                 format!("Copia terminada en {}", raiz.display())
             };
-            (s.hechos, s.cancelado)
+            (s.hechos, s.cancelado, s.errores)
         } else {
-            (0, false)
+            (0, false, 0)
         };
         if !cancelado_final && hechos_final > 0 {
             if let Ok(db) = Db::open(&ruta_db().display().to_string()) {
@@ -10248,7 +10283,11 @@ fn empezar_copia(
                     let _ = db.marcar_pedido(pedido_ref, "copiado");
                 }
                 if !conocido {
-                    let texto = format!("Copia terminada en {}", usb);
+                    let texto = if errores_final > 0 {
+                        format!("Copia terminada con {} error(es) en {}", errores_final, usb)
+                    } else {
+                        format!("Copia terminada en {}", usb)
+                    };
                     avisos::enviar(texto.clone(), texto);
                 }
             }
@@ -10584,14 +10623,142 @@ fn fmt_eta(segundos: u64) -> String {
     }
 }
 
+fn sistema_archivos_destino(destino: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetVolumeInformationW(
+                raiz: *const u16,
+                nombre: *mut u16,
+                tam: u32,
+                serial: *mut u32,
+                max_len: *mut u32,
+                flags: *mut u32,
+                sistema: *mut u16,
+                tam_sis: u32,
+            ) -> i32;
+        }
+        let raiz = destino.components().next()?;
+        let mut letra = raiz.as_os_str().to_string_lossy().to_string();
+        if !letra.ends_with('\\') {
+            letra.push('\\');
+        }
+        let wide: Vec<u16> = std::ffi::OsStr::new(&letra)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut fsbuf = [0u16; 64];
+        let ok = unsafe {
+            GetVolumeInformationW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fsbuf.as_mut_ptr(),
+                fsbuf.len() as u32,
+            )
+        };
+        if ok != 0 {
+            let s = String::from_utf16_lossy(&fsbuf);
+            let s = s.trim_matches('\0').trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = destino;
+        None
+    }
+}
+
+fn archivo_mayor_a(ruta: &Path, limite: u64) -> Option<(PathBuf, u64)> {
+    if ruta.is_file() {
+        let tam = std::fs::metadata(ruta).map(|m| m.len()).unwrap_or(0);
+        return if tam > limite {
+            Some((ruta.to_path_buf(), tam))
+        } else {
+            None
+        };
+    }
+    if ruta.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(ruta) {
+            for e in rd.flatten() {
+                if let Some(h) = archivo_mayor_a(&e.path(), limite) {
+                    return Some(h);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn revisar_fat32(origenes: &[PathBuf], destino: &Path) -> Option<String> {
+    let fs = sistema_archivos_destino(destino)?;
+    let fsl = fs.to_lowercase();
+    if !fsl.starts_with("fat") {
+        return None;
+    }
+    let limite = if fsl.contains("fat32") {
+        4_294_967_295u64
+    } else {
+        2_147_483_647u64
+    };
+    for o in origenes {
+        if let Some((p, tam)) = archivo_mayor_a(o, limite) {
+            let nombre = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.display().to_string());
+            return Some(format!(
+                "No se puede copiar «{}» ({:.2} GB): la memoria es {} y no admite archivos mayores de {:.0} GB. Usa exFAT/NTFS o elige otro archivo.",
+                nombre,
+                tam as f64 / 1_073_741_824.0,
+                fs,
+                limite as f64 / 1_073_741_824.0
+            ));
+        }
+    }
+    None
+}
+
 fn copiar_archivo(
     origen: &Path,
     destino: &Path,
     estado: &Arc<Mutex<CopiaEstado>>,
 ) -> std::io::Result<()> {
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let total = std::fs::metadata(origen)?.len();
+    let existente = std::fs::metadata(destino).ok().map(|m| m.len()).unwrap_or(0);
+    if existente == total && total > 0 {
+        if let Ok(mut s) = estado.lock() {
+            s.hechos += total;
+        }
+        return Ok(());
+    }
+    let reanudar = existente > 0 && existente < total;
+    let ya = if reanudar { existente } else { 0 };
     let mut entrada = std::fs::File::open(origen)?;
-    let mut salida = std::fs::File::create(destino)?;
+    let mut salida = if reanudar {
+        entrada.seek(SeekFrom::Start(ya))?;
+        let mut f = std::fs::OpenOptions::new().write(true).open(destino)?;
+        f.seek(SeekFrom::Start(ya))?;
+        if let Ok(mut s) = estado.lock() {
+            s.hechos += ya;
+        }
+        f
+    } else {
+        if let Some(padre) = destino.parent() {
+            let _ = std::fs::create_dir_all(padre);
+        }
+        std::fs::File::create(destino)?
+    };
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         loop {
@@ -10623,6 +10790,17 @@ fn copiar_archivo(
         }
     }
     let _ = salida.sync_all();
+    drop(salida);
+    let escrito = std::fs::metadata(destino).map(|m| m.len()).unwrap_or(0);
+    if escrito != total {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "el archivo copiado no coincide en tamaño ({} de {} bytes)",
+                escrito, total
+            ),
+        ));
+    }
     Ok(())
 }
 
@@ -10661,6 +10839,9 @@ fn copiar_dir(origen: &Path, destino: &Path, estado: &Arc<Mutex<CopiaEstado>>) {
         } else if let Err(e) = copiar_archivo(&p, &d, estado) {
             if e.kind() == std::io::ErrorKind::Other {
                 return;
+            }
+            if let Ok(mut s) = estado.lock() {
+                s.errores += 1;
             }
         }
     }
