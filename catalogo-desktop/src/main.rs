@@ -806,6 +806,7 @@ struct CopiaEstado {
     inicio: std::time::Instant,
     duracion: f64,
     errores: u32,
+    importe: f64,
 }
 
 #[derive(Clone)]
@@ -1056,6 +1057,7 @@ struct App {
     cruzados_duplicados: Vec<Vec<(i64, String, String)>>,
     duplicados_analizados: bool,
     confirmar_borrar_img: Option<(i64, String)>,
+    ultimo_aviso_deuda: std::time::Instant,
 }
 
 impl App {
@@ -1594,6 +1596,9 @@ impl App {
             cruzados_duplicados: Vec::new(),
             duplicados_analizados: false,
             confirmar_borrar_img: None,
+            ultimo_aviso_deuda: std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(6 * 3600))
+                .unwrap_or_else(std::time::Instant::now),
         }
     }
 
@@ -1966,6 +1971,31 @@ impl eframe::App for App {
             }
             for a in nuevos {
                 self.mostrar_aviso(&a.visual, &a.voz);
+            }
+        }
+        if self.ultimo_aviso_deuda.elapsed().as_secs() >= 6 * 3600 {
+            self.ultimo_aviso_deuda = std::time::Instant::now();
+            if let Some(db) = &self.db {
+                if let Ok(lista) = db.clientes() {
+                    let ts = ahora() as f64;
+                    let vencidas: Vec<Cliente> = lista
+                        .into_iter()
+                        .filter(|c| c.saldo > 0.0 && c.vence > 0.0 && c.vence <= ts)
+                        .collect();
+                    if !vencidas.is_empty() {
+                        let detalle: Vec<String> = vencidas
+                            .iter()
+                            .take(4)
+                            .map(|c| format!("{} ({:.2} $)", c.nombre, c.saldo))
+                            .collect();
+                        let texto = format!(
+                            "{} deuda(s) vencida(s): {}",
+                            vencidas.len(),
+                            detalle.join(", ")
+                        );
+                        self.mostrar_aviso(&texto, &texto);
+                    }
+                }
             }
         }
         if let Some(rx) = self.equipo_rx.take() {
@@ -4141,6 +4171,130 @@ impl App {
         }
         if !abierta {
             self.borrar_item = None;
+        }
+    }
+
+    fn carpetas_usb_capitulos(&self, destino: &Path) -> Vec<PathBuf> {
+        let mut carpetas: Vec<PathBuf> = Vec::new();
+        let titulo = self
+            .caps_item
+            .as_ref()
+            .map(|i| i.titulo.clone())
+            .unwrap_or_default();
+        for c in &self.capitulos {
+            let grupo = Path::new(&c.ruta)
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| titulo.clone());
+            let p = destino.join("Catalogo").join(limpiar_nombre(&grupo));
+            if !carpetas.iter().any(|x| x == &p) {
+                carpetas.push(p);
+            }
+        }
+        carpetas
+    }
+
+    fn borrar_archivo_capitulo(&self, destino: &Path, idx: usize) -> bool {
+        let Some(cap) = self.capitulos.get(idx) else { return false };
+        let nombre = Path::new(&cap.ruta)
+            .file_name()
+            .map(|s| limpiar_nombre(&s.to_string_lossy()).to_lowercase())
+            .unwrap_or_default();
+        let mut borrado = false;
+        for carpeta in self.carpetas_usb_capitulos(destino) {
+            if let Ok(rd) = std::fs::read_dir(&carpeta) {
+                for e in rd.flatten() {
+                    if e.path().is_file()
+                        && limpiar_nombre(&e.file_name().to_string_lossy()).to_lowercase() == nombre
+                        && std::fs::remove_file(e.path()).is_ok()
+                    {
+                        borrado = true;
+                    }
+                }
+            }
+        }
+        borrado
+    }
+
+    fn borrar_capitulo_usb_idx(&mut self, destino: &Path, idx: usize) {
+        if self.borrar_archivo_capitulo(destino, idx) {
+            let titulo = self.capitulos.get(idx).map(|c| c.titulo.clone()).unwrap_or_default();
+            bitacora::registrar("borrado", &format!("Capítulo borrado del USB: {}", titulo));
+            anexar_registro_usb(
+                &destino.join("Catalogo"),
+                &format!(
+                    "{} | BORRADO | capítulo {} en USB",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                    titulo
+                ),
+            );
+            self.caps_msg =
+                "Capítulo borrado del USB. La próxima continuación lo volverá a copiar.".into();
+        } else {
+            self.caps_msg = "Ese capítulo no está copiado en el USB elegido.".into();
+        }
+    }
+
+    fn retroceder_capitulos(&mut self, destino: &Path, n: usize) {
+        let carpetas = self.carpetas_usb_capitulos(destino);
+        let mut indices: Vec<usize> = Vec::new();
+        for (i, c) in self.capitulos.iter().enumerate() {
+            let nombre = Path::new(&c.ruta)
+                .file_name()
+                .map(|s| limpiar_nombre(&s.to_string_lossy()).to_lowercase())
+                .unwrap_or_default();
+            let copiado = carpetas.iter().any(|carpeta| {
+                std::fs::read_dir(carpeta)
+                    .ok()
+                    .map(|rd| {
+                        rd.flatten().any(|e| {
+                            e.path().is_file()
+                                && limpiar_nombre(&e.file_name().to_string_lossy()).to_lowercase()
+                                    == nombre
+                        })
+                    })
+                    .unwrap_or(false)
+            });
+            if copiado {
+                indices.push(i);
+            }
+        }
+        if indices.is_empty() {
+            self.caps_msg = "No hay capítulos copiados en el USB elegido.".into();
+            return;
+        }
+        let mut hechos = 0usize;
+        for i in indices.into_iter().rev().take(n) {
+            if self.borrar_archivo_capitulo(destino, i) {
+                hechos += 1;
+            }
+        }
+        if hechos > 0 {
+            let titulo = self
+                .caps_item
+                .as_ref()
+                .map(|i| i.titulo.clone())
+                .unwrap_or_default();
+            bitacora::registrar(
+                "borrado",
+                &format!("{} capítulo(s) borrados del USB (retroceder): {}", hechos, titulo),
+            );
+            anexar_registro_usb(
+                &destino.join("Catalogo"),
+                &format!(
+                    "{} | BORRADO | retroceder {} capítulo(s) de {} en USB",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                    hechos,
+                    titulo
+                ),
+            );
+            self.caps_msg = format!(
+                "Se borraron {} capítulo(s) del USB. La próxima continuación los volverá a copiar.",
+                hechos
+            );
+        } else {
+            self.caps_msg = "No se pudo borrar ningún capítulo del USB.".into();
         }
     }
 
@@ -8022,6 +8176,7 @@ capitulos={}
         let mut agregar = false;
         let mut guardar = false;
         let mut nuevo_mov: Option<&'static str> = None;
+        let mut vence_accion: Option<f64> = None;
         let mut seleccionar: Option<i64> = None;
         let mut copiar: Option<String> = None;
         let mut whatsapp: Option<String> = None;
@@ -8130,7 +8285,17 @@ capitulos={}
                                             } else {
                                                 String::new()
                                             };
-                                            format!("{} · debe {:.2} $ {}", c.nombre, c.saldo, dias)
+                                            let vencida = if c.vence > 0.0
+                                                && c.vence <= ahora() as f64
+                                            {
+                                                " · VENCIDA"
+                                            } else {
+                                                ""
+                                            };
+                                            format!(
+                                                "{} · debe {:.2} $ {}{}",
+                                                c.nombre, c.saldo, dias, vencida
+                                            )
                                         } else if c.saldo < 0.0 {
                                             format!("{} · a favor {:.2} $", c.nombre, -c.saldo)
                                         } else {
@@ -8205,6 +8370,46 @@ capitulos={}
                                             .size(11.0)
                                             .color(p.aviso),
                                     );
+                                    let ahora_ts = ahora() as f64;
+                                    if c.vence > 0.0 {
+                                        let dias = ((c.vence - ahora_ts) / 86_400.0).floor() as i64;
+                                        let (txt_v, col_v) = if dias < 0 {
+                                            (
+                                                format!("Vencida hace {} día(s).", -dias),
+                                                p.error,
+                                            )
+                                        } else if dias == 0 {
+                                            ("Vence hoy.".to_string(), p.aviso)
+                                        } else {
+                                            (format!("Vence en {} día(s).", dias), p.aviso)
+                                        };
+                                        der.label(
+                                            egui::RichText::new(txt_v).size(11.0).color(col_v),
+                                        );
+                                    } else {
+                                        der.label(
+                                            egui::RichText::new("Sin fecha de vencimiento.")
+                                                .size(10.0)
+                                                .color(p.tenue),
+                                        );
+                                    }
+                                    der.horizontal(|ui| {
+                                        for (d, txt) in
+                                            [(7.0, "+7 días"), (15.0, "+15 días"), (30.0, "+30 días")]
+                                        {
+                                            if boton_sec(ui, txt)
+                                                .on_hover_text("Fija el vencimiento de la deuda")
+                                                .clicked()
+                                            {
+                                                vence_accion = Some(ahora_ts + d * 86_400.0);
+                                            }
+                                        }
+                                        if c.vence > 0.0
+                                            && boton_sec(ui, "Quitar vencimiento").clicked()
+                                        {
+                                            vence_accion = Some(0.0);
+                                        }
+                                    });
                                 }
                                 der.separator();
                                 der.label(
@@ -8390,6 +8595,23 @@ capitulos={}
                     ) {
                         Ok(_) => {
                             self.cliente_msg = "Datos guardados.".into();
+                            self.recargar_clientes();
+                        }
+                        Err(e) => self.cliente_msg = format!("Error: {}", e),
+                    }
+                }
+            }
+        }
+        if let Some(v) = vence_accion {
+            if let Some(id) = self.cliente_sel {
+                if let Some(db) = &self.db {
+                    match db.set_cliente_vence(id, v) {
+                        Ok(_) => {
+                            self.cliente_msg = if v > 0.0 {
+                                "Fecha de vencimiento guardada.".into()
+                            } else {
+                                "Vencimiento quitado.".into()
+                            };
                             self.recargar_clientes();
                         }
                         Err(e) => self.cliente_msg = format!("Error: {}", e),
@@ -9317,6 +9539,9 @@ capitulos={}
             .unwrap_or_else(|| "Capítulos".to_string());
         let mut anadir: Option<Vec<Capitulo>> = None;
         let mut continuar: Option<PathBuf> = None;
+        let mut borrar_cap: Option<usize> = None;
+        let mut retroceder: Option<PathBuf> = None;
+        let hay_destino = self.caps_destino.is_some();
         egui::Window::new("Elegir capítulos")
             .title_bar(false)
             .resizable(true)
@@ -9391,7 +9616,7 @@ capitulos={}
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
                     .show(ui, |ui| {
-                        for c in self.capitulos.iter_mut() {
+                        for (i, c) in self.capitulos.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 let mut sel = c.sel;
                                 if ui.checkbox(&mut sel, "").changed() {
@@ -9414,6 +9639,14 @@ capitulos={}
                                                 .size(10.0)
                                                 .color(p.tenue),
                                         );
+                                        if hay_destino
+                                            && ui
+                                                .small_button("Borrar del USB")
+                                                .on_hover_text("Borra este capítulo del USB elegido")
+                                                .clicked()
+                                        {
+                                            borrar_cap = Some(i);
+                                        }
                                     },
                                 );
                             });
@@ -9482,13 +9715,25 @@ capitulos={}
                     }
                 });
                 if self.caps_destino.is_some() {
-                    let etiqueta = format!(
-                        "Borrar y copiar {} capítulos más",
-                        self.caps_continuar.max(1)
-                    );
-                    if boton_sec(ui, &etiqueta).clicked() {
-                        continuar = self.caps_destino.clone();
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let etiqueta = format!(
+                            "Borrar y copiar {} capítulos más",
+                            self.caps_continuar.max(1)
+                        );
+                        if boton_sec(ui, &etiqueta).clicked() {
+                            continuar = self.caps_destino.clone();
+                        }
+                        let atras = format!(
+                            "Retroceder {} (borrar últimos copiados)",
+                            self.caps_continuar.max(1)
+                        );
+                        if boton_sec(ui, &atras)
+                            .on_hover_text("Borra los últimos capítulos copiados del USB para volver atrás")
+                            .clicked()
+                        {
+                            retroceder = self.caps_destino.clone();
+                        }
+                    });
                 }
                 if !self.caps_msg.is_empty() {
                     ui.label(
@@ -9539,6 +9784,15 @@ capitulos={}
         self.mostrar_capitulos = abierta;
         if let Some(dest) = continuar {
             self.continuar_capitulos(dest);
+        }
+        if let Some(i) = borrar_cap {
+            if let Some(dest) = self.caps_destino.clone() {
+                self.borrar_capitulo_usb_idx(&dest, i);
+            }
+        }
+        if let Some(dest) = retroceder {
+            let n = self.caps_continuar.max(1);
+            self.retroceder_capitulos(&dest, n);
         }
     }
 
@@ -9934,7 +10188,18 @@ capitulos={}
                 ui.separator();
                 // Si hay una copia en curso o terminada, mostrarla siempre.
                 if let Some(estado) = self.copia.clone() {
-                    let (activo, hechos, total, mensaje, terminado, pausado, cancelado, inicio, duracion) = {
+                    let (
+                        activo,
+                        hechos,
+                        total,
+                        mensaje,
+                        terminado,
+                        pausado,
+                        cancelado,
+                        inicio,
+                        duracion,
+                        importe_estado,
+                    ) = {
                         let e = estado.lock().unwrap();
                         (
                             e.activo,
@@ -9946,6 +10211,7 @@ capitulos={}
                             e.cancelado,
                             e.inicio,
                             e.duracion,
+                            e.importe,
                         )
                     };
                     if activo || terminado {
@@ -9998,6 +10264,26 @@ capitulos={}
                             }
                         ));
                         ui.label(&mensaje);
+                        let importe_vivo = match self.precios.modo {
+                            Modo::Categoria => {
+                                if total > 0 {
+                                    importe_estado * (hechos as f64 / total as f64)
+                                } else {
+                                    importe_estado
+                                }
+                            }
+                            _ => self.precio_gb_num(hechos as i64),
+                        };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "A pagar según lo copiado: {}  ·  Total: {}",
+                                precios::dinero(importe_vivo),
+                                precios::dinero(importe_estado)
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(paleta(tema_actual()).aviso),
+                        );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if activo {
@@ -12166,6 +12452,7 @@ fn empezar_copia_lista(
         inicio: std::time::Instant::now(),
         duracion: 0.0,
         errores: 0,
+        importe: (total as f64 / 1_000_000_000.0) * precio_gb.max(0.0),
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -12310,6 +12597,7 @@ fn empezar_copia(
         inicio: std::time::Instant::now(),
         duracion: 0.0,
         errores: 0,
+        importe,
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);

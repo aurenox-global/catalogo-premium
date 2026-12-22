@@ -50,6 +50,8 @@ pub struct Cliente {
     pub movimientos: i64,
     /// Días que lleva con saldo pendiente desde el último abono.
     pub dias_sin_pagar: i64,
+    /// Fecha de vencimiento de la deuda (epoch; 0 = sin vencimiento).
+    pub vence: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -320,7 +322,8 @@ impl Db {
                 telefono TEXT DEFAULT '',
                 nota TEXT DEFAULT '',
                 creado REAL DEFAULT 0,
-                ultima REAL DEFAULT 0
+                ultima REAL DEFAULT 0,
+                vence REAL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS movimientos_cliente (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -355,6 +358,16 @@ impl Db {
                 self.conn
                     .execute(&format!("ALTER TABLE media ADD COLUMN {} {}", nombre, tipo), [])?;
             }
+        }
+        let cols_cli: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(clientes)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !cols_cli.iter().any(|c| c == "vence") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE clientes ADD COLUMN vence REAL DEFAULT 0", []);
         }
         let cols_ped: Vec<String> = self
             .conn
@@ -1168,6 +1181,15 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Fija la fecha de vencimiento de la deuda (0 = sin vencimiento).
+    pub fn set_cliente_vence(&self, id: i64, vence: f64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE clientes SET vence = ? WHERE id = ?",
+            params![vence, id],
+        )?;
+        Ok(())
+    }
+
     pub fn actualizar_cliente(
         &self,
         id: i64,
@@ -1192,7 +1214,8 @@ impl Db {
                     CAST(COALESCE((SELECT MIN(m.fecha) FROM movimientos_cliente m
                         WHERE m.cliente_id = c.id AND m.tipo = 'fiado'
                         AND m.fecha > COALESCE((SELECT MAX(a.fecha) FROM movimientos_cliente a
-                            WHERE a.cliente_id = c.id AND a.tipo = 'abono'), 0)), 0) AS REAL)
+                            WHERE a.cliente_id = c.id AND a.tipo = 'abono'), 0)), 0) AS REAL),
+                    CAST(COALESCE(c.vence, 0) AS REAL)
              FROM clientes c
              ORDER BY CASE WHEN (SELECT COALESCE(SUM(CASE WHEN m.tipo = 'abono' THEN -m.monto ELSE m.monto END), 0)
                         FROM movimientos_cliente m WHERE m.cliente_id = c.id) > 0 THEN 0 ELSE 1 END,
@@ -1218,6 +1241,7 @@ impl Db {
                             0
                         }
                     },
+                    vence: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

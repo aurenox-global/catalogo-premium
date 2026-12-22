@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.105)
+# Catálogo Rust (v0.3.106)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,15 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.106
+
+- **Capítulos en USB**: botón para borrar un capítulo concreto del USB y otro
+  para retroceder N capítulos (borrar los últimos copiados).
+- **Deudas**: fecha de vencimiento por cliente (+7, +15, +30 días o quitar),
+  aviso visual/por voz de deudas vencidas cada 6 horas y marca VENCIDA.
+- **Copia**: importe recalculado en vivo según los datos copiados, tanto en
+  tarifa por GB como por tramos.
 
 ## Novedades 0.3.105
 
