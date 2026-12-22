@@ -211,6 +211,7 @@ mod win {
         ) -> i32;
         fn DestroyMenu(menu: HMENU) -> i32;
         fn GetCursorPos(pt: *mut POINT) -> i32;
+        fn SetForegroundWindow(hwnd: HWND) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn RegisterDeviceNotificationW(
             recipient: HANDLE,
@@ -455,6 +456,19 @@ mod win {
     }
 
     fn abrir_app() {
+        // Si la app ya está abierta (aunque esté minimizada), solo se trae al
+        // frente; nunca se lanza una ventana nueva.
+        unsafe {
+            let h = app_hwnd();
+            if h != 0 {
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, 9); // SW_RESTORE
+                }
+                ShowWindow(h, 5); // SW_SHOW
+                SetForegroundWindow(h);
+                return;
+            }
+        }
         if let Some(exe) = APP_PATH.get() {
             let _ = std::process::Command::new(exe).spawn();
             return;

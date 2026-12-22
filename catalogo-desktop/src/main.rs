@@ -723,7 +723,67 @@ fn configuracion_warp() -> Option<eframe::egui_wgpu::WgpuConfiguration> {
     })
 }
 
+/// Evita abrir una segunda ventana del catálogo: si ya hay una instancia,
+/// la trae al frente y termina. Los reintentos con otro motor gráfico
+/// (--wgpu / --warp) sí continúan para no romper el respaldo de arranque.
+#[cfg(target_os = "windows")]
+fn enfocar_instancia_existente() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attrs: *mut core::ffi::c_void, owner: i32, name: *const u16) -> isize;
+        fn GetLastError() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class_name: *const u16, title: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    let mut nombre: Vec<u16> = "Local\\CatalogoPremiumInstanciaUnica"
+        .encode_utf16()
+        .collect();
+    nombre.push(0);
+    let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, nombre.as_ptr()) };
+    if handle == 0 {
+        return false;
+    }
+    if unsafe { GetLastError() } != 183 {
+        return false;
+    }
+    // El proceso de respaldo (otro motor) debe continuar; su handle mantiene
+    // vivo el mutex mientras la ventana anterior termina de cerrarse.
+    if std::env::args().any(|a| a == "--wgpu" || a == "--warp") {
+        return false;
+    }
+    let mut titulo: Vec<u16> = "Catálogo Premium".encode_utf16().collect();
+    titulo.push(0);
+    for _ in 0..20 {
+        let h = unsafe { FindWindowW(std::ptr::null(), titulo.as_ptr()) };
+        if h != 0 {
+            unsafe {
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, 9); // SW_RESTORE
+                }
+                ShowWindow(h, 5); // SW_SHOW
+                SetForegroundWindow(h);
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn enfocar_instancia_existente() -> bool {
+    false
+}
+
 fn main() -> eframe::Result<()> {
+    if enfocar_instancia_existente() {
+        return Ok(());
+    }
     arranque::instalar();
     let motor = Motor::desde_args();
     arranque::log(&format!(

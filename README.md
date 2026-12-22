@@ -1,4 +1,4 @@
-# Catálogo Rust (v0.3.106)
+# Catálogo Rust (v0.3.107)
 
 Reescritura en Rust del catálogo de ventas: app de escritorio, núcleo compartido,
 generador de licencias y (en curso) app Android.
@@ -54,6 +54,12 @@ La clave privada (keys/private.key) no se distribuye nunca.
 - [x] App Android del catálogo (APK debug y release)
 - [x] App Android del generador (APK debug y release)
 - [x] Servidor móvil / QR en Rust
+
+## Novedades 0.3.107
+
+- **Una sola ventana**: al tocar la burbuja flotante se abre la ventana que ya
+  existe (aunque esté minimizada) en lugar de crear otra. Catálogo Premium
+  también impide abrir una segunda instancia al iniciarlo manualmente.
 
 ## Novedades 0.3.106
 
