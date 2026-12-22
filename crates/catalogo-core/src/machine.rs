@@ -33,19 +33,27 @@ fn machine_guid_vista(flags_vista: u32) -> Option<String> {
 
     #[link(name = "advapi32")]
     extern "system" {
-        fn RegGetValueW(
+        fn RegOpenKeyExW(
             hkey: isize,
             lpSubKey: *const u16,
-            lpValue: *const u16,
-            dwFlags: u32,
-            pdwType: *mut u32,
-            pvData: *mut core::ffi::c_void,
-            pcbData: *mut u32,
+            ulOptions: u32,
+            samDesired: u32,
+            phkResult: *mut isize,
         ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            lpValueName: *const u16,
+            lpReserved: *mut u32,
+            lpType: *mut u32,
+            lpData: *mut u8,
+            lpcbData: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
     }
 
     const HKEY_LOCAL_MACHINE: isize = 0x80000002u32 as i32 as isize;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const KEY_READ: u32 = 0x20019;
+    const REG_SZ: u32 = 1;
 
     let wide = |s: &str| -> Vec<u16> {
         std::ffi::OsStr::new(s)
@@ -55,38 +63,62 @@ fn machine_guid_vista(flags_vista: u32) -> Option<String> {
     };
     let sub = wide(r"SOFTWARE\Microsoft\Cryptography");
     let val = wide("MachineGuid");
-    let flags = RRF_RT_REG_SZ | flags_vista;
-    let mut tam: u32 = 0;
-    unsafe {
-        let rc = RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            sub.as_ptr(),
-            val.as_ptr(),
-            flags,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut tam,
-        );
-        if rc != 0 || tam == 0 {
-            return None;
-        }
-        let mut buf: Vec<u16> = vec![0; tam as usize / 2 + 1];
-        let rc = RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            sub.as_ptr(),
-            val.as_ptr(),
-            flags,
-            std::ptr::null_mut(),
-            buf.as_mut_ptr() as *mut core::ffi::c_void,
-            &mut tam,
-        );
-        if rc != 0 {
-            return None;
-        }
-        let s = String::from_utf16_lossy(&buf);
-        let s = s.trim_matches('\0').trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
+
+    // RegGetValueW ignora o rechaza los flags WOW64 en algunas versiones y
+    // en un proceso de 32 bits lee la vista equivocada (o falla y cae al
+    // nombre del equipo). Abrir la clave con RegOpenKeyExW + KEY_WOW64_64KEY
+    // garantiza el mismo MachineGuid en los builds de 32 y 64 bits.
+    let mut vistas = vec![flags_vista];
+    if flags_vista != 0 {
+        vistas.push(0);
     }
+    unsafe {
+        for flags in vistas {
+            let mut hkey: isize = 0;
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                sub.as_ptr(),
+                0,
+                KEY_READ | flags,
+                &mut hkey,
+            ) != 0
+            {
+                continue;
+            }
+            let mut tipo: u32 = 0;
+            let mut tam: u32 = 0;
+            let rc = RegQueryValueExW(
+                hkey,
+                val.as_ptr(),
+                std::ptr::null_mut(),
+                &mut tipo,
+                std::ptr::null_mut(),
+                &mut tam,
+            );
+            if rc == 0 && tam > 0 && (tipo == REG_SZ || tipo == 0) {
+                let mut buf: Vec<u16> = vec![0; tam as usize / 2 + 1];
+                let rc2 = RegQueryValueExW(
+                    hkey,
+                    val.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut tipo,
+                    buf.as_mut_ptr() as *mut u8,
+                    &mut tam,
+                );
+                RegCloseKey(hkey);
+                if rc2 == 0 {
+                    let s = String::from_utf16_lossy(&buf);
+                    let s = s.trim_matches('\0').trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            } else {
+                RegCloseKey(hkey);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
