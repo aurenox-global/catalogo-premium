@@ -17,7 +17,7 @@ mod win {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
     type HWND = isize;
@@ -133,6 +133,8 @@ mod win {
     const WM_DEVICECHANGE: u32 = 0x0219;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_RBUTTONUP: u32 = 0x0205;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_MOUSEMOVE: u32 = 0x0200;
 
     const SW_HIDE: i32 = 0;
     const SW_SHOWNOACTIVATE: i32 = 4;
@@ -160,6 +162,12 @@ mod win {
     static DIRTY: AtomicBool = AtomicBool::new(true);
     static TICKS: AtomicU32 = AtomicU32::new(0);
     static APP_PATH: OnceLock<PathBuf> = OnceLock::new();
+    static ARRASTRANDO: AtomicBool = AtomicBool::new(false);
+    static MOVIDA: AtomicBool = AtomicBool::new(false);
+    static DRAG_X: AtomicI32 = AtomicI32::new(0);
+    static DRAG_Y: AtomicI32 = AtomicI32::new(0);
+    static INICIO_X: AtomicI32 = AtomicI32::new(0);
+    static INICIO_Y: AtomicI32 = AtomicI32::new(0);
 
     #[link(name = "user32")]
     extern "system" {
@@ -211,6 +219,18 @@ mod win {
         ) -> i32;
         fn DestroyMenu(menu: HMENU) -> i32;
         fn GetCursorPos(pt: *mut POINT) -> i32;
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn SetWindowPos(
+            hwnd: HWND,
+            despues: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn SetCapture(hwnd: HWND) -> HWND;
+        fn ReleaseCapture() -> i32;
         fn SetForegroundWindow(hwnd: HWND) -> i32;
         fn PostMessageW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn RegisterDeviceNotificationW(
@@ -488,30 +508,68 @@ mod win {
             let mut rc = RECT {
                 left: 0,
                 top: 0,
-                right: 84,
-                bottom: 84,
+                right: 92,
+                bottom: 92,
             };
             let _ = GetClientRect(hwnd, &mut rc);
             let bg = CreateSolidBrush(COLOR_KEY);
             FillRect(hdc, &rc, bg);
             let _ = DeleteObject(bg);
-            let brush = CreateSolidBrush(COLOR_FONDO);
-            let pen = CreatePen(0, 4, COLOR_ACENTO);
-            let old_brush = SelectObject(hdc, brush);
-            let old_pen = SelectObject(hdc, pen);
-            let _ = Ellipse(hdc, 3, 3, rc.right - 3, rc.bottom - 3);
+            let key_brush = CreateSolidBrush(COLOR_KEY);
+            let old_brush = SelectObject(hdc, key_brush);
+            let key_pen = CreatePen(5, 0, 0);
+            let old_pen = SelectObject(hdc, key_pen);
+            // Sombra exterior.
+            let sombra = CreateSolidBrush(0x002A1610);
+            SelectObject(hdc, sombra);
+            let _ = Ellipse(hdc, 1, 2, rc.right - 1, rc.bottom);
+            let _ = DeleteObject(sombra);
+            // Aro de acento.
+            let aro = CreateSolidBrush(COLOR_ACENTO);
+            SelectObject(hdc, aro);
+            let _ = Ellipse(hdc, 4, 4, rc.right - 4, rc.bottom - 4);
+            let _ = DeleteObject(aro);
+            // Cuerpo con degradado simulado en capas.
+            let capas = [
+                (8, 0x001E1152u32),
+                (13, 0x00261A5E),
+                (20, 0x0030226C),
+                (30, 0x003B2B7A),
+            ];
+            for (margen, color) in capas {
+                let b = CreateSolidBrush(color);
+                SelectObject(hdc, b);
+                let _ = Ellipse(
+                    hdc,
+                    margen,
+                    margen,
+                    rc.right - margen,
+                    rc.bottom - margen,
+                );
+                let _ = DeleteObject(b);
+            }
+            // Brillo superior.
+            let brillo = CreateSolidBrush(0x004B3676);
+            SelectObject(hdc, brillo);
+            let _ = Ellipse(hdc, 24, 12, rc.right - 24, 40);
+            let _ = DeleteObject(brillo);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+            let _ = DeleteObject(key_pen);
+            let _ = DeleteObject(key_brush);
             let _ = SetBkMode(hdc, 1);
             let _ = SetTextColor(hdc, COLOR_TEXTO);
             let face = wide("Segoe UI");
-            let font = CreateFontW(-34, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, face.as_ptr());
-            let old_font = SelectObject(hdc, font);
             let n = COUNT.load(Ordering::Relaxed);
+            let alto = if n >= 100 { -26 } else { -36 };
+            let font = CreateFontW(alto, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, face.as_ptr());
+            let old_font = SelectObject(hdc, font);
             let texto = wide(&n.to_string());
             let mut tr = RECT {
                 left: 0,
-                top: 2,
+                top: 8,
                 right: rc.right,
-                bottom: rc.bottom,
+                bottom: rc.bottom - 18,
             };
             DrawTextW(
                 hdc,
@@ -520,12 +578,28 @@ mod win {
                 &mut tr,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+            // Etiqueta inferior.
+            let font2 = CreateFontW(-8, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, face.as_ptr());
+            let old_font2 = SelectObject(hdc, font2);
+            let etiqueta = wide("CATALOGO");
+            let mut tr2 = RECT {
+                left: 0,
+                top: rc.bottom - 27,
+                right: rc.right,
+                bottom: rc.bottom - 11,
+            };
+            let _ = SetTextColor(hdc, 0x00D8C0A8);
+            DrawTextW(
+                hdc,
+                etiqueta.as_ptr(),
+                -1,
+                &mut tr2,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            SelectObject(hdc, old_font2);
             SelectObject(hdc, old_font);
-            SelectObject(hdc, old_pen);
-            SelectObject(hdc, old_brush);
             let _ = DeleteObject(font);
-            let _ = DeleteObject(pen);
-            let _ = DeleteObject(brush);
+            let _ = DeleteObject(font2);
             let _ = EndPaint(hwnd, &ps);
         }
     }
@@ -551,6 +625,33 @@ mod win {
             );
             let _ = DestroyMenu(m);
             let _ = PostMessageW(hwnd, 0, 0, 0);
+        }
+    }
+
+    fn posicion_guardada() -> Option<(i32, i32)> {
+        let texto = std::fs::read_to_string(datos_locales().join("burbuja_pos.txt")).ok()?;
+        let mut partes = texto.trim().split(',');
+        let x = partes.next()?.trim().parse().ok()?;
+        let y = partes.next()?.trim().parse().ok()?;
+        Some((x, y))
+    }
+
+    fn guardar_posicion(hwnd: HWND) {
+        unsafe {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut wr) != 0 {
+                let dir = datos_locales();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(
+                    dir.join("burbuja_pos.txt"),
+                    format!("{},{}", wr.left, wr.top),
+                );
+            }
         }
     }
 
@@ -586,8 +687,53 @@ mod win {
                 pintar(hwnd);
                 0
             }
+            WM_LBUTTONDOWN => {
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut wr = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let _ = GetCursorPos(&mut pt);
+                let _ = GetWindowRect(hwnd, &mut wr);
+                DRAG_X.store(pt.x - wr.left, Ordering::Relaxed);
+                DRAG_Y.store(pt.y - wr.top, Ordering::Relaxed);
+                INICIO_X.store(pt.x, Ordering::Relaxed);
+                INICIO_Y.store(pt.y, Ordering::Relaxed);
+                MOVIDA.store(false, Ordering::Relaxed);
+                ARRASTRANDO.store(true, Ordering::Relaxed);
+                SetCapture(hwnd);
+                0
+            }
+            WM_MOUSEMOVE => {
+                if ARRASTRANDO.load(Ordering::Relaxed) {
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let _ = GetCursorPos(&mut pt);
+                    let dx = (pt.x - INICIO_X.load(Ordering::Relaxed)).abs();
+                    let dy = (pt.y - INICIO_Y.load(Ordering::Relaxed)).abs();
+                    if dx > 3 || dy > 3 {
+                        MOVIDA.store(true, Ordering::Relaxed);
+                    }
+                    let x = pt.x - DRAG_X.load(Ordering::Relaxed);
+                    let y = pt.y - DRAG_Y.load(Ordering::Relaxed);
+                    // SWP_NOSIZE | SWP_NOACTIVATE
+                    let _ = SetWindowPos(hwnd, -1isize, x, y, 0, 0, 0x0001 | 0x0010);
+                }
+                0
+            }
             WM_LBUTTONUP => {
-                abrir_app();
+                let movida = MOVIDA.load(Ordering::Relaxed);
+                if ARRASTRANDO.swap(false, Ordering::Relaxed) {
+                    let _ = ReleaseCapture();
+                    if movida {
+                        guardar_posicion(hwnd);
+                    } else {
+                        abrir_app();
+                    }
+                } else {
+                    abrir_app();
+                }
                 0
             }
             WM_RBUTTONUP => {
@@ -654,9 +800,15 @@ mod win {
                 bottom: GetSystemMetrics(1),
             };
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work, 0);
-            let tam = 84;
-            let x = work.right - tam - 16;
-            let y = work.bottom - tam - 16;
+            let tam = 92;
+            let mut x = work.right - tam - 16;
+            let mut y = work.bottom - tam - 16;
+            if let Some((gx, gy)) = posicion_guardada() {
+                let max_x = (work.right - tam).max(work.left);
+                let max_y = (work.bottom - tam).max(work.top);
+                x = gx.clamp(work.left, max_x);
+                y = gy.clamp(work.top, max_y);
+            }
             let hwnd = CreateWindowExW(
                 0x0008_0008 | 0x0000_0080 | 0x0008_0000,
                 class_name.as_ptr(),
