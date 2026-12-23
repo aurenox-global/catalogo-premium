@@ -1096,6 +1096,8 @@ struct App {
     urls_movil: Vec<String>,
     meta_rx: Option<std::sync::mpsc::Receiver<enriquecer::Cambio>>,
     negocio: String,
+    moneda: String,
+    pago_con: String,
     pago_tarjeta: String,
     pago_confirmacion: String,
     maquina: String,
@@ -1332,6 +1334,12 @@ impl App {
             .as_ref()
             .and_then(|d| d.get_config("pago_confirmacion").ok().flatten())
             .unwrap_or_default();
+        let moneda = db
+            .as_ref()
+            .and_then(|d| d.get_config("moneda").ok().flatten())
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| "$".to_string());
+        precios::configurar_moneda(&moneda);
         let precios = db
             .as_ref()
             .and_then(|d| d.get_config("precios").ok().flatten())
@@ -1658,6 +1666,8 @@ impl App {
             urls_movil,
             meta_rx: Some(meta_rx),
             negocio,
+            moneda,
+            pago_con: String::new(),
             pago_tarjeta,
             pago_confirmacion,
             maquina,
@@ -11247,6 +11257,36 @@ capitulos={}
                             .strong()
                             .color(paleta(tema_actual()).aviso),
                         );
+                        ui.horizontal(|ui| {
+                            ui.label("Pagó con:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.pago_con)
+                                    .desired_width(90.0),
+                            );
+                            if let Ok(pagado) = self.pago_con.trim().replace(',', ".").parse::<f64>() {
+                                let falta = importe_vivo - pagado;
+                                if falta > 0.0 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Falta: {}",
+                                            precios::dinero(falta)
+                                        ))
+                                        .size(11.0)
+                                        .color(paleta(tema_actual()).aviso),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Cambio: {}",
+                                            precios::dinero(-falta)
+                                        ))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(paleta(tema_actual()).verde),
+                                    );
+                                }
+                            }
+                        });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if activo {
@@ -11595,6 +11635,22 @@ capitulos={}
                                 if resp.lost_focus() {
                                     if let Some(db) = &self.db {
                                         let _ = db.set_config("negocio", self.negocio.trim());
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new("Moneda (símbolo para los importes)")
+                                        .size(11.0)
+                                        .color(p.tenue),
+                                );
+                                let rm = campo_texto(ui, &mut self.moneda, 80.0, "$");
+                                if rm.lost_focus() {
+                                    if self.moneda.trim().is_empty() {
+                                        self.moneda = "$".into();
+                                    }
+                                    precios::configurar_moneda(&self.moneda);
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("moneda", self.moneda.trim());
                                     }
                                 }
                                 ui.add_space(10.0);
@@ -14323,6 +14379,7 @@ fn empezar_copia(
         }
     });
     app.copia = Some(estado);
+    app.pago_con.clear();
     app.liberar = false;
 }
 

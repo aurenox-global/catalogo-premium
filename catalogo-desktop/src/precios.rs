@@ -396,7 +396,22 @@ mod tests {
 }
 
 /// Formatea un importe en pesos.
+static MONEDA: std::sync::LazyLock<std::sync::Mutex<String>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new("$".into()));
+
+/// Cambia el símbolo de moneda usado en todas las pantallas y recibos.
+pub fn configurar_moneda(simbolo: &str) {
+    if let Ok(mut g) = MONEDA.lock() {
+        let t = simbolo.trim();
+        *g = if t.is_empty() { "$".into() } else { t.to_string() };
+    }
+}
+
 pub fn dinero(v: f64) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
-    format!("$ {:.0}", v.round())
+    let sym = MONEDA
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "$".into());
+    format!("{} {:.0}", sym, v.round())
 }
