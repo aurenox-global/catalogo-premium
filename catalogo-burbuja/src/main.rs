@@ -520,21 +520,21 @@ mod win {
             let key_pen = CreatePen(5, 0, 0);
             let old_pen = SelectObject(hdc, key_pen);
             // Sombra exterior.
-            let sombra = CreateSolidBrush(0x002A1610);
+            let sombra = CreateSolidBrush(0x00121418);
             SelectObject(hdc, sombra);
             let _ = Ellipse(hdc, 1, 2, rc.right - 1, rc.bottom);
             let _ = DeleteObject(sombra);
             // Aro de acento.
-            let aro = CreateSolidBrush(COLOR_ACENTO);
+            let aro = CreateSolidBrush(0x00D6DAE2);
             SelectObject(hdc, aro);
             let _ = Ellipse(hdc, 4, 4, rc.right - 4, rc.bottom - 4);
             let _ = DeleteObject(aro);
             // Cuerpo con degradado simulado en capas.
             let capas = [
-                (8, 0x001E1152u32),
-                (13, 0x00261A5E),
-                (20, 0x0030226C),
-                (30, 0x003B2B7A),
+                (8, 0x001A1C22u32),
+                (13, 0x0021242C),
+                (20, 0x002A2E38),
+                (30, 0x00343A46),
             ];
             for (margen, color) in capas {
                 let b = CreateSolidBrush(color);
@@ -549,7 +549,7 @@ mod win {
                 let _ = DeleteObject(b);
             }
             // Brillo superior.
-            let brillo = CreateSolidBrush(0x004B3676);
+            let brillo = CreateSolidBrush(0x00444C5C);
             SelectObject(hdc, brillo);
             let _ = Ellipse(hdc, 24, 12, rc.right - 24, 40);
             let _ = DeleteObject(brillo);
@@ -588,7 +588,7 @@ mod win {
                 right: rc.right,
                 bottom: rc.bottom - 11,
             };
-            let _ = SetTextColor(hdc, 0x00D8C0A8);
+            let _ = SetTextColor(hdc, 0x00D0D4DC);
             DrawTextW(
                 hdc,
                 etiqueta.as_ptr(),

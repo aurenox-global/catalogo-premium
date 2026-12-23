@@ -1048,6 +1048,7 @@ struct App {
     wifi_ultimas: std::collections::HashMap<String, (i64, f64)>,
     ultimo_wifi_poll: std::time::Instant,
     autostart: bool,
+    burbuja_activa: bool,
     monitor_rx: Option<std::sync::mpsc::Receiver<Vec<monitor::Nuevo>>>,
     monitor_tx: Option<std::sync::mpsc::Sender<Vec<monitor::Nuevo>>>,
     copia_conocido: bool,
@@ -1341,6 +1342,11 @@ impl App {
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| "$".to_string());
         precios::configurar_moneda(&moneda);
+        let burbuja_activa = db
+            .as_ref()
+            .and_then(|d| d.get_config("burbuja_activa").ok().flatten())
+            .map(|v| v != "0")
+            .unwrap_or(true);
         let precios = db
             .as_ref()
             .and_then(|d| d.get_config("precios").ok().flatten())
@@ -1388,7 +1394,9 @@ impl App {
         monitor::iniciar(mon_tx.clone());
         let (eq_tx, eq_rx) = std::sync::mpsc::channel();
         equipo::iniciar_monitor(eq_tx);
-        equipo::iniciar_burbuja();
+        if burbuja_activa {
+            equipo::iniciar_burbuja();
+        }
         equipo::registrar_encendido_si_nuevo();
         let (eqi_tx, eqi_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1615,6 +1623,7 @@ impl App {
             wifi_ultimas,
             ultimo_wifi_poll: std::time::Instant::now(),
             autostart: autostart_activo(),
+            burbuja_activa,
             monitor_rx: Some(mon_rx),
             monitor_tx: Some(mon_tx),
             copia_conocido: false,
@@ -3092,7 +3101,12 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         campo_busqueda(ui, &mut self.busqueda, 130.0);
                         ui.add_space(8.0);
-                        if icono_t(ui, "⚙", "Ajustes, precios y conexión móvil").clicked() {
+                        let resp_ajustes = icono_t(ui, "⚙", "Ajustes, precios y conexión móvil");
+                        if self.update_info.is_some() {
+                            let punto = egui::pos2(resp_ajustes.rect.right() - 2.0, resp_ajustes.rect.top() + 2.0);
+                            ui.painter().circle_filled(punto, 5.0, egui::Color32::from_rgb(255, 64, 64));
+                        }
+                        if resp_ajustes.clicked() {
                             self.mostrar_ajustes = true;
                         }
                         ui.add_space(4.0);
@@ -3920,6 +3934,7 @@ impl App {
                     }
                 });
                 });
+                if misma_categoria(&item.categoria, "Musica") {
                 if let Some(cancion) = primer_audio_carpeta(&item.ruta) {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -3938,6 +3953,7 @@ impl App {
                             detener_musica();
                         }
                     });
+                }
                 }
                 if !item.sinopsis.trim().is_empty() {
                     ui.add_space(10.0);
@@ -4014,6 +4030,26 @@ impl App {
                                             .size(11.0)
                                             .color(p.texto),
                                     );
+                                    let reproducible = !es_dir
+                                        && (catalogo_core::parse::es_audio(&nombre)
+                                            || catalogo_core::parse::es_video(&nombre));
+                                    if reproducible {
+                                        if pill(ui, "▶ Reproducir", false).clicked() {
+                                            let r = ruta.display().to_string();
+                                            #[cfg(windows)]
+                                            {
+                                                reproducir_archivo(&r);
+                                            }
+                                            #[cfg(not(windows))]
+                                            {
+                                                abrir_archivo(&r);
+                                            }
+                                        }
+                                        #[cfg(windows)]
+                                        if pill(ui, "⏹ Detener", false).clicked() {
+                                            detener_musica();
+                                        }
+                                    }
                                     if ui.small_button("Renombrar").clicked() {
                                         self.renombrar = Some(Renombrar {
                                             item_id: item.id,
@@ -4895,6 +4931,10 @@ impl App {
                 ui.horizontal(|ui| {
                     if boton_primario(ui, "Actualizar ahora").clicked() {
                         actualizar = true;
+                    }
+                    ui.add_space(6.0);
+                    if boton_sec(ui, "Ver en la web").clicked() {
+                        abrir_url("https://aurenox-global.github.io/catalogo-premium/");
                     }
                     ui.add_space(6.0);
                     if boton_sec(ui, "Más tarde").clicked() {
@@ -12493,6 +12533,10 @@ capitulos={}
                                     });
                                     self.estado = "Buscando actualización…".into();
                                 }
+                                ui.add_space(6.0);
+                                if boton_sec(ui, "Abrir web").clicked() {
+                                    abrir_url("https://aurenox-global.github.io/catalogo-premium/");
+                                }
                             });
                             ui.add_space(12.0);
                             marco_tarjeta(&p).show(ui, |ui| {
@@ -12698,6 +12742,52 @@ capitulos={}
                                             }
                                             Err(e) => {
                                                 self.bitacora_msg = format!("Error: {}", e)
+                                            }
+                                        }
+                                    }
+                                    let etiqueta_burbuja = if self.burbuja_activa {
+                                        "Activada"
+                                    } else {
+                                        "Desactivada"
+                                    };
+                                    if boton_ajuste(
+                                        ui,
+                                        w_pref,
+                                        46.0,
+                                        "Burbuja flotante",
+                                        etiqueta_burbuja,
+                                        self.burbuja_activa,
+                                    )
+                                    .on_hover_text("Mostrar u ocultar el botón flotante")
+                                    .clicked()
+                                    {
+                                        self.burbuja_activa = !self.burbuja_activa;
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "burbuja_activa",
+                                                if self.burbuja_activa { "1" } else { "0" },
+                                            );
+                                        }
+                                        #[cfg(windows)]
+                                        {
+                                            if self.burbuja_activa {
+                                                equipo::iniciar_burbuja();
+                                            } else {
+                                                let _ = catalogo_core::proc::comando("taskkill")
+                                                    .args(["/F", "/IM", "CatalogoBurbuja.exe"])
+                                                    .status();
+                                                let _ = catalogo_core::proc::comando("taskkill")
+                                                    .args(["/F", "/IM", "CatalogoBurbuja32.exe"])
+                                                    .status();
+                                                let _ = catalogo_core::proc::comando("reg")
+                                                    .args([
+                                                        "delete",
+                                                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                                                        "/v",
+                                                        "CatalogoBurbuja",
+                                                        "/f",
+                                                    ])
+                                                    .status();
                                             }
                                         }
                                     }
@@ -15637,11 +15727,30 @@ fn mci_enviar(cmd: &str) -> u32 {
 }
 
 #[cfg(windows)]
-fn reproducir_musica(ruta: &str) -> Result<(), String> {
+fn reproducir_archivo(ruta: &str) -> Result<(), String> {
     let _ = mci_enviar("close catplay");
-    let cmd = format!("open \"{}\" alias catplay", ruta);
-    let err = mci_enviar(&cmd);
+    let ext = Path::new(ruta)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let es_video = matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "mpg" | "mpeg" | "m4v" | "ts"
+    );
+    let mut err = if es_video {
+        mci_enviar(&format!("open \"{}\" type mpegvideo alias catplay", ruta))
+    } else {
+        mci_enviar(&format!("open \"{}\" alias catplay", ruta))
+    };
     if err != 0 {
+        err = mci_enviar(&format!("open \"{}\" alias catplay", ruta));
+    }
+    if err != 0 {
+        if es_video {
+            // Si Windows no puede abrirlo por MCI, se usa el reproductor predeterminado.
+            abrir_archivo(ruta);
+            return Ok(());
+        }
         return Err(format!("no se pudo abrir el audio ({})", err));
     }
     let err = mci_enviar("play catplay");
@@ -15650,6 +15759,11 @@ fn reproducir_musica(ruta: &str) -> Result<(), String> {
         return Err(format!("no se pudo reproducir ({})", err));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn reproducir_musica(ruta: &str) -> Result<(), String> {
+    reproducir_archivo(ruta)
 }
 
 #[cfg(windows)]
