@@ -599,6 +599,7 @@ details[open] summary::marker{color:var(--naranja)}
   <div class="wrap">
     <p class="et">Descargas</p>
     <h2 class="big reveal">Elige tu dispositivo</h2>
+    <p class="intro" id="dl-total" style="font-weight:700">Descargas totales en GitHub: cargando…</p>
     <p class="intro">Siempre la última versión (0.3.120). El instalador deja la app lista con accesos directos, sello de integridad y desinstalador.</p>
 
     <div class="descargas reveal" style="--d:.1s">
@@ -1078,6 +1079,18 @@ details[open] summary::marker{color:var(--naranja)}
   }
   window.addEventListener('scroll', activo, {passive:true});
   activo();
+})();
+</script>
+<script>
+(function(){
+  var el=document.getElementById('dl-total'); if(!el) return;
+  fetch('https://api.github.com/repos/aurenox-global/catalogo-premium/releases?per_page=100')
+    .then(function(r){return r.json()})
+    .then(function(rel){
+      if(!Array.isArray(rel)){el.textContent='Descargas totales en GitHub: —';return;}
+      var n=0; rel.forEach(function(x){(x.assets||[]).forEach(function(a){n+=a.download_count||0;});});
+      el.textContent='Descargas totales en GitHub: '+n.toLocaleString('es-ES');
+    }).catch(function(){el.textContent='Descargas totales en GitHub: —';});
 })();
 </script>
 </body>
