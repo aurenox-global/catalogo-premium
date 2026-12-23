@@ -161,6 +161,23 @@ impl eframe::App for Gen {
                     };
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("Planes:").small().color(egui::Color32::from_rgb(154, 154, 171)),
+                );
+                if ui.button("1 mes (30) 1,500").clicked() {
+                    self.dias = "30".into();
+                }
+                if ui.button("3 meses (90) 3,000").clicked() {
+                    self.dias = "90".into();
+                }
+                if ui.button("6 meses (180) 6,000").clicked() {
+                    self.dias = "180".into();
+                }
+                if ui.button("1 año (365) 12,000").clicked() {
+                    self.dias = "365".into();
+                }
+            });
             ui.add_space(10.0);
 
             ui.label("Clave privada (private.key)");

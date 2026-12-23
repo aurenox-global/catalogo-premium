@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sysinfo::Disks;
 
-const TRIAL_DIAS: i64 = 2;
+const TRIAL_DIAS: i64 = 15;
 const DEMO_MAX: usize = 30;
 /// Portadas visibles durante la prueba (el resto se muestra sin portada).
 const DEMO_IMAGENES: usize = 10;
@@ -1088,6 +1088,8 @@ struct App {
     urls_movil: Vec<String>,
     meta_rx: Option<std::sync::mpsc::Receiver<enriquecer::Cambio>>,
     negocio: String,
+    pago_tarjeta: String,
+    pago_confirmacion: String,
     maquina: String,
     tema: Tema,
     precios: Precios,
@@ -1310,6 +1312,14 @@ impl App {
         let negocio = db
             .as_ref()
             .and_then(|d| d.get_config("negocio").ok().flatten())
+            .unwrap_or_default();
+        let pago_tarjeta = db
+            .as_ref()
+            .and_then(|d| d.get_config("pago_tarjeta").ok().flatten())
+            .unwrap_or_default();
+        let pago_confirmacion = db
+            .as_ref()
+            .and_then(|d| d.get_config("pago_confirmacion").ok().flatten())
             .unwrap_or_default();
         let precios = db
             .as_ref()
@@ -1631,6 +1641,8 @@ impl App {
             urls_movil,
             meta_rx: Some(meta_rx),
             negocio,
+            pago_tarjeta,
+            pago_confirmacion,
             maquina,
             tema,
             precios,
@@ -3116,7 +3128,9 @@ impl eframe::App for App {
                         "transmision" => !m.finalizada && categoria_con_estado(&m.categoria),
                         _ => true,
                     };
-                    (filtro.is_empty() || m.titulo.to_lowercase().contains(&filtro))
+                    (filtro.is_empty()
+                        || m.titulo.to_lowercase().contains(&filtro)
+                        || m.elenco.to_lowercase().contains(&filtro))
                         && en_categoria
                         && en_nuevos
                         && en_estado
@@ -5476,6 +5490,14 @@ capitulos={}
                                 ))
                                 .size(11.0)
                                 .color(p.texto),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Planes: 1 mes 1,500 CUP · 3 meses 3,000 CUP · 6 meses 6,000 CUP · 1 año 12,000 CUP",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
                             );
                         });
                     } else {
@@ -11419,6 +11441,53 @@ capitulos={}
                                         let _ = db.set_config("negocio", self.negocio.trim());
                                     }
                                 }
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new("Transfermóvil (para la factura con QR)")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Datos que se ponen en el QR de pago y en la factura que se guarda en la USB.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("Tarjeta:");
+                                    let rt = campo_texto(
+                                        ui,
+                                        &mut self.pago_tarjeta,
+                                        180.0,
+                                        "Número de tarjeta",
+                                    );
+                                    if rt.lost_focus() {
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "pago_tarjeta",
+                                                self.pago_tarjeta.trim(),
+                                            );
+                                        }
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label("Confirmación:");
+                                    let rc = campo_texto(
+                                        ui,
+                                        &mut self.pago_confirmacion,
+                                        140.0,
+                                        "Número de confirmación",
+                                    );
+                                    if rc.lost_focus() {
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config(
+                                                "pago_confirmacion",
+                                                self.pago_confirmacion.trim(),
+                                            );
+                                        }
+                                    }
+                                });
                             });
                             ui.add_space(12.0);
                             marco_tarjeta(&p).show(ui, |ui| {
@@ -13929,6 +13998,9 @@ fn empezar_copia(
     let items = pedido.items.clone();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
+    let negocio_factura = app.negocio.clone();
+    let pago_tarjeta_factura = app.pago_tarjeta.clone();
+    let pago_confirmacion_factura = app.pago_confirmacion.clone();
     let detalle: Vec<(String, i64)> = items
         .iter()
         .map(|i| {
@@ -14032,6 +14104,17 @@ fn empezar_copia(
                     hechos_final as u64,
                     importe,
                     conocido,
+                );
+                guardar_factura_usb(
+                    &raiz,
+                    &negocio_factura,
+                    &usb,
+                    &detalle,
+                    hechos_final as u64,
+                    importe,
+                    conocido,
+                    &pago_tarjeta_factura,
+                    &pago_confirmacion_factura,
                 );
                 bitacora::registrar(
                     "copia",
@@ -14870,6 +14953,80 @@ fn registrar_copia_usb(
     - {} ({})", nombre, fmt_bytes(*peso as u64)));
     }
     anexar_registro_usb(dir, &texto);
+}
+
+/// Guarda en la USB la factura de la copia y, si hay datos de pago, un QR
+/// para Transfermóvil con tarjeta, confirmación e importe.
+#[allow(clippy::too_many_arguments)]
+fn guardar_factura_usb(
+    dir: &Path,
+    negocio: &str,
+    usb: &str,
+    items: &[(String, i64)],
+    total: u64,
+    importe: f64,
+    conocido: bool,
+    tarjeta: &str,
+    confirmacion: &str,
+) {
+    let ahora = chrono::Local::now();
+    let sello = ahora.format("%Y%m%d_%H%M%S").to_string();
+    let fecha = ahora.format("%Y-%m-%d %H:%M").to_string();
+    let mut texto = String::new();
+    if !negocio.trim().is_empty() {
+        texto.push_str(negocio.trim());
+        texto.push('\n');
+    }
+    texto.push_str("--------------------------------\nFACTURA DE COPIA\n");
+    texto.push_str(&format!("Fecha: {}\n", fecha));
+    texto.push_str(&format!(
+        "Dispositivo: {}\n",
+        if usb.trim().is_empty() { "USB" } else { usb.trim() }
+    ));
+    texto.push_str(&format!("Artículos: {}\n", items.len()));
+    texto.push_str(&format!("Tamaño total: {}\n", fmt_bytes(total)));
+    if !items.is_empty() {
+        texto.push_str("Contenido:\n");
+        for (titulo, peso) in items.iter().take(80) {
+            texto.push_str(&format!("  - {} ({})\n", titulo, fmt_bytes(*peso as u64)));
+        }
+        if items.len() > 80 {
+            texto.push_str(&format!("  ... y {} más.\n", items.len() - 80));
+        }
+    }
+    if conocido {
+        texto.push_str("TOTAL A PAGAR: sin costo (conocido)\n");
+    } else {
+        texto.push_str(&format!("TOTAL A PAGAR: {}\n", precios::dinero(importe)));
+    }
+    let tarjeta = tarjeta.trim();
+    let confirmacion = confirmacion.trim();
+    if !tarjeta.is_empty() {
+        texto.push_str("\nPago por Transfermóvil:\n");
+        texto.push_str(&format!("Tarjeta: {}\n", tarjeta));
+        if !confirmacion.is_empty() {
+            texto.push_str(&format!("Confirmación: {}\n", confirmacion));
+        }
+        texto.push_str("Escanee el QR incluido para pagar.\n");
+    }
+    texto.push_str("--------------------------------\nGracias.\n");
+    let _ = std::fs::write(dir.join(format!("factura_{}.txt", sello)), texto);
+    if !tarjeta.is_empty() {
+        let contenido = format!(
+            "TRANSFERMOVIL|TARJETA={}|CONFIRMACION={}|IMPORTE={:.0}|NEGOCIO={}",
+            tarjeta,
+            confirmacion,
+            importe.round(),
+            negocio.trim()
+        );
+        if let Ok(code) = qrcode::QrCode::new(contenido.as_bytes()) {
+            let img = code
+                .render::<image::Luma<u8>>()
+                .min_dimensions(300, 300)
+                .build();
+            let _ = img.save(dir.join(format!("factura_{}_qr.png", sello)));
+        }
+    }
 }
 
 /// Texto de puerto/letra o detalle para los avisos.

@@ -261,7 +261,7 @@ pub fn estado() -> (i64, bool) {
     if candidatos.is_empty() {
         escribir_archivo(ahora, ahora);
         escribir_registro(ahora, ahora);
-        return (2, false);
+        return (15, false);
     }
 
     let inicio = candidatos.iter().map(|c| c.0).min().unwrap_or(ahora);
@@ -271,7 +271,7 @@ pub fn estado() -> (i64, bool) {
     let mut manipulado = ahora + 3600 < ultima;
 
     let transcurridos = ((ahora - inicio).max(0)) / 86_400;
-    let dias = (2 - transcurridos).max(0);
+    let dias = (15 - transcurridos).max(0);
     if dias <= 0 && ahora < inicio {
         manipulado = true;
     }

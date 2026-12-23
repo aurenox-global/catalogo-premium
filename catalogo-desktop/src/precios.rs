@@ -398,11 +398,5 @@ mod tests {
 /// Formatea un importe en pesos.
 pub fn dinero(v: f64) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
-    if v >= 1000.0 {
-        format!("$ {:.0}", v)
-    } else if v >= 10.0 {
-        format!("$ {:.1}", v)
-    } else {
-        format!("$ {:.2}", v)
-    }
+    format!("$ {:.0}", v.round())
 }
