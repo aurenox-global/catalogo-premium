@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -73,9 +74,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -1528,7 +1536,7 @@ fun GlassTopBar(usuario: String, conectado: Boolean, onRecargar: () -> Unit) {
                 .clickable(onClick = onRecargar)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text("⟳", fontSize = 18.sp, color = Texto)
+                GlassIcon("refresh", Texto, Modifier.size(20.dp))
             }
         }
     }
@@ -1554,10 +1562,10 @@ fun GlassBottomBar(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassNavItem("🏠", "Inicio", actual == "inicio", onInicio)
-            GlassNavItem("▦", "Catálogo", actual == "catalogo", onCatalogo)
-            GlassNavItem("🛒", "Lista", false, onLista)
-            GlassNavItem("⚙", "Ajustes", false, onAjustes)
+            GlassNavItem("home", "Inicio", actual == "inicio", onInicio)
+            GlassNavItem("grid", "Catálogo", actual == "catalogo", onCatalogo)
+            GlassNavItem("cart", "Lista", false, onLista)
+            GlassNavItem("gear", "Ajustes", false, onAjustes)
         }
     }
 }
@@ -1569,12 +1577,113 @@ fun GlassNavItem(icono: String, texto: String, activo: Boolean, onClick: () -> U
             .clickable(onClick = onClick).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(icono, fontSize = 18.sp, color = if (activo) Morado else Texto.copy(alpha = 0.85f))
+        GlassIcon(icono, if (activo) Texto else Texto.copy(alpha = 0.55f), Modifier.size(22.dp))
         Text(
             texto, fontSize = 9.sp,
-            color = if (activo) Morado else Tenue,
+            color = if (activo) Texto else Tenue,
             fontWeight = if (activo) FontWeight.Bold else FontWeight.Normal
         )
+    }
+}
+
+/// Iconos de linea monocromos al estilo SF Symbols (sin emojis de color).
+@Composable
+fun GlassIcon(tipo: String, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val estilo = Stroke(
+            width = 1.8.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+        when (tipo) {
+            "home" -> {
+                val techo = Path().apply {
+                    moveTo(w * 0.12f, h * 0.48f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    lineTo(w * 0.88f, h * 0.48f)
+                }
+                drawPath(techo, color, style = estilo)
+                val casa = Path().apply {
+                    moveTo(w * 0.22f, h * 0.45f)
+                    lineTo(w * 0.22f, h * 0.86f)
+                    lineTo(w * 0.78f, h * 0.86f)
+                    lineTo(w * 0.78f, h * 0.45f)
+                }
+                drawPath(casa, color, style = estilo)
+                drawPath(
+                    Path().apply {
+                        moveTo(w * 0.42f, h * 0.86f)
+                        lineTo(w * 0.42f, h * 0.62f)
+                        lineTo(w * 0.58f, h * 0.62f)
+                        lineTo(w * 0.58f, h * 0.86f)
+                    },
+                    color, style = estilo
+                )
+            }
+            "grid" -> {
+                val radio = CornerRadius(2.2.dp.toPx(), 2.2.dp.toPx())
+                val lado = w * 0.31f
+                for (fx in listOf(0.13f, 0.56f)) {
+                    for (fy in listOf(0.13f, 0.56f)) {
+                        drawRoundRect(
+                            color = color,
+                            topLeft = Offset(w * fx, h * fy),
+                            size = Size(lado, lado),
+                            cornerRadius = radio,
+                            style = estilo
+                        )
+                    }
+                }
+            }
+            "cart" -> {
+                val carro = Path().apply {
+                    moveTo(w * 0.10f, h * 0.20f)
+                    lineTo(w * 0.22f, h * 0.20f)
+                    lineTo(w * 0.34f, h * 0.64f)
+                    lineTo(w * 0.80f, h * 0.64f)
+                    lineTo(w * 0.88f, h * 0.32f)
+                    lineTo(w * 0.26f, h * 0.32f)
+                }
+                drawPath(carro, color, style = estilo)
+                drawCircle(color, radius = w * 0.065f, center = Offset(w * 0.38f, h * 0.80f), style = estilo)
+                drawCircle(color, radius = w * 0.065f, center = Offset(w * 0.74f, h * 0.80f), style = estilo)
+            }
+            "gear" -> {
+                val centro = Offset(w * 0.5f, h * 0.5f)
+                drawCircle(color, radius = w * 0.20f, center = centro, style = estilo)
+                for (i in 0 until 8) {
+                    val ang = Math.toRadians((i * 45).toDouble())
+                    val c = kotlin.math.cos(ang).toFloat()
+                    val s = kotlin.math.sin(ang).toFloat()
+                    drawLine(
+                        color,
+                        start = Offset(centro.x + c * w * 0.33f, centro.y + s * h * 0.33f),
+                        end = Offset(centro.x + c * w * 0.46f, centro.y + s * h * 0.46f),
+                        strokeWidth = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            "refresh" -> {
+                drawArc(
+                    color = color,
+                    startAngle = -50f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.16f, h * 0.16f),
+                    size = Size(w * 0.68f, h * 0.68f),
+                    style = estilo
+                )
+                val punta = Path().apply {
+                    moveTo(w * 0.82f, h * 0.12f)
+                    lineTo(w * 0.86f, h * 0.34f)
+                    lineTo(w * 0.64f, h * 0.28f)
+                }
+                drawPath(punta, color, style = estilo)
+            }
+        }
     }
 }
 

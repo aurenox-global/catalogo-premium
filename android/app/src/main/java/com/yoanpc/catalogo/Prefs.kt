@@ -14,7 +14,16 @@ class Prefs(ctx: Context) {
         set(v) = p.edit().putString("usuario", v.trim()).apply()
 
     var tema: String
-        get() = p.getString("tema", "glass") ?: "glass"
+        get() {
+            val guardado = p.getString("tema", null)
+            if (guardado == null) return "glass"
+            if (!p.getBoolean("glass_por_defecto", false)) {
+                // Migracion: los equipos que venian con el tema viejo pasan a Glass.
+                p.edit().putBoolean("glass_por_defecto", true).putString("tema", "glass").apply()
+                return "glass"
+            }
+            return guardado
+        }
         set(v) = p.edit().putString("tema", v.trim()).apply()
 
     var capacidadGb: Int
