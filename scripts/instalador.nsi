@@ -3,7 +3,7 @@
 !include "x64.nsh"
 
 !define APPNAME "Catálogo Premium"
-!define APPVER "0.3.118"
+!define APPVER "0.3.119"
 !define APPEXE "Catalogo.exe"
 !define APPEXE32 "Catalogo32.exe"
 !define PUBLISHER "Aurenox LLC"
@@ -36,6 +36,9 @@ BrandingText "${APPNAME} ${APPVER}"
 Section "Instalar ${APPNAME}" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+  ; Si el actualizador lanza el setup con la app abierta, ciérrala primero.
+  nsExec::ExecToLog 'taskkill /F /IM Catalogo.exe'
+  nsExec::ExecToLog 'taskkill /F /IM Catalogo32.exe'
   File "..\dist\Catalogo.exe"
   File "..\dist\Catalogo.sig"
   File "..\dist\Catalogo32.exe"

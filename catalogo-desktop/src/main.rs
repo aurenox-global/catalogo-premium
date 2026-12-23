@@ -895,6 +895,13 @@ struct Renombrar {
     carpeta: bool,
 }
 
+#[derive(Clone)]
+struct UpdateInfo {
+    version: String,
+    notes: String,
+    setup_url: String,
+}
+
 struct CopiaEstado {
     activo: bool,
     hechos: u64,
@@ -1133,6 +1140,9 @@ struct App {
     demo_img_ids: std::collections::HashSet<i64>,
     duplicados: Vec<String>,
     mostrar_duplicados: bool,
+    update_info: Option<UpdateInfo>,
+    update_rx: Option<std::sync::mpsc::Receiver<Result<UpdateInfo, String>>>,
+    update_auto: bool,
     clic_pendiente: Option<(i64, std::time::Instant)>,
     renombrar: Option<Renombrar>,
     ren_error: String,
@@ -1392,6 +1402,11 @@ impl App {
             .filter(|v| v == "puerto")
             .unwrap_or_else(|| "nombre".to_string());
         let (portada_tx, portada_rx) = std::sync::mpsc::channel::<(i64, Option<String>)>();
+        let (upd_tx, upd_rx) = std::sync::mpsc::channel::<Result<UpdateInfo, String>>();
+        std::thread::spawn(move || {
+            let res = buscar_actualizacion();
+            let _ = upd_tx.send(res);
+        });
         let (caps_tx, caps_rx) = std::sync::mpsc::channel::<(i64, usize)>();
         let (caps_pedidos_tx, caps_pedidos_rx) = std::sync::mpsc::channel::<(i64, String)>();
         {
@@ -1707,6 +1722,9 @@ impl App {
             demo_img_ids: std::collections::HashSet::new(),
             duplicados: Vec::new(),
             mostrar_duplicados: false,
+            update_info: None,
+            update_rx: Some(upd_rx),
+            update_auto: true,
             clic_pendiente: None,
             renombrar: None,
             ren_error: String::new(),
@@ -2133,6 +2151,25 @@ impl eframe::App for App {
                     .insert(id, (n, std::time::Instant::now()));
             }
             ctx.request_repaint();
+        }
+        if let Some(rx) = self.update_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(info)) => {
+                    if comparar_versiones(&info.version, env!("CARGO_PKG_VERSION")) > 0 {
+                        self.update_info = Some(info);
+                    }
+                }
+                Ok(Err(e)) => {
+                    if !self.update_auto {
+                        self.estado = e;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.update_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(600));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
         }
         if (self.mostrar_cola || self.mostrar_capitulos || self.mostrar_unidades)
             && (self.unidades.is_empty() || self.unidades_ts.elapsed().as_secs_f32() >= 5.0)
@@ -3669,6 +3706,9 @@ impl eframe::App for App {
         if self.renombrar.is_some() {
             self.ventana_renombrar(ctx);
         }
+        if self.update_info.is_some() {
+            self.ventana_actualizacion(ctx);
+        }
         if self.mostrar_dispositivos {
             self.ventana_dispositivos(ctx);
         }
@@ -4801,6 +4841,61 @@ impl App {
             self.renombrar = None;
         } else {
             self.renombrar = Some(Renombrar { texto, ..ren });
+        }
+    }
+
+    fn ventana_actualizacion(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let Some(info) = self.update_info.clone() else { return };
+        let mut cerrar = false;
+        let mut actualizar = false;
+        egui::Window::new("Actualización disponible")
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Nueva versión {} disponible", info.version))
+                        .size(15.0)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Tienes la versión {}.",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(11.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(&info.notes)
+                                .size(11.0)
+                                .color(p.texto),
+                        );
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if boton_primario(ui, "Actualizar ahora").clicked() {
+                        actualizar = true;
+                    }
+                    ui.add_space(6.0);
+                    if boton_sec(ui, "Más tarde").clicked() {
+                        cerrar = true;
+                    }
+                });
+            });
+        if actualizar {
+            descargar_ejecutar_actualizacion(&info.setup_url);
+            self.update_info = None;
+            self.estado = "Descargando actualización…".into();
+        } else if cerrar {
+            self.update_info = None;
         }
     }
 
@@ -12281,6 +12376,34 @@ capitulos={}
                             marco_tarjeta(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
+                                    egui::RichText::new("Actualizaciones")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Versión actual: v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .size(10.5)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(6.0);
+                                if boton_sec(ui, "Buscar actualización").clicked() {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    self.update_rx = Some(rx);
+                                    self.update_auto = false;
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(buscar_actualizacion());
+                                    });
+                                    self.estado = "Buscando actualización…".into();
+                                }
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
                                     egui::RichText::new("Inicio y herramientas")
                                         .size(13.5)
                                         .strong()
@@ -15264,6 +15387,98 @@ fn fmt_bytes(n: u64) -> String {
     } else {
         format!("{:.0} KB", (n as f64 / 1_000.0).max(1.0))
     }
+}
+
+fn comparar_versiones(a: &str, b: &str) -> i32 {
+    let parse = |s: &str| -> Vec<u32> {
+        s.trim().trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect()
+    };
+    let va = parse(a);
+    let vb = parse(b);
+    for i in 0..va.len().max(vb.len()) {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        if x > y {
+            return 1;
+        }
+        if x < y {
+            return -1;
+        }
+    }
+    0
+}
+
+/// Consulta la última release de GitHub con curl (sin librerías extra).
+fn buscar_actualizacion() -> Result<UpdateInfo, String> {
+    let salida = catalogo_core::proc::comando("curl")
+        .args([
+            "-sL",
+            "--max-time",
+            "15",
+            "-H",
+            "User-Agent: CatalogoPremium",
+            "https://api.github.com/repos/aurenox-global/catalogo-premium/releases/latest",
+        ])
+        .output()
+        .map_err(|e| format!("No se pudo consultar GitHub: {e}"))?;
+    if !salida.status.success() || salida.stdout.is_empty() {
+        return Err("No se pudo consultar GitHub.".into());
+    }
+    let v: serde_json::Value = serde_json::from_slice(&salida.stdout)
+        .map_err(|_| "Respuesta de GitHub no válida.".to_string())?;
+    let tag = v["tag_name"].as_str().unwrap_or("").trim().to_string();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() {
+        return Err("No hay versiones publicadas.".into());
+    }
+    if comparar_versiones(&version, env!("CARGO_PKG_VERSION")) <= 0 {
+        return Err(format!(
+            "Ya tienes la última versión (v{}).",
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    let mut setup_url = String::new();
+    if let Some(assets) = v["assets"].as_array() {
+        for a in assets {
+            let nombre = a["name"].as_str().unwrap_or("");
+            if nombre.to_lowercase().ends_with("_setup.exe")
+                || nombre.eq_ignore_ascii_case("Catalogo_Setup.exe")
+            {
+                setup_url = a["browser_download_url"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                break;
+            }
+        }
+    }
+    if setup_url.is_empty() {
+        setup_url = v["html_url"].as_str().unwrap_or("").to_string();
+    }
+    Ok(UpdateInfo {
+        version,
+        notes: v["body"].as_str().unwrap_or("").to_string(),
+        setup_url,
+    })
+}
+
+fn descargar_ejecutar_actualizacion(url: &str) {
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let destino = std::env::temp_dir().join("Catalogo_Premium_Actualizacion.exe");
+        let ruta = destino.display().to_string();
+        let ok = catalogo_core::proc::comando("curl")
+            .args(["-sL", "--max-time", "600", "-o", &ruta, &url])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            let _ = catalogo_core::proc::comando(&ruta).spawn();
+        }
+    });
 }
 
 /// Busca el primer archivo de audio dentro de un título o carpeta de música.
