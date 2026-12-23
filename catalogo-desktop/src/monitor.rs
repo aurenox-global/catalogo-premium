@@ -1,4 +1,6 @@
 //! Vigila las carpetas Catalogo de las unidades para detectar copias externas.
+//! En Windows usa notificaciones del sistema (ReadDirectoryChangesW) y, como
+//! respaldo, un barrido de reconciliacion cada 30 segundos.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -31,29 +33,150 @@ fn listar(dir: &Path, prof: u32, salida: &mut HashSet<(String, u64)>) {
     }
 }
 
+fn dirs_catalogo() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for u in crate::usb::unidades() {
+        let destino = u.raiz.join("Catalogo");
+        if destino.is_dir() {
+            dirs.push(destino);
+        }
+    }
+    dirs
+}
+
+fn escanear() -> HashSet<(String, u64)> {
+    let mut actual: HashSet<(String, u64)> = HashSet::new();
+    for dir in dirs_catalogo() {
+        listar(&dir, 0, &mut actual);
+    }
+    actual
+}
+
+#[cfg(windows)]
+mod cambios_win {
+    use std::path::PathBuf;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstChangeNotificationW(
+            ruta: *const u16,
+            subarbol: i32,
+            filtro: u32,
+        ) -> isize;
+        fn FindNextChangeNotification(handle: isize) -> i32;
+        fn FindCloseChangeNotification(handle: isize) -> i32;
+        fn WaitForMultipleObjects(
+            cantidad: u32,
+            handles: *const isize,
+            esperar_todos: i32,
+            ms: u32,
+        ) -> u32;
+    }
+
+    const INVALIDO: isize = -1;
+    const FILTRO: u32 = 1 | 2 | 8 | 16; // nombre, carpeta, tamano, escritura
+
+    pub struct Cambios {
+        dirs: Vec<PathBuf>,
+        handles: Vec<isize>,
+    }
+
+    impl Cambios {
+        pub fn nuevo() -> Self {
+            Self {
+                dirs: Vec::new(),
+                handles: Vec::new(),
+            }
+        }
+
+        fn cerrar(&mut self) {
+            unsafe {
+                for h in self.handles.drain(..) {
+                    let _ = FindCloseChangeNotification(h);
+                }
+            }
+        }
+
+        pub fn actualizar(&mut self, deseados: Vec<PathBuf>) {
+            if deseados == self.dirs {
+                return;
+            }
+            self.cerrar();
+            self.dirs = deseados;
+            unsafe {
+                for dir in &self.dirs {
+                    let wide: Vec<u16> = {
+                        use std::os::windows::ffi::OsStrExt;
+                        dir.as_os_str()
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect()
+                    };
+                    let h = FindFirstChangeNotificationW(wide.as_ptr(), 1, FILTRO);
+                    if h != INVALIDO {
+                        self.handles.push(h);
+                    }
+                }
+            }
+        }
+
+        /// Espera hasta que cambie algo en alguna carpeta, o hasta el tiempo maximo.
+        pub fn esperar(&mut self, ms: u32) -> bool {
+            if self.handles.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+                return false;
+            }
+            let r = unsafe {
+                WaitForMultipleObjects(
+                    self.handles.len().min(63) as u32,
+                    self.handles.as_ptr(),
+                    0,
+                    ms,
+                )
+            };
+            if r < self.handles.len() as u32 {
+                let h = self.handles[r as usize];
+                unsafe {
+                    let _ = FindNextChangeNotification(h);
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    impl Drop for Cambios {
+        fn drop(&mut self) {
+            self.cerrar();
+        }
+    }
+}
+
 pub fn iniciar(tx: Sender<Vec<Nuevo>>) {
     std::thread::spawn(move || {
         let mut previo: HashSet<(String, u64)> = HashSet::new();
         let mut primera = true;
+        #[cfg(windows)]
+        let mut cambios = cambios_win::Cambios::nuevo();
+        let mut ultimo_barrido = std::time::Instant::now();
         loop {
-            // Sondeo frecuente: detecta copias externas y reconcilia las que
-            // el sistema no haya reportado, sin esperar un minuto entero.
-            std::thread::sleep(Duration::from_secs(10));
-            let mut actual: HashSet<(String, u64)> = HashSet::new();
-            let mut mapa: Vec<(String, PathBuf)> = Vec::new();
-            for u in crate::usb::unidades() {
-                let destino = u.raiz.join("Catalogo");
-                if !destino.is_dir() {
+            #[cfg(windows)]
+            {
+                let dirs = dirs_catalogo();
+                cambios.actualizar(dirs);
+                let senal = cambios.esperar(2000);
+                let toca = senal || primera || ultimo_barrido.elapsed().as_secs() >= 30;
+                if !toca {
                     continue;
                 }
-                let mut set = HashSet::new();
-                listar(&destino, 0, &mut set);
-                for (ruta, tam) in set {
-                    mapa.push((ruta.clone(), PathBuf::from(&ruta)));
-                    actual.insert((ruta, tam));
-                }
-                let _ = &u.letra;
             }
+            #[cfg(not(windows))]
+            {
+                std::thread::sleep(Duration::from_secs(10));
+            }
+            ultimo_barrido = std::time::Instant::now();
+            let actual = escanear();
             if !primera {
                 let mut nuevos = Vec::new();
                 for (ruta, tam) in actual.iter() {
@@ -81,7 +204,6 @@ pub fn iniciar(tx: Sender<Vec<Nuevo>>) {
             }
             previo = actual;
             primera = false;
-            let _ = &mapa;
         }
     });
 }
