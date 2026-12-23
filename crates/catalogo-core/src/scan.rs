@@ -39,6 +39,28 @@ pub fn scan_dir_cfg(
     marcar_nuevos: bool,
     podar: bool,
 ) -> Result<ScanStats> {
+    scan_dir_cfg_estado(
+        db,
+        raiz,
+        categoria,
+        genero_defecto,
+        marcar_nuevos,
+        podar,
+        false,
+    )
+}
+
+/// Igual que `scan_dir_cfg`, y además marca los títulos nuevos con el estado
+/// inicial elegido para la carpeta (finalizada o en transmisión).
+pub fn scan_dir_cfg_estado(
+    db: &Db,
+    raiz: &Path,
+    categoria: &str,
+    genero_defecto: Option<&str>,
+    marcar_nuevos: bool,
+    podar: bool,
+    finalizada_defecto: bool,
+) -> Result<ScanStats> {
     let mut stats = ScanStats::default();
     let genero_por_defecto = if categoria.to_lowercase().contains("music") {
         "Musica"
@@ -123,7 +145,7 @@ pub fn scan_dir_cfg(
                 let peso = std::fs::metadata(&ruta_archivo)
                     .map(|m| m.len() as i64)
                     .unwrap_or(0);
-                match db.agregar_media(
+                match db.agregar_media_estado(
                     &parsed.titulo,
                     &ruta_txt,
                     portada.as_deref(),
@@ -133,6 +155,7 @@ pub fn scan_dir_cfg(
                     parsed.temporada,
                     None,
                     peso,
+                    finalizada_defecto,
                 ) {
                     Ok(true) => {
                         stats.nuevos += 1;
@@ -191,7 +214,7 @@ pub fn scan_dir_cfg(
         }
         let peso = peso_carpeta(&carpeta);
 
-        match db.agregar_media(
+        match db.agregar_media_estado(
             &parsed.titulo,
             &ruta,
             portada.as_ref().map(|p| p.display().to_string()).as_deref(),
@@ -201,6 +224,7 @@ pub fn scan_dir_cfg(
             parsed.temporada,
             None,
             peso,
+            finalizada_defecto,
         ) {
             Ok(true) => {
                 stats.nuevos += 1;

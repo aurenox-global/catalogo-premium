@@ -70,6 +70,8 @@ pub struct Root {
     pub ruta: String,
     pub categoria: String,
     pub genero: Option<String>,
+    /// Estado por defecto de los títulos nuevos de esta carpeta.
+    pub finalizada: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +234,8 @@ impl Db {
                 ruta TEXT UNIQUE,
                 categoria TEXT,
                 genero TEXT,
-                agregado REAL
+                agregado REAL,
+                finalizada INTEGER DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_media_titulo ON media(titulo);
             CREATE INDEX IF NOT EXISTS idx_media_genero ON media(genero);
@@ -364,6 +367,16 @@ impl Db {
             .prepare("PRAGMA table_info(clientes)")?
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let cols_raices: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(raices)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !cols_raices.iter().any(|c| c == "finalizada") {
+            let _ = self
+                .conn
+                .execute("ALTER TABLE raices ADD COLUMN finalizada INTEGER DEFAULT 0", []);
+        }
         if !cols_cli.iter().any(|c| c == "vence") {
             let _ = self
                 .conn
@@ -417,6 +430,36 @@ impl Db {
         subcategoria: Option<&str>,
         peso: i64,
     ) -> Result<bool> {
+        self.agregar_media_estado(
+            titulo,
+            ruta,
+            imagen,
+            categoria,
+            genero,
+            anio,
+            temporada,
+            subcategoria,
+            peso,
+            false,
+        )
+    }
+
+    /// Igual que `agregar_media`, pero permite fijar de una vez si el título
+    /// nuevo se marca como finalizado (estado elegido al añadir la carpeta).
+    #[allow(clippy::too_many_arguments)]
+    pub fn agregar_media_estado(
+        &self,
+        titulo: &str,
+        ruta: &str,
+        imagen: Option<&str>,
+        categoria: &str,
+        genero: &str,
+        anio: Option<i32>,
+        temporada: Option<i32>,
+        subcategoria: Option<&str>,
+        peso: i64,
+        finalizada: bool,
+    ) -> Result<bool> {
         let existente: Option<(i64, i64)> = self
             .conn
             .query_row("SELECT id, peso FROM media WHERE ruta = ?", params![ruta], |r| {
@@ -431,9 +474,9 @@ impl Db {
             return Ok(false);
         }
         self.conn.execute(
-            "INSERT INTO media (titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, agregado, peso)
-             VALUES (?,?,?,?,?,?,?,?,?,?)",
-            params![titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, now(), peso],
+            "INSERT INTO media (titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, agregado, peso, finalizada)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            params![titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, now(), peso, if finalizada { 1 } else { 0 }],
         )?;
         Ok(true)
     }
@@ -455,10 +498,17 @@ impl Db {
         Ok(())
     }
 
-    pub fn agregar_raiz(&self, ruta: &str, categoria: &str, genero: Option<&str>) -> Result<()> {
+    pub fn agregar_raiz(
+        &self,
+        ruta: &str,
+        categoria: &str,
+        genero: Option<&str>,
+        finalizada: bool,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO raices (ruta, categoria, genero, agregado) VALUES (?,?,?,?)",
-            params![ruta, categoria, genero, now()],
+            "INSERT INTO raices (ruta, categoria, genero, agregado, finalizada) VALUES (?,?,?,?,?)
+             ON CONFLICT(ruta) DO UPDATE SET categoria=excluded.categoria, genero=excluded.genero, finalizada=excluded.finalizada",
+            params![ruta, categoria, genero, now(), if finalizada { 1 } else { 0 }],
         )?;
         Ok(())
     }
@@ -498,7 +548,7 @@ impl Db {
     pub fn raices(&self) -> Result<Vec<Root>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, ruta, categoria, genero FROM raices ORDER BY id")?;
+            .prepare("SELECT id, ruta, categoria, genero, finalizada FROM raices ORDER BY id")?;
         let items = stmt
             .query_map([], |r| {
                 Ok(Root {
@@ -506,6 +556,7 @@ impl Db {
                     ruta: r.get(1)?,
                     categoria: r.get(2)?,
                     genero: r.get(3)?,
+                    finalizada: r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -546,6 +597,23 @@ impl Db {
             "UPDATE media SET finalizada = ? WHERE id = ?",
             params![if finalizada { 1 } else { 0 }, id],
         )?;
+        Ok(())
+    }
+
+    /// Aplica el estado a todos los títulos que cuelgan de una carpeta raíz.
+    pub fn set_finalizada_ruta(&self, raiz: &str, finalizada: bool) -> Result<()> {
+        let base = raiz.trim().trim_end_matches(['\\', '/']).to_lowercase();
+        if base.is_empty() {
+            return Ok(());
+        }
+        let barra = format!("{}\\", base);
+        let barra_unix = format!("{}/", base);
+        for m in self.media()? {
+            let r = m.ruta.trim().trim_end_matches(['\\', '/']).to_lowercase();
+            if r == base || r.starts_with(&barra) || r.starts_with(&barra_unix) {
+                self.set_finalizada(m.id, finalizada)?;
+            }
+        }
         Ok(())
     }
 

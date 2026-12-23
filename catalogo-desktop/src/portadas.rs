@@ -4,16 +4,56 @@
 //! miniatura del sistema (Shell de Windows), igual que el Explorador.
 
 use eframe::egui;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 /// Ancho al que se guardan las miniaturas. Las tarjetas nunca miden más.
-const ANCHO_MINI: u32 = 260;
-#[cfg(target_pointer_width = "32")]
-const LIMITE: usize = 110;
-#[cfg(not(target_pointer_width = "32"))]
-const LIMITE: usize = 220;
+const ANCHO_MINI: u32 = 240;
+const ANCHO_MINI_LIGERO: u32 = 180;
+const LIMITE: usize = 160;
+const LIMITE_LIGERO: usize = 60;
+
+/// Equipos de bajos recursos: pocos núcleos o build de 32 bits.
+/// Reducimos hilos, tamaño de portadas y memoria de la caché.
+pub fn modo_ligero() -> bool {
+    cfg!(target_pointer_width = "32")
+        || std::thread::available_parallelism()
+            .map(|n| n.get() <= 4)
+            .unwrap_or(true)
+}
+
+fn ancho_mini() -> u32 {
+    if modo_ligero() {
+        ANCHO_MINI_LIGERO
+    } else {
+        ANCHO_MINI
+    }
+}
+
+fn limite_cache() -> usize {
+    if modo_ligero() {
+        LIMITE_LIGERO
+    } else {
+        LIMITE
+    }
+}
+
+/// Los hilos de miniaturas no deben quitar CPU al hilo de la interfaz.
+fn bajar_prioridad() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(hilo: isize, prioridad: i32) -> i32;
+        }
+        unsafe {
+            // THREAD_PRIORITY_BELOW_NORMAL
+            SetThreadPriority(GetCurrentThread(), -1);
+        }
+    }
+}
 
 enum Peticion {
     Imagen(String),
@@ -22,6 +62,7 @@ enum Peticion {
 
 pub struct Portadas {
     cache: HashMap<String, egui::TextureHandle>,
+    orden: VecDeque<String>,
     pedidas: HashSet<String>,
     fallidas: HashSet<String>,
     rx: Receiver<(String, Option<egui::ColorImage>)>,
@@ -34,17 +75,21 @@ impl Portadas {
         let (tx, rx_trabajo) = channel::<Peticion>();
         let (tx_res, rx) = channel::<(String, Option<egui::ColorImage>)>();
         let trabajo = Arc::new(Mutex::new(rx_trabajo));
-        let max_hilos = if cfg!(target_pointer_width = "32") { 2 } else { 4 };
-        let hilos = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .clamp(2, max_hilos);
+        let hilos = if modo_ligero() {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 3)
+        };
         for i in 0..hilos {
             let trabajo = trabajo.clone();
             let tx_res = tx_res.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("portada-{i}"))
                 .spawn(move || {
+                    bajar_prioridad();
                     #[cfg(windows)]
                     inicializar_com();
                     loop {
@@ -76,6 +121,7 @@ impl Portadas {
         }
         Self {
             cache: HashMap::new(),
+            orden: VecDeque::new(),
             pedidas: HashSet::new(),
             fallidas: HashSet::new(),
             rx,
@@ -125,9 +171,19 @@ impl Portadas {
                 img,
                 egui::TextureOptions::LINEAR,
             );
-            if self.cache.len() >= LIMITE {
-                self.cache.clear();
+            // Desaloja solo la más antigua: vaciar la caché entera obligaba a
+            // recargar portadas una y otra vez al bajar por el catálogo.
+            if self.cache.remove(&ruta).is_none() {
+                while self.cache.len() >= limite_cache() {
+                    match self.orden.pop_front() {
+                        Some(vieja) => {
+                            self.cache.remove(&vieja);
+                        }
+                        None => break,
+                    }
+                }
             }
+            self.orden.push_back(ruta.clone());
             self.cache.insert(ruta, tex);
         }
     }
@@ -168,7 +224,8 @@ fn miniatura(ruta: &str) -> Option<egui::ColorImage> {
     if w == 0 || h == 0 {
         return None;
     }
-    let factor = (ANCHO_MINI as f32 / w as f32).min(1.0);
+    let ancho_mini = ancho_mini();
+    let factor = (ancho_mini as f32 / w as f32).min(1.0);
     let nw = ((w as f32 * factor).round() as u32).max(1);
     let nh = ((h as f32 * factor).round() as u32).max(1);
     let peque = if nw == w && nh == h {
@@ -358,7 +415,13 @@ fn miniatura_shell(ruta: &str) -> Option<egui::ColorImage> {
             let _ = release(*this);
         };
 
-        let tam = Tam { cx: 520, cy: 780 };
+        // Pide al Shell un tamaño cercano al de destino (el doble del ancho
+        // guardado, para conservar nitidez al recortar) en vez de 520x780.
+        let ancho_req = (ancho_mini() * 2) as i32;
+        let tam = Tam {
+            cx: ancho_req,
+            cy: ancho_req * 3 / 2,
+        };
         let mut hbm: *mut c_void = std::ptr::null_mut();
         // SIIGBF_BIGGERSIZEOK (0x1) | SIIGBF_THUMBNAILONLY (0x8)
         let mut cogido = get_image(factory, tam, 0x1 | 0x8, &mut hbm);
@@ -459,8 +522,25 @@ fn miniatura_shell(ruta: &str) -> Option<egui::ColorImage> {
             let fin = ini + cw * 4;
             recorte.extend_from_slice(&datos[ini..fin]);
         }
+        let mut cw_final = cw;
+        let mut ch_final = ch;
+        if cw > ancho_mini() as usize {
+            let nw = ancho_mini() as usize;
+            let nh = ((ch as f32 * nw as f32 / cw as f32).round() as usize).max(1);
+            let img = image::RgbaImage::from_raw(cw as u32, ch as u32, recorte)
+                .expect("tamaño de miniatura válido");
+            let reducida = image::imageops::resize(
+                &img,
+                nw as u32,
+                nh as u32,
+                image::imageops::FilterType::Triangle,
+            );
+            cw_final = nw;
+            ch_final = nh;
+            recorte = reducida.into_raw();
+        }
         Some(egui::ColorImage::from_rgba_unmultiplied(
-            [cw, ch],
+            [cw_final, ch_final],
             &recorte,
         ))
     }
