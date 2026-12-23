@@ -591,6 +591,15 @@ impl Db {
         Ok(())
     }
 
+    /// Actualiza la ruta de una carpeta raíz cuando se renombra en disco.
+    pub fn set_raiz_por_ruta(&self, vieja: &str, nueva: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE raices SET ruta = ? WHERE ruta = ?",
+            params![nueva, vieja],
+        )?;
+        Ok(())
+    }
+
     /// Marca un título como finalizado o en transmisión.
     pub fn set_finalizada(&self, id: i64, finalizada: bool) -> Result<()> {
         self.conn.execute(

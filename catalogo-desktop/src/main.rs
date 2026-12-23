@@ -1132,6 +1132,7 @@ struct App {
     mostrar_duplicados: bool,
     clic_pendiente: Option<(i64, std::time::Instant)>,
     renombrar: Option<Renombrar>,
+    ren_error: String,
     tmdb_key: String,
     meta_wake: Option<std::sync::mpsc::Sender<()>>,
     mostrar_dispositivos: bool,
@@ -1694,6 +1695,7 @@ impl App {
             mostrar_duplicados: false,
             clic_pendiente: None,
             renombrar: None,
+            ren_error: String::new(),
             tmdb_key,
             meta_wake: Some(meta_wake),
             mostrar_dispositivos: false,
@@ -3742,6 +3744,19 @@ impl App {
                         }
                     });
                 });
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · {}",
+                        fmt_bytes(item.peso as u64),
+                        if item.genero.is_empty() {
+                            item.categoria.clone()
+                        } else {
+                            item.genero.clone()
+                        }
+                    ))
+                    .size(11.0)
+                    .color(p.tenue),
+                );
                 ui.add_space(8.0);
                 let disp = ui.available_size();
                 let caja = egui::vec2(disp.x.max(120.0), (disp.y * 0.55).max(160.0));
@@ -3764,6 +3779,8 @@ impl App {
                     pintar_marcador(ui, r, &item.titulo);
                 }
                 ui.add_space(10.0);
+                ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
                 ui.horizontal_wrapped(|ui| {
                     if pill(ui, "Abrir carpeta", false).clicked() {
                         abrir_carpeta(&item.ruta);
@@ -3786,6 +3803,7 @@ impl App {
                             portada: false,
                             carpeta: true,
                         });
+                        self.ren_error.clear();
                     }
                     if let Some(imagen) = &item.imagen {
                         if pill(ui, "Renombrar portada…", false).clicked() {
@@ -3801,6 +3819,7 @@ impl App {
                                 portada: true,
                                 carpeta: false,
                             });
+                            self.ren_error.clear();
                         }
                     }
                     let txt_estado = if item.finalizada {
@@ -3831,17 +3850,7 @@ impl App {
                         self.estado =
                             "Título quitado del catálogo y excluido de próximos escaneos (el archivo sigue en el disco).".into();
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} · {}",
-                                fmt_bytes(item.peso as u64),
-                                if item.genero.is_empty() { item.categoria.clone() } else { item.genero.clone() }
-                            ))
-                            .size(11.0)
-                            .color(p.tenue),
-                        );
-                    });
+                });
                 });
                 if !item.sinopsis.trim().is_empty() {
                     ui.add_space(10.0);
@@ -3926,6 +3935,7 @@ impl App {
                                             portada: es_img,
                                             carpeta: es_dir,
                                         });
+                                        self.ren_error.clear();
                                     }
                                 });
                             }
@@ -4646,7 +4656,9 @@ impl App {
         let mut abierto = true;
         let mut texto = ren.texto.clone();
         let mut aplicar = false;
+        let error_mostrar = self.ren_error.clone();
         egui::Window::new("Renombrar")
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -4658,8 +4670,18 @@ impl App {
                 );
                 ui.label(egui::RichText::new("Nuevo nombre").size(11.0).color(p.tenue));
                 ui.add(egui::TextEdit::singleline(&mut texto).desired_width(340.0));
+                if !error_mostrar.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(&error_mostrar)
+                            .size(11.0)
+                            .color(p.error),
+                    );
+                }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Guardar").clicked() {
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Guardar").clicked() || enter {
                         aplicar = true;
                     }
                     if ui.button("Cancelar").clicked() {
@@ -4676,6 +4698,7 @@ impl App {
                 || nuevo == ".."
             {
                 self.estado = "Nombre no válido.".into();
+                self.ren_error = "Nombre no válido.".into();
                 self.renombrar = Some(Renombrar { texto: nuevo, ..ren });
                 return;
             }
@@ -4685,12 +4708,13 @@ impl App {
                     let nueva_ruta = padre.join(&nuevo);
                     if let Some(db) = &self.db {
                         if ren.carpeta {
+                            let old_txt = ren.ruta.display().to_string();
+                            let new_txt = nueva_ruta.display().to_string();
+                            let _ = db.set_raiz_por_ruta(&old_txt, &new_txt);
                             // Solo si se renombró la carpeta del propio título
                             // hay que actualizar su ruta en el catálogo.
                             if let Some(m) = self.items.iter().find(|m| m.id == ren.item_id) {
                                 if Path::new(&m.ruta) == ren.ruta.as_path() {
-                                    let old_txt = ren.ruta.display().to_string();
-                                    let new_txt = nueva_ruta.display().to_string();
                                     let _ = db.set_ruta(ren.item_id, &new_txt);
                                     if let Some(img) = &m.imagen {
                                         if let Some(resto) = img.strip_prefix(&old_txt) {
@@ -4727,12 +4751,14 @@ impl App {
                         }
                     }
                     self.estado = format!("Renombrado a «{}».", nuevo);
+                    self.ren_error.clear();
                     self.visor = None;
                     self.renombrar = None;
                     self.recargar();
                 }
                 Err(e) => {
                     self.estado = format!("No se pudo renombrar: {}", e);
+                    self.ren_error = format!("No se pudo renombrar: {}", e);
                     self.renombrar = Some(Renombrar { texto: nuevo, ..ren });
                 }
             }
