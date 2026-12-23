@@ -3,6 +3,8 @@ package com.yoanpc.catalogo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -92,12 +94,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 private val VERSION_APP = BuildConfig.VERSION_NAME
 
@@ -223,6 +229,9 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
     var enviando by remember { mutableStateOf(false) }
     var verRegistro by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf("inicio") }
+    var apkVersion by remember { mutableStateOf<String?>(null) }
+    var apkBajando by remember { mutableStateOf(false) }
+    var apkMsg by remember { mutableStateOf("") }
 
     fun recargar() {
         if (servidor.isBlank()) return
@@ -390,14 +399,17 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
         Registro.add("App iniciada. Android " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")") 
         Registro.add("Servidor guardado: '" + servidor + "'")
         if (servidor.isNotBlank() && catalogo.isEmpty()) recargar()
+        val v = withContext(Dispatchers.IO) { Api.ultimaVersionApk() }
+        if (v != null && versionMayor(v, VERSION_APP)) {
+            apkVersion = v
+        }
     }
 
     val glass = tema == "glass"
     val fondo = if (glass) Brush.verticalGradient(listOf(Color(0xFF0A1124), Color(0xFF04050A)))
         else Brush.verticalGradient(listOf(Color(0xFF171226), Fondo))
     Box(modifier = Modifier.fillMaxSize().background(fondo)) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-            .padding(bottom = if (glass) 80.dp else 0.dp)) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             if (glass) {
                 GlassTopBar(
                     usuario = usuario,
@@ -485,7 +497,7 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
                         } else {
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(150.dp),
-                                contentPadding = PaddingValues(18.dp),
+                                contentPadding = if (glass) PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 104.dp) else PaddingValues(18.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
@@ -553,6 +565,44 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
             onCancelar = {
                 capsItem = null
                 capsLista = emptyList()
+            }
+        )
+    }
+
+    if (apkVersion != null) {
+        AlertDialog(
+            onDismissRequest = { apkVersion = null },
+            containerColor = Panel,
+            title = { Text("Actualizar app", color = Texto) },
+            text = {
+                Text(
+                    if (apkBajando) "Descargando la nueva versión…"
+                    else "Hay una versión nueva disponible (" + apkVersion + "). ¿Descargar e instalar?",
+                    color = Texto
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !apkBajando,
+                    onClick = {
+                        apkBajando = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { descargarApk(ctx) }
+                            apkBajando = false
+                            if (ok) {
+                                apkVersion = null
+                                instalarApk(ctx)
+                            } else {
+                                apkMsg = "No se pudo descargar la actualización"
+                                aviso = apkMsg
+                                apkVersion = null
+                            }
+                        }
+                    }
+                ) { Text(if (apkBajando) "Descargando…" else "Actualizar", color = Morado, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { apkVersion = null }) { Text("Más tarde", color = Tenue) }
             }
         )
     }
@@ -1554,7 +1604,7 @@ fun GlassBottomBar(
     val forma = RoundedCornerShape(999.dp)
     Surface(
         shape = forma,
-        color = Color(0xE00B0E18),
+        color = Color(0xA60B0E18),
         modifier = modifier.padding(bottom = 10.dp)
             .border(1.dp, GlassBorde, forma)
     ) {
@@ -1708,7 +1758,7 @@ fun GlassInicio(
     val grupos = remember(catalogo) { catalogo.groupBy { it.categoria.ifBlank { "Otros" } } }
     val categorias = (orden + grupos.keys.toList()).distinct().filter { grupos.containsKey(it) }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 104.dp)) {
         item {
             if (destacado != null) {
                 GlassHero(destacado, onDetalle)
@@ -1860,5 +1910,45 @@ fun GlassTarjeta(item: Item, enLista: Boolean, onClick: () -> Unit, onToggle: ()
                 )
             }
         }
+    }
+}
+
+fun versionMayor(a: String, b: String): Boolean {
+    val pa = a.trim().trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
+    val pb = b.trim().trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val x = pa.getOrElse(i) { 0 }
+        val y = pb.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return false
+}
+
+fun descargarApk(ctx: Context): Boolean {
+    return try {
+        val dest = File(ctx.cacheDir, "Catalogo_update.apk")
+        val conn = URL("https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo.apk").openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 15000
+        conn.readTimeout = 60000
+        conn.setRequestProperty("User-Agent", "CatalogoPremium")
+        conn.inputStream.use { entrada ->
+            dest.outputStream().use { salida -> entrada.copyTo(salida) }
+        }
+        dest.length() > 100000
+    } catch (_: Exception) {
+        false
+    }
+}
+
+fun instalarApk(ctx: Context) {
+    try {
+        val file = File(ctx.cacheDir, "Catalogo_update.apk")
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+    } catch (_: Exception) {
     }
 }

@@ -437,4 +437,19 @@ object Api {
         }
         return lista
     }
+
+    /** Ultima version publicada en GitHub (tag sin la v), o null si no hay red. */
+    fun ultimaVersionApk(): String? {
+        return try {
+            val conn = URL("https://api.github.com/repos/aurenox-global/catalogo-premium/releases/latest").openConnection() as HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            conn.setRequestProperty("User-Agent", "CatalogoPremium")
+            val texto = conn.inputStream.bufferedReader().use { it.readText() }
+            val m = Regex("\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"").find(texto)
+            m?.groupValues?.get(1)
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

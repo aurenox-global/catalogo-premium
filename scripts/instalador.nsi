@@ -3,7 +3,7 @@
 !include "x64.nsh"
 
 !define APPNAME "Catálogo Premium"
-!define APPVER "0.3.124"
+!define APPVER "0.3.125"
 !define APPEXE "Catalogo.exe"
 !define APPEXE32 "Catalogo32.exe"
 !define PUBLISHER "Aurenox LLC"
@@ -39,6 +39,8 @@ Section "Instalar ${APPNAME}" SecMain
   ; Si el actualizador lanza el setup con la app abierta, ciérrala primero.
   nsExec::ExecToLog 'taskkill /F /IM Catalogo.exe'
   nsExec::ExecToLog 'taskkill /F /IM Catalogo32.exe'
+  nsExec::ExecToLog 'taskkill /F /IM CatalogoBurbuja.exe'
+  nsExec::ExecToLog 'taskkill /F /IM CatalogoBurbuja32.exe'
   File "..\dist\Catalogo.exe"
   File "..\dist\Catalogo.sig"
   File "..\dist\Catalogo32.exe"
