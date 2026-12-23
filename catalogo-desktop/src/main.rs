@@ -1147,6 +1147,7 @@ struct App {
     update_info: Option<UpdateInfo>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<UpdateInfo, String>>>,
     update_auto: bool,
+    update_disponible: bool,
     clic_pendiente: Option<(i64, std::time::Instant)>,
     renombrar: Option<Renombrar>,
     ren_error: String,
@@ -1746,6 +1747,7 @@ impl App {
             update_info: None,
             update_rx: Some(upd_rx),
             update_auto: true,
+            update_disponible: false,
             clic_pendiente: None,
             renombrar: None,
             ren_error: String::new(),
@@ -2177,6 +2179,7 @@ impl eframe::App for App {
             match rx.try_recv() {
                 Ok(Ok(info)) => {
                     if comparar_versiones(&info.version, env!("CARGO_PKG_VERSION")) > 0 {
+                        self.update_disponible = true;
                         self.update_info = Some(info);
                     }
                 }
@@ -3102,7 +3105,7 @@ impl eframe::App for App {
                         campo_busqueda(ui, &mut self.busqueda, 130.0);
                         ui.add_space(8.0);
                         let resp_ajustes = icono_t(ui, "⚙", "Ajustes, precios y conexión móvil");
-                        if self.update_info.is_some() {
+                        if self.update_disponible {
                             let punto = egui::pos2(resp_ajustes.rect.right() - 2.0, resp_ajustes.rect.top() + 2.0);
                             ui.painter().circle_filled(punto, 5.0, egui::Color32::from_rgb(255, 64, 64));
                         }
@@ -12633,7 +12636,7 @@ capitulos={}
                                         .color(p.tenue),
                                 );
                                 ui.add_space(5.0);
-                                let w_pref = ((aw - 8.0) / 2.0).max(200.0);
+                                let w_pref = ((aw - 16.0) / 3.0).max(150.0);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     let voz_txt = if self.avisos_voz {
