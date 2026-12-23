@@ -14,7 +14,7 @@ class Prefs(ctx: Context) {
         set(v) = p.edit().putString("usuario", v.trim()).apply()
 
     var tema: String
-        get() = p.getString("tema", "aurora") ?: "aurora"
+        get() = p.getString("tema", "glass") ?: "glass"
         set(v) = p.edit().putString("tema", v.trim()).apply()
 
     var capacidadGb: Int

@@ -415,7 +415,7 @@ fn chip(ui: &mut egui::Ui, texto: &str, activo: bool) -> bool {
     let gal = ui
         .painter()
         .layout_no_wrap(texto.to_string(), egui::FontId::proportional(12.0), t_texto());
-    let tam = gal.size() + egui::vec2(24.0, 15.0);
+    let tam = gal.size() + egui::vec2(28.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
     let p = paleta(tema_actual());
     let bg = if activo {
@@ -3309,7 +3309,10 @@ impl eframe::App for App {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.label(
                     egui::RichText::new("Estado:")
                         .size(11.0)
@@ -3330,6 +3333,7 @@ impl eframe::App for App {
                     };
                 }
             });
+            ui.add_space(8.0);
             if let Some(cat) = cat_elegida {
                 self.categoria_filtro = cat;
                 self.solo_nuevos = false;
@@ -3343,7 +3347,9 @@ impl eframe::App for App {
             }
             // Los filtros de año y género se dibujan SIEMPRE (aunque no haya
             // resultados), para poder cambiarlos sin cerrar el programa.
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
                 let etiqueta_anio = if self.anio_filtro == "Todos" {
                     "Todos los años".to_string()
                 } else {
@@ -3360,7 +3366,7 @@ impl eframe::App for App {
                             ui.selectable_value(&mut self.anio_filtro, "Sin año".to_string(), "Sin año");
                         }
                     });
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 let etiqueta = if self.genero_filtro == "Todos" {
                     "Todos los géneros".to_string()
                 } else {
@@ -3374,7 +3380,7 @@ impl eframe::App for App {
                             ui.selectable_value(&mut self.genero_filtro, g.clone(), g.as_str());
                         }
                     });
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 if ui
                     .button("Géneros…")
                     .on_hover_text("Añadir, renombrar o eliminar géneros")
@@ -3389,15 +3395,15 @@ impl eframe::App for App {
                     self.genero_add.clear();
                     self.mostrar_generos = true;
                 }
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 if icono_t(ui, "−", "Alejar portadas").clicked() {
                     self.zoom = (self.zoom - 0.15).clamp(0.7, 1.8);
                 }
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 if icono_t(ui, "+", "Acercar portadas").clicked() {
                     self.zoom = (self.zoom + 0.15).clamp(0.7, 1.8);
                 }
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.label(
                     egui::RichText::new(format!("{} títulos", idx.len()))
                         .size(11.0)
