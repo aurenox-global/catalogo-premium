@@ -1508,6 +1508,24 @@ impl Db {
         Ok(filas)
     }
 
+    /// Títulos del catálogo sin ninguna copia registrada, de mayor a menor peso.
+    pub fn titulos_sin_copias(&self, limite: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT titulo, COALESCE(peso,0) FROM media
+             WHERE COALESCE(titulo,'') <> '' AND titulo NOT IN (SELECT COALESCE(titulo,'') FROM copia_items)
+             ORDER BY COALESCE(peso,0) DESC LIMIT ?",
+        )?;
+        let filas = stmt
+            .query_map(params![limite], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, i64>(1)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
     pub fn copias(&self) -> Result<Vec<Copia>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, fecha, usb, bytes, articulos, pedido_id, COALESCE(tipo,'copia'), COALESCE(importe,0) FROM copias ORDER BY id DESC",

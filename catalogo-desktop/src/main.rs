@@ -1039,6 +1039,7 @@ struct App {
     stats_horas: Vec<StatsHora>,
     stats_top: Vec<TopDispositivo>,
     stats_titulos: Vec<(String, i64, i64)>,
+    stats_sin_copiar: Vec<(String, i64)>,
     aviso_rx: Option<std::sync::mpsc::Receiver<avisos::Aviso>>,
     aviso_texto: String,
     aviso_desde: std::time::Instant,
@@ -1605,6 +1606,7 @@ impl App {
             stats_horas: Vec::new(),
             stats_top: Vec::new(),
             stats_titulos: Vec::new(),
+            stats_sin_copiar: Vec::new(),
             aviso_rx: Some(aviso_rx),
             aviso_texto: String::new(),
             aviso_desde: std::time::Instant::now(),
@@ -8531,6 +8533,7 @@ capitulos={}
             self.stats_horas = horas;
             self.stats_top = db.top_dispositivos(12).unwrap_or_default();
             self.stats_titulos = db.top_titulos_copiados(12).unwrap_or_default();
+            self.stats_sin_copiar = db.titulos_sin_copias(10).unwrap_or_default();
         }
     }
 
@@ -8853,6 +8856,41 @@ capitulos={}
                                                 ))
                                                 .size(10.0)
                                                 .color(p.tenue),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Grandes sin copias registradas (candidatos a liberar)")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        if self.stats_sin_copiar.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No hay títulos pendientes por estrenar.")
+                                    .size(10.0)
+                                    .color(p.tenue),
+                            );
+                        } else {
+                            for (titulo, peso) in self.stats_sin_copiar.clone() {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&titulo)
+                                            .size(11.0)
+                                            .color(p.texto),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(fmt_bytes(peso.max(0) as u64))
+                                                    .size(10.0)
+                                                    .color(p.tenue),
                                             );
                                         },
                                     );

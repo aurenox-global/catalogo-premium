@@ -3,7 +3,7 @@
 !include "x64.nsh"
 
 !define APPNAME "Catálogo Premium"
-!define APPVER "0.3.120"
+!define APPVER "0.3.121"
 !define APPEXE "Catalogo.exe"
 !define APPEXE32 "Catalogo32.exe"
 !define PUBLISHER "Aurenox LLC"
