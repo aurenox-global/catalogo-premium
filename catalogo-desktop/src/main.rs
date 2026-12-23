@@ -2574,7 +2574,7 @@ impl eframe::App for App {
         }
         self.portadas.procesar(ctx);
         if self.portadas.pendientes() > 0 {
-            let ms = if portadas::modo_ligero() { 160 } else { 80 };
+            let ms = if portadas::modo_ligero() { 90 } else { 60 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
         // Un clic abre la carpeta; si en 400 ms llega un doble clic, se
@@ -3471,8 +3471,8 @@ impl eframe::App for App {
             let caben = (((ancho_disp + 14.0) / 100.0).floor() as usize).max(1);
             let cols = objetivo.min(caben).clamp(1, 10);
             let ancho = ((ancho_disp - (cols as f32 - 1.0) * 14.0) / cols as f32).max(96.0);
-            let alto_img = (ancho * 1.50).max(140.0);
-            let alto_total = alto_img + 82.0;
+            let alto_img = (ancho * 1.42).max(132.0);
+            let alto_total = 8.0 + alto_img + 8.0 + 58.0;
             let es_musica = misma_categoria(&self.categoria_filtro, "Musica");
             if es_musica {
                 // Música organizada como el Explorador: carpetas (cantantes /
@@ -4739,9 +4739,10 @@ impl App {
 
     fn tarjeta(&mut self, ui: &mut egui::Ui, item: &MediaItem, ancho: f32) {
         let p = paleta(tema_actual());
-        let alto_img = (ancho * 1.50).max(140.0);
+        let pad = 8.0f32;
+        let alto_img = (ancho * 1.42).max(132.0);
         let ancho_carta = ancho;
-        let alto_total = alto_img + 82.0;
+        let alto_total = pad + alto_img + 8.0 + 58.0;
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
         let resp_tarjeta = resp_tarjeta.on_hover_text(
@@ -4775,8 +4776,8 @@ impl App {
         }
 
         let zona_img = egui::Rect::from_min_size(
-            marco.min + egui::vec2(6.0, 6.0),
-            egui::vec2(ancho_carta - 12.0, alto_img - 12.0),
+            marco.min + egui::vec2(pad, pad),
+            egui::vec2(ancho_carta - pad * 2.0, alto_img),
         );
         // En modo prueba solo las primeras portadas tienen imagen.
         let ver_imagen = self.es_premium() || self.demo_img_ids.contains(&item.id);
@@ -4877,16 +4878,31 @@ impl App {
         }
         // El precio ya no se pinta sobre la portada.
 
-        let pie = egui::Rect::from_min_max(
-            egui::pos2(marco.left() + 14.0, zona_img.bottom() + 10.0),
-            egui::pos2(marco.right() - 40.0, marco.bottom() - 8.0),
+        // El pie reserva sitio para el botón +: el texto nunca lo tapa.
+        let pie_izq = marco.left() + pad;
+        let pie_arriba = zona_img.bottom() + 7.0;
+        let ancho_texto = (ancho_carta - pad * 2.0 - 34.0).max(40.0);
+        let mut job_titulo = egui::text::LayoutJob::default();
+        job_titulo.wrap = egui::text::TextWrapping {
+            max_width: ancho_texto,
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        job_titulo.append(
+            &item.titulo,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(12.5),
+                color: p.texto,
+                ..Default::default()
+            },
         );
-        let titulo = dos_lineas(&item.titulo, pie.width());
-        ui.painter().text(
-            pie.left_top(),
-            egui::Align2::LEFT_TOP,
-            titulo,
-            egui::FontId::proportional(12.5),
+        let gal_titulo = ui.painter().layout_job(job_titulo);
+        let alto_titulo = gal_titulo.size().y.min(34.0);
+        ui.painter().galley(
+            egui::pos2(pie_izq, pie_arriba),
+            gal_titulo,
             p.texto,
         );
         let tipo = if item.categoria.is_empty() {
@@ -4912,15 +4928,33 @@ impl App {
                 extra = format!("{} · {} caps", extra, n);
             }
         }
-        ui.painter().text(
-            pie.left_top() + egui::vec2(0.0, 36.0),
-            egui::Align2::LEFT_TOP,
-            extra,
-            egui::FontId::proportional(10.0),
+        let mut job_extra = egui::text::LayoutJob::default();
+        job_extra.wrap = egui::text::TextWrapping {
+            max_width: ancho_texto,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        job_extra.append(
+            &extra,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(10.0),
+                color: p.tenue,
+                ..Default::default()
+            },
+        );
+        let gal_extra = ui.painter().layout_job(job_extra);
+        ui.painter().galley(
+            egui::pos2(pie_izq, pie_arriba + alto_titulo + 2.0),
+            gal_extra,
             p.tenue,
         );
 
-        let centro = egui::pos2(marco.right() - 24.0, zona_img.bottom() + 22.0);
+        let centro = egui::pos2(
+            marco.right() - pad - 14.0,
+            pie_arriba + 15.0,
+        );
         let r_plus = egui::Rect::from_center_size(centro, egui::vec2(26.0, 26.0));
         let resp_plus = ui
             .interact(

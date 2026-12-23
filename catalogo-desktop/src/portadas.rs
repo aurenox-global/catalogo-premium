@@ -5,14 +5,14 @@
 
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Ancho al que se guardan las miniaturas. Las tarjetas nunca miden más.
 const ANCHO_MINI: u32 = 240;
 const ANCHO_MINI_LIGERO: u32 = 180;
-const LIMITE: usize = 160;
-const LIMITE_LIGERO: usize = 60;
+const LIMITE: usize = 260;
+const LIMITE_LIGERO: usize = 140;
 
 /// Equipos de bajos recursos: pocos núcleos o build de 32 bits.
 /// Reducimos hilos, tamaño de portadas y memoria de la caché.
@@ -60,31 +60,44 @@ enum Peticion {
     Miniatura { clave: String, ruta: String },
 }
 
+impl Peticion {
+    fn clave(&self) -> &str {
+        match self {
+            Peticion::Imagen(ruta) => ruta,
+            Peticion::Miniatura { clave, .. } => clave,
+        }
+    }
+}
+
+/// Cuántas peticiones en espera se conservan: lo que queda por debajo es
+/// de filas que el usuario ya pasó y solo estorbaría al desplazarse.
+const COLA_MAX: usize = 48;
+
 pub struct Portadas {
     cache: HashMap<String, egui::TextureHandle>,
     orden: VecDeque<String>,
     pedidas: HashSet<String>,
     fallidas: HashSet<String>,
     rx: Receiver<(String, Option<egui::ColorImage>)>,
-    tx: Sender<Peticion>,
+    /// Pila compartida: lo último pedido (lo visible ahora) se procesa primero.
+    cola: Arc<(Mutex<Vec<Peticion>>, Condvar)>,
     pendientes: usize,
 }
 
 impl Portadas {
     pub fn nuevo() -> Self {
-        let (tx, rx_trabajo) = channel::<Peticion>();
         let (tx_res, rx) = channel::<(String, Option<egui::ColorImage>)>();
-        let trabajo = Arc::new(Mutex::new(rx_trabajo));
+        let cola = Arc::new((Mutex::new(Vec::<Peticion>::new()), Condvar::new()));
+        let nucleos = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
         let hilos = if modo_ligero() {
-            1
+            nucleos.clamp(1, 2)
         } else {
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2)
-                .clamp(2, 3)
+            nucleos.clamp(2, 3)
         };
         for i in 0..hilos {
-            let trabajo = trabajo.clone();
+            let cola = cola.clone();
             let tx_res = tx_res.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("portada-{i}"))
@@ -94,13 +107,19 @@ impl Portadas {
                     inicializar_com();
                     loop {
                         let peticion = {
-                            let guard = match trabajo.lock() {
+                            let (lock, cv) = &*cola;
+                            let mut guard = match lock.lock() {
                                 Ok(g) => g,
-                                Err(_) => break,
+                                Err(e) => e.into_inner(),
                             };
-                            match guard.recv() {
-                                Ok(r) => r,
-                                Err(_) => break,
+                            loop {
+                                if let Some(p) = guard.pop() {
+                                    break p;
+                                }
+                                guard = match cv.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(e) => e.into_inner(),
+                                };
                             }
                         };
                         let (clave, img) = match peticion {
@@ -125,7 +144,7 @@ impl Portadas {
             pedidas: HashSet::new(),
             fallidas: HashSet::new(),
             rx,
-            tx,
+            cola,
             pendientes: 0,
         }
     }
@@ -135,10 +154,19 @@ impl Portadas {
         if self.cache.contains_key(ruta) || self.pedidas.contains(ruta) || self.fallidas.contains(ruta) {
             return;
         }
-        if self.tx.send(Peticion::Imagen(ruta.to_string())).is_ok() {
-            self.pedidas.insert(ruta.to_string());
-            self.pendientes += 1;
+        let (lock, cv) = &*self.cola;
+        if let Ok(mut guard) = lock.lock() {
+            guard.push(Peticion::Imagen(ruta.to_string()));
+            while guard.len() > COLA_MAX {
+                let vieja = guard.remove(0);
+                if self.pedidas.remove(vieja.clave()) {
+                    self.pendientes = self.pendientes.saturating_sub(1);
+                }
+            }
         }
+        cv.notify_one();
+        self.pedidas.insert(ruta.to_string());
+        self.pendientes += 1;
     }
 
     /// Pide la vista previa (miniatura del sistema) de un vídeo, canción o
@@ -147,19 +175,32 @@ impl Portadas {
         if self.cache.contains_key(clave) || self.pedidas.contains(clave) || self.fallidas.contains(clave) {
             return;
         }
-        if self
-            .tx
-            .send(Peticion::Miniatura { clave: clave.to_string(), ruta: ruta.to_string() })
-            .is_ok()
-        {
-            self.pedidas.insert(clave.to_string());
-            self.pendientes += 1;
+        let (lock, cv) = &*self.cola;
+        if let Ok(mut guard) = lock.lock() {
+            guard.push(Peticion::Miniatura {
+                clave: clave.to_string(),
+                ruta: ruta.to_string(),
+            });
+            while guard.len() > COLA_MAX {
+                let vieja = guard.remove(0);
+                if self.pedidas.remove(vieja.clave()) {
+                    self.pendientes = self.pendientes.saturating_sub(1);
+                }
+            }
         }
+        cv.notify_one();
+        self.pedidas.insert(clave.to_string());
+        self.pendientes += 1;
     }
 
     /// Sube a la GPU las miniaturas que hayan terminado.
     pub fn procesar(&mut self, ctx: &egui::Context) {
-        while let Ok((ruta, img)) = self.rx.try_recv() {
+        let mut subidas = 0usize;
+        while subidas < 6 {
+            let Ok((ruta, img)) = self.rx.try_recv() else {
+                break;
+            };
+            subidas += 1;
             self.pedidas.remove(&ruta);
             self.pendientes = self.pendientes.saturating_sub(1);
             let Some(img) = img else {

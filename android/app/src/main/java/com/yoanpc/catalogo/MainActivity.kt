@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -860,36 +861,41 @@ fun Tarjeta(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = Panel)
     ) {
-        Column {
-            if (!item.portada.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.portada,
-                    contentDescription = item.titulo,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(210.dp)
-                )
-            } else {
-                val tono = ((item.titulo.hashCode() and 0x7fffffff) % 360).toFloat()
-                val fondo = Color.hsv(tono, 0.42f, 0.34f)
-                val iniciales = item.titulo.split(" ")
-                    .filter { it.isNotBlank() }
-                    .take(2)
-                    .mapNotNull { w -> w.firstOrNull { ch -> ch.isLetterOrDigit() }?.uppercaseChar() }
-                    .joinToString("")
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(210.dp).background(fondo),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        iniciales.ifBlank { "🎞" },
-                        fontSize = if (iniciales.isBlank()) 28.sp else 42.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Texto.copy(alpha = 0.85f)
+        Column(modifier = Modifier.padding(8.dp)) {
+            Box(
+                modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)
+                    .clip(RoundedCornerShape(12.dp))
+            ) {
+                if (!item.portada.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.portada,
+                        contentDescription = item.titulo,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    val tono = ((item.titulo.hashCode() and 0x7fffffff) % 360).toFloat()
+                    val fondo = Color.hsv(tono, 0.42f, 0.34f)
+                    val iniciales = item.titulo.split(" ")
+                        .filter { it.isNotBlank() }
+                        .take(2)
+                        .mapNotNull { w -> w.firstOrNull { ch -> ch.isLetterOrDigit() }?.uppercaseChar() }
+                        .joinToString("")
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(fondo),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            iniciales.ifBlank { "🎞" },
+                            fontSize = if (iniciales.isBlank()) 28.sp else 42.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Texto.copy(alpha = 0.85f)
+                        )
+                    }
                 }
             }
             Row(
-                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
+                modifier = Modifier.padding(start = 4.dp, end = 0.dp, top = 8.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -901,7 +907,13 @@ fun Tarjeta(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
-                    Text(meta(item) + " · " + fmtPeso(item.peso), fontSize = 11.sp, color = Tenue)
+                    Text(
+                        meta(item) + " · " + fmtPeso(item.peso),
+                        fontSize = 11.sp,
+                        color = Tenue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 TextButton(onClick = onToggle) {
                     Text(
