@@ -36,7 +36,9 @@ pub fn iniciar(tx: Sender<Vec<Nuevo>>) {
         let mut previo: HashSet<(String, u64)> = HashSet::new();
         let mut primera = true;
         loop {
-            std::thread::sleep(Duration::from_secs(60));
+            // Sondeo frecuente: detecta copias externas y reconcilia las que
+            // el sistema no haya reportado, sin esperar un minuto entero.
+            std::thread::sleep(Duration::from_secs(10));
             let mut actual: HashSet<(String, u64)> = HashSet::new();
             let mut mapa: Vec<(String, PathBuf)> = Vec::new();
             for u in crate::usb::unidades() {

@@ -1490,6 +1490,24 @@ impl Db {
         Ok(filas)
     }
 
+    /// Contenido más copiado: (título, veces, bytes).
+    pub fn top_titulos_copiados(&self, limite: i64) -> Result<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(NULLIF(titulo,''), 'Sin título') AS t, COUNT(*) AS veces, COALESCE(SUM(peso),0) AS bytes
+             FROM copia_items GROUP BY t ORDER BY veces DESC, bytes DESC LIMIT ?",
+        )?;
+        let filas = stmt
+            .query_map(params![limite], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(filas)
+    }
+
     pub fn copias(&self) -> Result<Vec<Copia>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, fecha, usb, bytes, articulos, pedido_id, COALESCE(tipo,'copia'), COALESCE(importe,0) FROM copias ORDER BY id DESC",

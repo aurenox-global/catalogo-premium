@@ -1031,6 +1031,7 @@ struct App {
     stats_dias: Vec<StatsDia>,
     stats_horas: Vec<StatsHora>,
     stats_top: Vec<TopDispositivo>,
+    stats_titulos: Vec<(String, i64, i64)>,
     aviso_rx: Option<std::sync::mpsc::Receiver<avisos::Aviso>>,
     aviso_texto: String,
     aviso_desde: std::time::Instant,
@@ -1580,6 +1581,7 @@ impl App {
             stats_dias: Vec::new(),
             stats_horas: Vec::new(),
             stats_top: Vec::new(),
+            stats_titulos: Vec::new(),
             aviso_rx: Some(aviso_rx),
             aviso_texto: String::new(),
             aviso_desde: std::time::Instant::now(),
@@ -3866,6 +3868,25 @@ impl App {
                     }
                 });
                 });
+                if let Some(cancion) = primer_audio_carpeta(&item.ruta) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if pill(ui, "▶ Reproducir música", false).clicked() {
+                            #[cfg(windows)]
+                            {
+                                let _ = reproducir_musica(&cancion);
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                abrir_archivo(&cancion);
+                            }
+                        }
+                        #[cfg(windows)]
+                        if pill(ui, "⏹ Detener", false).clicked() {
+                            detener_musica();
+                        }
+                    });
+                }
                 if !item.sinopsis.trim().is_empty() {
                     ui.add_space(10.0);
                     ui.separator();
@@ -8404,6 +8425,7 @@ capitulos={}
             }
             self.stats_horas = horas;
             self.stats_top = db.top_dispositivos(12).unwrap_or_default();
+            self.stats_titulos = db.top_titulos_copiados(12).unwrap_or_default();
         }
     }
 
@@ -8692,6 +8714,45 @@ capitulos={}
                             });
                             let color = if d.conocido { color_conocido() } else { p.acento };
                             barra_horizontal(ui, &p, d.copias as f32 / maximo, color);
+                        }
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Contenido más copiado")
+                                .size(11.5)
+                                .strong()
+                                .color(p.texto),
+                        );
+                        if self.stats_titulos.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Todavía no hay títulos copiados registrados.")
+                                    .size(10.0)
+                                    .color(p.tenue),
+                            );
+                        } else {
+                            for (titulo, veces, peso) in self.stats_titulos.clone().into_iter().take(12) {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&titulo)
+                                            .size(11.0)
+                                            .color(p.texto),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} vez/veces · {}",
+                                                    veces,
+                                                    fmt_bytes(peso.max(0) as u64)
+                                                ))
+                                                .size(10.0)
+                                                .color(p.tenue),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
                         }
                     });
             });
@@ -14695,6 +14756,126 @@ fn revisar_fat32(origenes: &[PathBuf], destino: &Path) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+struct DatosCopiaNativa {
+    base: u64,
+    estado: *const Mutex<CopiaEstado>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn progreso_copia_nativa(
+    _total: i64,
+    transferido: i64,
+    _stream_total: i64,
+    _stream_transferido: i64,
+    _stream: u32,
+    _motivo: u32,
+    _origen: isize,
+    _destino: isize,
+    data: *mut core::ffi::c_void,
+) -> u32 {
+    let datos = &*(data as *const DatosCopiaNativa);
+    let estado = &*datos.estado;
+    loop {
+        let (pausado, cancelado) = match estado.lock() {
+            Ok(mut s) => {
+                s.hechos = datos.base + transferido.max(0) as u64;
+                (s.pausado, s.cancelado)
+            }
+            Err(_) => return 2,
+        };
+        if cancelado {
+            return 2; // PROGRESS_CANCEL
+        }
+        if pausado {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        } else {
+            return 0; // PROGRESS_CONTINUE
+        }
+    }
+}
+
+/// Copia con la API nativa de Windows (CopyFileEx) con progreso, pausa y
+/// cancelación en el callback. Es más rápida que leer/escribir en Rust.
+#[cfg(windows)]
+fn copiar_nativo_windows(
+    origen: &Path,
+    destino: &Path,
+    estado: &Arc<Mutex<CopiaEstado>>,
+    total: u64,
+) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CopyFileExW(
+            origen: *const u16,
+            destino: *const u16,
+            progreso: Option<
+                unsafe extern "system" fn(
+                    i64,
+                    i64,
+                    i64,
+                    i64,
+                    u32,
+                    u32,
+                    isize,
+                    isize,
+                    *mut core::ffi::c_void,
+                ) -> u32,
+            >,
+            datos: *mut core::ffi::c_void,
+            cancelar: *mut i32,
+            flags: u32,
+        ) -> i32;
+    }
+    if let Some(padre) = destino.parent() {
+        let _ = std::fs::create_dir_all(padre);
+    }
+    let base = estado.lock().map(|s| s.hechos).unwrap_or(0);
+    let datos = DatosCopiaNativa {
+        base,
+        estado: estado.as_ref() as *const Mutex<CopiaEstado>,
+    };
+    let o: Vec<u16> = origen
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let d: Vec<u16> = destino
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        CopyFileExW(
+            o.as_ptr(),
+            d.as_ptr(),
+            Some(progreso_copia_nativa),
+            &datos as *const DatosCopiaNativa as *mut core::ffi::c_void,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(1235) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, "cancelado"));
+        }
+        return Err(e);
+    }
+    if let Ok(mut s) = estado.lock() {
+        s.hechos = base + total;
+    }
+    let escrito = std::fs::metadata(destino).map(|m| m.len()).unwrap_or(0);
+    if escrito != total {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("el archivo copiado no coincide en tamaño ({} de {} bytes)", escrito, total),
+        ));
+    }
+    Ok(())
+}
+
 fn copiar_archivo(
     origen: &Path,
     destino: &Path,
@@ -14710,6 +14891,10 @@ fn copiar_archivo(
         return Ok(());
     }
     let reanudar = existente > 0 && existente < total;
+    #[cfg(windows)]
+    if !reanudar {
+        return copiar_nativo_windows(origen, destino, estado, total);
+    }
     let ya = if reanudar { existente } else { 0 };
     let mut entrada = std::fs::File::open(origen)?;
     let mut salida = if reanudar {
@@ -15079,6 +15264,88 @@ fn fmt_bytes(n: u64) -> String {
     } else {
         format!("{:.0} KB", (n as f64 / 1_000.0).max(1.0))
     }
+}
+
+/// Busca el primer archivo de audio dentro de un título o carpeta de música.
+fn primer_audio_carpeta(ruta: &str) -> Option<String> {
+    fn recorrer(dir: &Path, prof: u8) -> Option<PathBuf> {
+        if prof > 2 {
+            return None;
+        }
+        let mut subdirs = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    subdirs.push(p);
+                } else if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
+                    if catalogo_core::parse::es_audio(n) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        for sd in subdirs {
+            if let Some(p) = recorrer(&sd, prof + 1) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    let p = Path::new(ruta);
+    if p.is_file() {
+        let n = p.file_name()?.to_string_lossy().to_string();
+        return if catalogo_core::parse::es_audio(&n) {
+            Some(ruta.to_string())
+        } else {
+            None
+        };
+    }
+    if p.is_dir() {
+        return recorrer(p, 0).map(|x| x.display().to_string());
+    }
+    None
+}
+
+#[cfg(windows)]
+fn mci_enviar(cmd: &str) -> u32 {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "winmm")]
+    extern "system" {
+        fn mciSendStringW(
+            cmd: *const u16,
+            ret: *mut u16,
+            ret_len: u32,
+            callback: isize,
+        ) -> u32;
+    }
+    let w: Vec<u16> = std::ffi::OsStr::new(cmd)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe { mciSendStringW(w.as_ptr(), std::ptr::null_mut(), 0, 0) }
+}
+
+#[cfg(windows)]
+fn reproducir_musica(ruta: &str) -> Result<(), String> {
+    let _ = mci_enviar("close catplay");
+    let cmd = format!("open \"{}\" alias catplay", ruta);
+    let err = mci_enviar(&cmd);
+    if err != 0 {
+        return Err(format!("no se pudo abrir el audio ({})", err));
+    }
+    let err = mci_enviar("play catplay");
+    if err != 0 {
+        let _ = mci_enviar("close catplay");
+        return Err(format!("no se pudo reproducir ({})", err));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn detener_musica() {
+    let _ = mci_enviar("stop catplay");
+    let _ = mci_enviar("close catplay");
 }
 
 fn abrir_carpeta(ruta: &str) {
