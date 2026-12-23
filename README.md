@@ -8,7 +8,7 @@ Organiza tu biblioteca en el PC, elige títulos y capítulos, y copia al pendriv
 Tus clientes piden desde el móvil y tú lo ves al instante.
 
 [![Web](https://img.shields.io/badge/Guia-Online-3f7cf6?style=flat-square)](https://aurenox-global.github.io/catalogo-premium/)
-[![Version](https://img.shields.io/badge/version-0.3.68-22a06b?style=flat-square)](#versiones)
+[![Version](https://img.shields.io/badge/version-0.3.110-22a06b?style=flat-square)](#versiones)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0a7cd6?style=flat-square)](#requisitos)
 [![Android](https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square)](#requisitos)
 [![WhatsApp](https://img.shields.io/badge/Grupo-WhatsApp-25d366?style=flat-square&logo=whatsapp&logoColor=white)](https://chat.whatsapp.com/Ew9EusmNIEh1ijMJ7TiP8x)
@@ -130,6 +130,20 @@ El código fuente de la aplicación **no se distribuye** en este repositorio.
 
 | Versión | Fecha | Notas |
 |---|---|---|
+| 0.3.110 | 22/12/2026 | Mismo código de equipo en 32 y 64 bits (MachineGuid 64); licencias antiguas siguen valiendo |
+| 0.3.109 | 22/12/2026 | Diseño renovado de ventanas, botones claros y Ajustes → Sistema reorganizado |
+| 0.3.108 | 22/12/2026 | La ventana de licencia se cierra al activar y pasa a premium |
+| 0.3.107 | 22/12/2026 | Una sola ventana al tocar la burbuja e instancia única de Catálogo |
+| 0.3.106 | 22/12/2026 | Borrar o retroceder capítulos del USB, vencimiento de deudas, importe en vivo |
+| 0.3.105 | 22/12/2026 | Registro en USB y bitácora, portadas, duplicados, restaurar de fábrica, ingresos y avisos por puerto |
+| 0.3.104 | 22/12/2026 | Continuar capítulos, borrar o quitar carpetas, finalizadas, días sin pagar y precios por tramos/directorio |
+| 0.3.103 | 22/12/2026 | Precios por categoría con nombres editables y filas ilimitadas |
+| 0.3.102 | 22/12/2026 | Estados de entrega de pedidos y recibos de copia por WhatsApp |
+| 0.3.101 | 22/12/2026 | Clientes, fiado, abonos y recibos |
+| 0.3.100 | 22/12/2026 | Importar novedades del paquete con vista previa |
+| 0.3.99 | 22/12/2026 | Copias reanudables, verificación de tamaño y aviso FAT/FAT32 |
+| 0.3.98 | 22/12/2026 | Registro USB/WiFi, conocidos, estadísticas, avisos con voz y burbuja flotante |
+| 0.3.97 | 22/12/2026 | Registro del equipo (dispositivos USB y arranques/reinicios) |
 | 0.3.68 | 11/12/2026 | Diseño 0.3.62 restaurado, PREMIUM abre licencia, memoria abre almacenamiento, 10 portadas (5 con zoom) |
 | 0.3.67 | 11/12/2026 | Rejilla medida sobre el panel real |
 | 0.3.66 | 11/12/2026 | Rejilla virtualizada, filtro en caché, índices SQLite |
