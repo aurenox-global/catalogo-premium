@@ -17,6 +17,9 @@ pub struct MediaItem {
     pub peso: i64,
     pub sinopsis: String,
     pub elenco: String,
+    pub puntuacion: String,
+    pub duracion: String,
+    pub creador: String,
     pub meta_estado: i64,
     pub agregado: f64,
     /// Marca de novedad puesta por el escaneo automático (0 = no es nuevo).
@@ -346,6 +349,9 @@ impl Db {
             ("peso", "INTEGER DEFAULT 0"),
             ("sinopsis", "TEXT DEFAULT ''"),
             ("elenco", "TEXT DEFAULT ''"),
+            ("puntuacion", "TEXT DEFAULT ''"),
+            ("duracion", "TEXT DEFAULT ''"),
+            ("creador", "TEXT DEFAULT ''"),
             ("meta_estado", "INTEGER DEFAULT 0"),
             ("meta_buscado", "REAL DEFAULT 0"),
             ("nuevo", "REAL DEFAULT 0"),
@@ -527,6 +533,9 @@ impl Db {
             peso: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
             sinopsis: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
             elenco: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            puntuacion: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+            duracion: row.get::<_, Option<String>>(17)?.unwrap_or_default(),
+            creador: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
             meta_estado: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
             agregado: row.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
             nuevo: row.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
@@ -536,7 +545,7 @@ impl Db {
 
     pub fn media(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado, nuevo, finalizada
+            "SELECT id, titulo, ruta, imagen, categoria, genero, anio, temporada, subcategoria, peso, sinopsis, elenco, meta_estado, agregado, nuevo, finalizada, puntuacion, duracion, creador
              FROM media ORDER BY titulo COLLATE NOCASE",
         )?;
         let items = stmt
@@ -1045,6 +1054,21 @@ impl Db {
         self.conn.execute(
             "UPDATE media SET sinopsis = ?, elenco = ?, meta_estado = ?, meta_buscado = ? WHERE id = ?",
             params![sinopsis, elenco, estado, now(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Datos que se muestran en la ficha al publicar en WhatsApp/Telegram.
+    pub fn set_publicacion(
+        &self,
+        id: i64,
+        puntuacion: &str,
+        duracion: &str,
+        creador: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media SET puntuacion = ?, duracion = ?, creador = ? WHERE id = ?",
+            params![puntuacion, duracion, creador, id],
         )?;
         Ok(())
     }

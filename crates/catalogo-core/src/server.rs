@@ -425,6 +425,9 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                     "peso": peso,
                     "sinopsis": m.sinopsis,
                     "elenco": m.elenco,
+                    "puntuacion": m.puntuacion,
+                    "duracion": m.duracion,
+                    "creador": m.creador,
                     "portada_url": m.imagen.as_ref().map(|_| format!("{}p/{}", base_pet, m.id)),
                 })
             })

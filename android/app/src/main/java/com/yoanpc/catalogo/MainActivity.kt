@@ -1045,6 +1045,26 @@ fun meta(item: Item): String {
     return partes.joinToString(" · ")
 }
 
+fun textoFicha(item: Item): String {
+    val sb = StringBuilder()
+    sb.append("📺 ").append(item.titulo.trim())
+    if (item.anio != null) sb.append(" (").append(item.anio).append(")")
+    sb.append("\n\n")
+    if (item.puntuacion.isNotBlank()) {
+        val p = item.puntuacion.trim()
+        sb.append("⭐ Puntuación: ").append(if (p.contains("/")) p else "$p/10").append("\n")
+    }
+    if (item.temporada != null && item.temporada > 0) {
+        sb.append("🗂 Temporadas: ").append(item.temporada).append(" Temp.\n")
+    }
+    if (item.duracion.isNotBlank()) sb.append("⏱ Duración: ").append(item.duracion.trim()).append("\n")
+    if (item.creador.isNotBlank()) sb.append("🎬 Creador: ").append(item.creador.trim()).append("\n")
+    if (item.elenco.isNotBlank()) sb.append("👥 Elenco: ").append(item.elenco.trim()).append("\n")
+    if (item.genero.isNotBlank()) sb.append("🏷 Géneros: ").append(item.genero.trim()).append("\n")
+    if (item.sinopsis.isNotBlank()) sb.append("📝 Sinopsis: ").append(item.sinopsis.trim())
+    return sb.toString().trimEnd()
+}
+
 @Composable
 fun Detalle(
     item: Item,
@@ -1086,6 +1106,19 @@ fun Detalle(
             )
         }
         Spacer(Modifier.height(16.dp))
+        val ctxShare = LocalContext.current
+        Button(
+            onClick = {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, textoFicha(item))
+                }
+                ctxShare.startActivity(Intent.createChooser(intent, "Publicar ficha en WhatsApp o Telegram"))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel2)
+        ) { Text("📤 PUBLICAR EN WHATSAPP O TELEGRAM") }
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = onToggle,
             modifier = Modifier.fillMaxWidth(),

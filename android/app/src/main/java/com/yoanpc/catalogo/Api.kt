@@ -20,7 +20,10 @@ data class Item(
     val categoria: String,
     val peso: Long,
     val sinopsis: String = "",
-    val elenco: String = ""
+    val elenco: String = "",
+    val puntuacion: String = "",
+    val duracion: String = "",
+    val creador: String = ""
 )
 
 data class WikiInfo(

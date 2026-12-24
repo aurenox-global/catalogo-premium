@@ -12,6 +12,7 @@ mod guardia;
 mod monitor;
 mod portadas;
 mod precios;
+mod publicar;
 mod telefono;
 mod tray;
 mod trial_guard;
@@ -956,6 +957,7 @@ struct App {
     categoria_filtro: String,
     solo_nuevos: bool,
     estado: String,
+    pub_msg: String,
     mostrar_licencia: bool,
     clave_input: String,
     licencia: Option<catalogo_core::License>,
@@ -1102,6 +1104,10 @@ struct App {
     pago_con: String,
     pago_tarjeta: String,
     pago_confirmacion: String,
+    tg_token: String,
+    tg_chat: String,
+    mostrar_publicar: bool,
+    pub_caption: String,
     maquina: String,
     tema: Tema,
     precios: Precios,
@@ -1348,6 +1354,14 @@ impl App {
             .and_then(|d| d.get_config("burbuja_activa").ok().flatten())
             .map(|v| v != "0")
             .unwrap_or(true);
+        let tg_token = db
+            .as_ref()
+            .and_then(|d| d.get_config("tg_token").ok().flatten())
+            .unwrap_or_default();
+        let tg_chat = db
+            .as_ref()
+            .and_then(|d| d.get_config("tg_chat").ok().flatten())
+            .unwrap_or_default();
         let precios = db
             .as_ref()
             .and_then(|d| d.get_config("precios").ok().flatten())
@@ -1516,6 +1530,7 @@ impl App {
             categoria_filtro,
             solo_nuevos: false,
             estado: String::new(),
+            pub_msg: String::new(),
             mostrar_licencia: abrir_licencia,
             clave_input: String::new(),
             licencia,
@@ -1682,6 +1697,10 @@ impl App {
             pago_con: String::new(),
             pago_tarjeta,
             pago_confirmacion,
+            tg_token,
+            tg_chat,
+            mostrar_publicar: false,
+            pub_caption: String::new(),
             maquina,
             tema,
             precios,
@@ -3787,6 +3806,24 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn guardar_publicacion(&mut self, it: &MediaItem) {
+        if let Some(db) = &self.db {
+            let _ = db.set_publicacion(it.id, &it.puntuacion, &it.duracion, &it.creador);
+        }
+        if let Some(x) = self.items.iter_mut().find(|x| x.id == it.id) {
+            x.puntuacion = it.puntuacion.clone();
+            x.duracion = it.duracion.clone();
+            x.creador = it.creador.clone();
+        }
+        if let Some(v) = self.visor.as_mut() {
+            if v.id == it.id {
+                v.puntuacion = it.puntuacion.clone();
+                v.duracion = it.duracion.clone();
+                v.creador = it.creador.clone();
+            }
+        }
+    }
+
     fn ventana_visor(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
         let Some(item) = self.visor.clone() else { return };
@@ -3937,6 +3974,64 @@ impl App {
                     }
                 });
                 });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Publicar ficha")
+                        .strong()
+                        .size(12.0)
+                        .color(p.acento),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Puntuación, duración y creador se guardan solos. Telegram envía la portada con el texto; WhatsApp abre el chat con el texto y la portada en el portapapeles.",
+                    )
+                    .size(10.0)
+                    .color(p.tenue),
+                );
+                let mut it_pub = item.clone();
+                ui.horizontal(|ui| {
+                    ui.label("Puntuación:");
+                    if campo_texto(ui, &mut it_pub.puntuacion, 60.0, "6.6").lost_focus() {
+                        self.guardar_publicacion(&it_pub);
+                    }
+                    ui.label("Duración:");
+                    if campo_texto(ui, &mut it_pub.duracion, 80.0, "1h 23m").lost_focus() {
+                        self.guardar_publicacion(&it_pub);
+                    }
+                    ui.label("Creador:");
+                    if campo_texto(ui, &mut it_pub.creador, 160.0, "Nombre").lost_focus() {
+                        self.guardar_publicacion(&it_pub);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if pill(ui, "📤 Telegram", false).clicked() {
+                        let texto = publicar::texto_ficha(&it_pub);
+                        let img = it_pub.imagen.as_deref();
+                        self.pub_msg = match publicar::enviar_telegram(
+                            &self.tg_token,
+                            &self.tg_chat,
+                            img,
+                            &texto,
+                        ) {
+                            Ok(m) => format!("Telegram: {}", m),
+                            Err(e) => format!("Telegram: {}", e),
+                        };
+                    }
+                    if pill(ui, "📲 WhatsApp", false).clicked() {
+                        let texto = publicar::texto_ficha(&it_pub);
+                        let img = it_pub.imagen.as_deref();
+                        self.pub_msg = publicar::abrir_whatsapp(&texto, img);
+                    }
+                    if let Some(im) = it_pub.imagen.as_deref() {
+                        if pill(ui, "🖼 WhatsApp solo portada", false).clicked() {
+                            self.pub_msg = publicar::abrir_whatsapp_solo_imagen(im);
+                        }
+                    }
+                });
+                if !self.pub_msg.is_empty() {
+                    ui.label(egui::RichText::new(&self.pub_msg).size(10.5).color(p.tenue));
+                }
                 if misma_categoria(&item.categoria, "Musica") {
                 if let Some(cancion) = primer_audio_carpeta(&item.ruta) {
                     ui.add_space(6.0);
@@ -4742,6 +4837,9 @@ impl App {
                 peso: c.peso,
                 sinopsis: String::new(),
                 elenco: String::new(),
+                puntuacion: String::new(),
+                duracion: String::new(),
+                creador: String::new(),
                 meta_estado: 0,
                 agregado: 0.0,
                 nuevo: 0.0,
@@ -5414,6 +5512,9 @@ capitulos={}
                     peso: it.peso,
                     sinopsis: String::new(),
                     elenco: String::new(),
+                    puntuacion: String::new(),
+                    duracion: String::new(),
+                    creador: String::new(),
                     meta_estado: 0,
                     agregado: 0.0,
                     nuevo: 0.0,
@@ -10825,6 +10926,9 @@ capitulos={}
                         peso: c.peso,
                         sinopsis: String::new(),
                         elenco: String::new(),
+                        puntuacion: String::new(),
+                        duracion: String::new(),
+                        creador: String::new(),
                         meta_estado: 0,
                         agregado: 0.0,
                         nuevo: 0.0,
@@ -11778,6 +11882,37 @@ capitulos={}
                                                 "pago_confirmacion",
                                                 self.pago_confirmacion.trim(),
                                             );
+                                        }
+                                    }
+                                });
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new("Telegram (publicar fichas)")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Token del bot y chat/canal (@canal o -100...). Se usa el botón Publicar de cada título.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("Token:");
+                                    let rt = campo_texto(ui, &mut self.tg_token, 230.0, "123456:ABC...");
+                                    if rt.lost_focus() {
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("tg_token", self.tg_token.trim());
+                                        }
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label("Chat:");
+                                    let rc = campo_texto(ui, &mut self.tg_chat, 140.0, "@micanal");
+                                    if rc.lost_focus() {
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("tg_chat", self.tg_chat.trim());
                                         }
                                     }
                                 });
