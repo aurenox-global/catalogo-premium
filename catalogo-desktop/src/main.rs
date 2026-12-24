@@ -1104,8 +1104,6 @@ struct App {
     pago_con: String,
     pago_tarjeta: String,
     pago_confirmacion: String,
-    tg_token: String,
-    tg_chat: String,
     mostrar_publicar: bool,
     pub_caption: String,
     maquina: String,
@@ -1354,14 +1352,6 @@ impl App {
             .and_then(|d| d.get_config("burbuja_activa").ok().flatten())
             .map(|v| v != "0")
             .unwrap_or(true);
-        let tg_token = db
-            .as_ref()
-            .and_then(|d| d.get_config("tg_token").ok().flatten())
-            .unwrap_or_default();
-        let tg_chat = db
-            .as_ref()
-            .and_then(|d| d.get_config("tg_chat").ok().flatten())
-            .unwrap_or_default();
         let precios = db
             .as_ref()
             .and_then(|d| d.get_config("precios").ok().flatten())
@@ -1697,8 +1687,6 @@ impl App {
             pago_con: String::new(),
             pago_tarjeta,
             pago_confirmacion,
-            tg_token,
-            tg_chat,
             mostrar_publicar: false,
             pub_caption: String::new(),
             maquina,
@@ -3984,7 +3972,7 @@ impl App {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Puntuación, duración y creador se guardan solos. Telegram envía la portada con el texto; WhatsApp abre el chat con el texto y la portada en el portapapeles.",
+                        "Puntuación, duración y creador se guardan solos. Telegram y WhatsApp abren la app con el texto listo y dejan la portada en el portapapeles para pegarla con Ctrl+V.",
                     )
                     .size(10.0)
                     .color(p.tenue),
@@ -4008,15 +3996,7 @@ impl App {
                     if pill(ui, "📤 Telegram", false).clicked() {
                         let texto = publicar::texto_ficha(&it_pub);
                         let img = it_pub.imagen.as_deref();
-                        self.pub_msg = match publicar::enviar_telegram(
-                            &self.tg_token,
-                            &self.tg_chat,
-                            img,
-                            &texto,
-                        ) {
-                            Ok(m) => format!("Telegram: {}", m),
-                            Err(e) => format!("Telegram: {}", e),
-                        };
+                        self.pub_msg = publicar::abrir_telegram(&texto, img);
                     }
                     if pill(ui, "📲 WhatsApp", false).clicked() {
                         let texto = publicar::texto_ficha(&it_pub);
@@ -11882,37 +11862,6 @@ capitulos={}
                                                 "pago_confirmacion",
                                                 self.pago_confirmacion.trim(),
                                             );
-                                        }
-                                    }
-                                });
-                                ui.add_space(10.0);
-                                ui.label(
-                                    egui::RichText::new("Telegram (publicar fichas)")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(p.texto),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Token del bot y chat/canal (@canal o -100...). Se usa el botón Publicar de cada título.",
-                                    )
-                                    .size(10.0)
-                                    .color(p.tenue),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.label("Token:");
-                                    let rt = campo_texto(ui, &mut self.tg_token, 230.0, "123456:ABC...");
-                                    if rt.lost_focus() {
-                                        if let Some(db) = &self.db {
-                                            let _ = db.set_config("tg_token", self.tg_token.trim());
-                                        }
-                                    }
-                                    ui.add_space(10.0);
-                                    ui.label("Chat:");
-                                    let rc = campo_texto(ui, &mut self.tg_chat, 140.0, "@micanal");
-                                    if rc.lost_focus() {
-                                        if let Some(db) = &self.db {
-                                            let _ = db.set_config("tg_chat", self.tg_chat.trim());
                                         }
                                     }
                                 });
