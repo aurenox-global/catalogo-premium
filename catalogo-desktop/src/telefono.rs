@@ -32,7 +32,7 @@ impl Tipo {
         }
     }
     pub fn puede_copiar(&self) -> bool {
-        matches!(self, Tipo::Android)
+        matches!(self, Tipo::Android | Tipo::Iphone)
     }
 }
 
@@ -213,15 +213,20 @@ try {
 
   $carpetaItem = $almacen
   if($Sub){
-    $destino = $almacen.GetFolder
-    $ya = $destino.Items() | Where-Object { $_.Name -eq $Sub } | Select-Object -First 1
-    if(-not $ya){
-      $destino.NewFolder($Sub) | Out-Null
-      Start-Sleep -Milliseconds 1200
-      $ya = $destino.Items() | Where-Object { $_.Name -eq $Sub } | Select-Object -First 1
+    $actual = $almacen
+    foreach($parte in ($Sub -split '[\\/]')){
+      if(-not $parte){ continue }
+      $destino = $actual.GetFolder
+      $ya = $destino.Items() | Where-Object { $_.Name -eq $parte -and $_.IsFolder } | Select-Object -First 1
+      if(-not $ya){
+        $destino.NewFolder($parte) | Out-Null
+        Start-Sleep -Milliseconds 1200
+        $ya = $destino.Items() | Where-Object { $_.Name -eq $parte -and $_.IsFolder } | Select-Object -First 1
+      }
+      if(-not $ya){ Pon "ERR no pude crear la carpeta"; Pon "DONE"; exit 2 }
+      $actual = $ya
     }
-    if(-not $ya){ Pon "ERR no pude crear la carpeta"; Pon "DONE"; exit 2 }
-    $carpetaItem = $ya
+    $carpetaItem = $actual
   }
 
   $rutas = @(Get-Content -LiteralPath $Lista -Encoding UTF8)

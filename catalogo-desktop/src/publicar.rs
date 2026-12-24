@@ -83,18 +83,41 @@ fn url_encode(s: &str) -> String {
 }
 
 
-const PS_PUBLICAR: &str = r#"param([string]$App, [string]$Imagen, [string]$Texto)
+const PS_PUBLICAR: &str = r##"param([string]$App, [string]$Imagen, [string]$Texto)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinFoco {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+}
+"@
+
+function Buscar($patron) {
+  return Get-Process | Where-Object { $_.MainWindowTitle -match $patron } | Select-Object -First 1
+}
 
 function Activar($patron) {
-  $p = Get-Process | Where-Object { $_.MainWindowTitle -match $patron } | Select-Object -First 1
-  if ($p) {
+  $p = Buscar $patron
+  if (-not $p) { return $false }
+  $h = $p.MainWindowHandle
+  if ($h -ne [IntPtr]::Zero) {
+    [void][WinFoco]::ShowWindowAsync($h, 9)
+    [void][WinFoco]::BringWindowToTop($h)
+    [void][WinFoco]::SetForegroundWindow($h)
+  }
+  try {
     $ws = New-Object -ComObject WScript.Shell
     [void]$ws.AppActivate($p.Id)
-    return $true
-  }
-  return $false
+  } catch { }
+  Start-Sleep -Milliseconds 350
+  $p2 = Buscar $patron
+  if (-not $p2) { return $false }
+  return ([WinFoco]::GetForegroundWindow() -eq $p2.MainWindowHandle)
 }
 
 if ($Imagen -and (Test-Path -LiteralPath $Imagen)) {
@@ -128,7 +151,6 @@ if (-not $ok) { exit 1 }
 
 Start-Sleep -Seconds 12
 [void](Activar $patron)
-Start-Sleep -Milliseconds 600
 
 if ($Imagen -and (Test-Path -LiteralPath $Imagen)) {
   if (-not (Activar $patron)) { exit 2 }
@@ -148,7 +170,7 @@ if ($Texto -and (Test-Path -LiteralPath $Texto)) {
 if (-not (Activar $patron)) { exit 2 }
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 exit 0
-"#;
+"##;
 
 /// Publica la ficha (portada + texto) de forma automática en WhatsApp o
 /// Telegram de escritorio: abre la app, espera 12 s a que elijas el chat y

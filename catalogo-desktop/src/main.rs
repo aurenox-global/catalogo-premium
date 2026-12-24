@@ -11062,7 +11062,7 @@ capitulos={}
     fn iniciar_copia_telefono(&mut self) {
         let Some(i) = self.telefono_sel else { return };
         if !self.telefonos.get(i).map(|t| t.tipo.puede_copiar()).unwrap_or(false) {
-            self.telefono_msg = "Este dispositivo no admite copia directa. En iPhone usa la app móvil por WiFi.".into();
+            self.telefono_msg = "Este dispositivo no admite copia directa.".into();
             return;
         }
         if self.cola.is_empty() {
@@ -11070,7 +11070,16 @@ capitulos={}
         }
         let nombre = self.telefonos[i].nombre.clone();
         let clave = self.telefonos[i].clave.clone();
-        let sub = self.telefono_sub.trim().to_string();
+        let tipo = self.telefonos[i].tipo;
+        let mut sub = self.telefono_sub.trim().to_string();
+        if tipo == telefono::Tipo::Iphone {
+            let bajo = sub.to_lowercase();
+            if bajo.is_empty() {
+                sub = "DCIM\\100APPLE".into();
+            } else if !bajo.starts_with("dcim") {
+                sub = format!("DCIM\\{}", sub);
+            }
+        }
         let rutas: Vec<PathBuf> = self
             .cola
             .iter()
@@ -11158,12 +11167,18 @@ capitulos={}
                 });
                 if let Some(i) = self.telefono_sel {
                     if let Some(t) = self.telefonos.get(i) {
-                        if !t.tipo.puede_copiar() {
+                        if t.tipo == telefono::Tipo::Iphone {
                             ui.add_space(4.0);
-                            ui.colored_label(
-                                p.error,
-                                "iPhone: Windows solo deja copiar fotos y vídeos a DCIM. Para el resto, usa la app del móvil por WiFi.",
+                            ui.label(
+                                egui::RichText::new(
+                                    "iPhone: se copia a DCIM (fotos y vídeos). Si la carpeta va vacía se usa DCIM\\100APPLE.",
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
                             );
+                        } else if !t.tipo.puede_copiar() {
+                            ui.add_space(4.0);
+                            ui.colored_label(p.error, "Este dispositivo no admite copia directa.");
                         }
                     }
                 }
@@ -12629,6 +12644,36 @@ capitulos={}
                             marco_tarjeta(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
+                                    egui::RichText::new("Caché de portadas")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Borra las portadas descargadas de internet (carpeta portadas_web). Las portadas propias de las carpetas no se tocan.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.tenue),
+                                );
+                                ui.add_space(6.0);
+                                if boton_sec(ui, "🧹 Limpiar caché de portadas").clicked() {
+                                    let (n, bytes) = limpiar_cache_portadas();
+                                    if let Some(db) = &self.db {
+                                        let _ = db.limpiar_portadas_descargadas();
+                                    }
+                                    self.recargar();
+                                    self.estado = format!(
+                                        "Caché limpiada: {} portadas, {} liberados.",
+                                        n,
+                                        fmt_bytes(bytes)
+                                    );
+                                }
+                            });
+                            ui.add_space(12.0);
+                            marco_tarjeta(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
                                     egui::RichText::new("Inicio y herramientas")
                                         .size(13.5)
                                         .strong()
@@ -13674,6 +13719,27 @@ fn escribible(dir: &Path) -> bool {
 /// Los datos viven en la carpeta pública del equipo para que la licencia y el
 /// catálogo sean los mismos con o sin permisos de administrador. Si esa
 /// carpeta no se puede escribir, se usa la del usuario.
+/// Borra las portadas descargadas de internet y devuelve (archivos, bytes).
+fn limpiar_cache_portadas() -> (usize, u64) {
+    let dir = carpeta_datos().join("portadas_web");
+    let mut archivos = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let ruta = e.path();
+            if ruta.is_file() {
+                if let Ok(m) = e.metadata() {
+                    bytes += m.len();
+                }
+                if std::fs::remove_file(&ruta).is_ok() {
+                    archivos += 1;
+                }
+            }
+        }
+    }
+    (archivos, bytes)
+}
+
 fn carpeta_datos() -> PathBuf {
     if let Some(publica) = carpeta_publica() {
         if escribible(&publica) {

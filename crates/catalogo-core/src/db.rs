@@ -1059,6 +1059,16 @@ impl Db {
     }
 
     /// Datos que se muestran en la ficha al publicar en WhatsApp/Telegram.
+    /// Quita del catalogo las portadas descargadas de internet (carpeta
+    /// portadas_web) para que se vuelvan a buscar cuando haga falta.
+    pub fn limpiar_portadas_descargadas(&self) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE media SET imagen = NULL, meta_estado = 0 WHERE imagen LIKE '%portadas_web%'",
+            [],
+        )?;
+        Ok(n)
+    }
+
     pub fn set_publicacion(
         &self,
         id: i64,
