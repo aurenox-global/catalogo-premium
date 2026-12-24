@@ -6,7 +6,10 @@ use crate::parse::{
     parsear_titulo,
 };
 use anyhow::Result;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Default, Clone)]
 pub struct ScanStats {
@@ -50,6 +53,45 @@ pub fn scan_dir_cfg(
     )
 }
 
+/// Control de pausa/cancelación de un escaneo en marcha.
+#[derive(Default)]
+pub struct ScanControl {
+    estado: AtomicU8,
+}
+
+impl ScanControl {
+    pub fn nuevo() -> Self {
+        Self { estado: AtomicU8::new(0) }
+    }
+    pub fn pausar(&self) {
+        self.estado.store(1, Ordering::SeqCst);
+    }
+    pub fn reanudar(&self) {
+        let _ = self
+            .estado
+            .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    pub fn cancelar(&self) {
+        self.estado.store(2, Ordering::SeqCst);
+    }
+    pub fn pausado(&self) -> bool {
+        self.estado.load(Ordering::SeqCst) == 1
+    }
+    pub fn cancelado(&self) -> bool {
+        self.estado.load(Ordering::SeqCst) == 2
+    }
+    /// Bloquea mientras está en pausa. Devuelve false si se canceló.
+    pub fn esperar(&self) -> bool {
+        loop {
+            match self.estado.load(Ordering::SeqCst) {
+                2 => return false,
+                1 => std::thread::sleep(Duration::from_millis(120)),
+                _ => return true,
+            }
+        }
+    }
+}
+
 /// Igual que `scan_dir_cfg`, y además marca los títulos nuevos con el estado
 /// inicial elegido para la carpeta (finalizada o en transmisión).
 pub fn scan_dir_cfg_estado(
@@ -60,6 +102,31 @@ pub fn scan_dir_cfg_estado(
     marcar_nuevos: bool,
     podar: bool,
     finalizada_defecto: bool,
+) -> Result<ScanStats> {
+    let control = ScanControl::nuevo();
+    scan_dir_cfg_control(
+        db,
+        raiz,
+        categoria,
+        genero_defecto,
+        marcar_nuevos,
+        podar,
+        finalizada_defecto,
+        &control,
+    )
+}
+
+/// Escaneo con control de pausa/cancelación. Usa un índice en memoria de las
+/// rutas ya catalogadas para no consultar la base en cada carpeta.
+pub fn scan_dir_cfg_control(
+    db: &Db,
+    raiz: &Path,
+    categoria: &str,
+    genero_defecto: Option<&str>,
+    marcar_nuevos: bool,
+    podar: bool,
+    finalizada_defecto: bool,
+    control: &ScanControl,
 ) -> Result<ScanStats> {
     let mut stats = ScanStats::default();
     let genero_por_defecto = if categoria.to_lowercase().contains("music") {
@@ -76,7 +143,24 @@ pub fn scan_dir_cfg_estado(
         return Ok(stats);
     }
 
+    // Índice en memoria: evita consultar la base por cada carpeta.
+    let mut existentes: HashMap<String, (i64, Option<String>)> = db
+        .media()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.ruta.clone(), (m.id, m.imagen.clone())))
+        .collect();
+    let mut vistos: usize = 0;
+
     for carpeta in walkdir(raiz) {
+        if !control.esperar() {
+            return Ok(stats);
+        }
+        vistos += 1;
+        if vistos % 25 == 0 {
+            // Pausa corta para no saturar el disco ni la CPU.
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if !carpeta.is_dir() || ruta_excluida(&carpeta, &excluidas) {
             continue;
         }
@@ -111,6 +195,9 @@ pub fn scan_dir_cfg_estado(
         // su miniatura será el fotograma del propio vídeo.
         if carpeta == raiz && videos.len() > 1 {
             for archivo in &videos {
+                if !control.esperar() {
+                    return Ok(stats);
+                }
                 let ruta_archivo = carpeta.join(archivo);
                 if ruta_excluida(&ruta_archivo, &excluidas) {
                     continue;
@@ -120,7 +207,7 @@ pub fn scan_dir_cfg_estado(
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| archivo.clone());
-                if db.ruta_existe(&ruta_txt) {
+                if existentes.contains_key(&ruta_txt) {
                     continue;
                 }
                 let parsed = parsear_titulo(&stem);
@@ -182,25 +269,20 @@ pub fn scan_dir_cfg_estado(
         let ruta = carpeta.display().to_string();
         // Si ya está, no se recalcula el peso (mucho más rápido); pero si le
         // falta portada o hay una mejor, se aprovecha para actualizarla.
-        if db.ruta_existe(&ruta) {
+        if let Some((id_item, imagen_actual)) = existentes.get(&ruta).cloned() {
             // Álbum/carpeta de música que estuviera en otra categoría.
             if solo_audio && !categoria_item.eq_ignore_ascii_case("Musica") {
                 let _ = db.set_categoria(&ruta, categoria_item);
             }
             let (portada, avisos) = buscar_portada_info(&carpeta);
             if let Some(p) = portada {
-                if let Ok(lista) = db.media() {
-                    if let Some(m) = lista.iter().find(|m| m.ruta == ruta) {
-                        let nueva = calidad_imagen(&p).0;
-                        let actual = m
-                            .imagen
-                            .as_deref()
-                            .map(|r| calidad_imagen(Path::new(r)).0)
-                            .unwrap_or(0);
-                        if m.imagen.is_none() || nueva > actual {
-                            let _ = db.set_imagen(m.id, &p.display().to_string());
-                        }
-                    }
+                let nueva = calidad_imagen(&p).0;
+                let actual = imagen_actual
+                    .as_deref()
+                    .map(|r| calidad_imagen(Path::new(r)).0)
+                    .unwrap_or(0);
+                if imagen_actual.is_none() || nueva > actual {
+                    let _ = db.set_imagen(id_item, &p.display().to_string());
                 }
             }
             if !avisos.is_empty() {
@@ -238,6 +320,9 @@ pub fn scan_dir_cfg_estado(
     }
     // Quita del catálogo lo que ya no existe en el disco. Solo se hace si la
     // raíz está accesible (si desconectan el USB, no se borra nada).
+    if control.cancelado() {
+        return Ok(stats);
+    }
     if podar && raiz.exists() {
         let base = raiz
             .display()

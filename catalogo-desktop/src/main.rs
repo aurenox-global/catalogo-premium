@@ -1088,6 +1088,7 @@ struct App {
     anio_filtro: String,
     portadas: portadas::Portadas,
     scan_rx: Option<std::sync::mpsc::Receiver<Result<catalogo_core::scan::ScanStats, String>>>,
+    scan_ctl: Option<std::sync::Arc<catalogo_core::scan::ScanControl>>,
     zoom: f32,
     rect_barra: Option<egui::Rect>,
     compacto_barra: bool,
@@ -1676,6 +1677,7 @@ impl App {
             anio_filtro: "Todos".into(),
             portadas: portadas::Portadas::nuevo(),
             scan_rx: None,
+            scan_ctl: None,
             carpeta_pendiente: None,
             confirmar_cierre: false,
             cerrar_de_verdad: false,
@@ -1929,6 +1931,9 @@ impl App {
         let raices = self.db.as_ref().and_then(|d| d.raices().ok()).unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         let db_ruta = ruta_db().display().to_string();
+        let ctl = std::sync::Arc::new(catalogo_core::scan::ScanControl::nuevo());
+        let ctl_hilo = ctl.clone();
+        self.scan_ctl = Some(ctl);
         let _ = std::thread::Builder::new()
             .name("rescaneo".into())
             .spawn(move || {
@@ -1937,12 +1942,15 @@ impl App {
                 let res = (|| -> Result<(), String> {
                     let db = Db::open(&db_ruta).map_err(|e| e.to_string())?;
                     for r in &raices {
+                        if ctl_hilo.cancelado() {
+                            break;
+                        }
                         // Si la unidad/carpeta no está disponible (USB desconectado,
                         // disco de red caído), no se quita nada de esa raíz.
                         if !Path::new(&r.ruta).exists() {
                             continue;
                         }
-                        if let Ok(s) = catalogo_core::scan_dir_cfg_estado(
+                        if let Ok(s) = catalogo_core::scan_dir_cfg_control(
                             &db,
                             Path::new(&r.ruta),
                             &r.categoria,
@@ -1950,6 +1958,7 @@ impl App {
                             true,
                             true,
                             r.finalizada,
+                            &ctl_hilo,
                         ) {
                             total.carpetas += s.carpetas;
                             total.nuevos += s.nuevos;
@@ -1959,6 +1968,9 @@ impl App {
                         }
                     }
                     // Portadas que falten, incluidas las de subcarpetas.
+                    if ctl_hilo.cancelado() {
+                        return Ok(());
+                    }
                     if let Ok(lista) = db.media() {
                         for m in lista {
                             if m.imagen.is_none() {
@@ -2790,8 +2802,12 @@ impl eframe::App for App {
                         )
                     };
                     self.recargar();
+                    self.scan_ctl = None;
                 }
-                Ok(Err(e)) => self.estado = format!("Error al escanear: {e}"),
+                Ok(Err(e)) => {
+                    self.scan_ctl = None;
+                    self.estado = format!("Error al escanear: {e}");
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.scan_rx = Some(rx);
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -3552,6 +3568,7 @@ impl eframe::App for App {
                 ui.add_space(4.0);
             }
             if self.scan_rx.is_some() {
+                let ctl_ui = self.scan_ctl.clone();
                 ui.horizontal(|ui| {
                     spinner_ui(ui);
                     ui.label(
@@ -3559,6 +3576,23 @@ impl eframe::App for App {
                             .size(11.0)
                             .color(paleta(tema_actual()).aviso),
                     );
+                    if let Some(ctl) = ctl_ui {
+                        if ctl.pausado() {
+                            if ui.small_button("▶ Reanudar").clicked() {
+                                ctl.reanudar();
+                                self.estado =
+                                    "Actualizando el catálogo en segundo plano…".into();
+                            }
+                        } else if ui.small_button("⏸ Pausar").clicked() {
+                            ctl.pausar();
+                            self.estado =
+                                "Escaneo pausado. Pulsa Reanudar para continuar.".into();
+                        }
+                        if ui.small_button("✖ Cancelar").clicked() {
+                            ctl.cancelar();
+                            self.estado = "Cancelando escaneo…".into();
+                        }
+                    }
                 });
             }
             ui.add_space(10.0);
@@ -11900,7 +11934,7 @@ capitulos={}
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     let etiqueta_auto = match self.auto_scan_min {
-                                        0 => "Desactivado",
+                                        0 => "Manual (solo al pulsar)",
                                         15 => "Cada 15 minutos",
                                         30 => "Cada 30 minutos",
                                         60 => "Cada 60 minutos",
@@ -11921,7 +11955,7 @@ capitulos={}
                                         )
                                         .show_ui(ui, |ui| {
                                             for (min, txt) in [
-                                                (0u32, "Desactivado"),
+                                                (0u32, "Manual (solo al pulsar)"),
                                                 (15, "Cada 15 minutos"),
                                                 (30, "Cada 30 minutos"),
                                                 (60, "Cada 60 minutos"),
@@ -11957,6 +11991,38 @@ capitulos={}
                                         }
                                     }
                                 });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "⟳ Escanear ahora").clicked() {
+                                        self.reescanear();
+                                    }
+                                    if let Some(ctl) = self.scan_ctl.clone() {
+                                        if ctl.pausado() {
+                                            if boton_sec(ui, "▶ Reanudar").clicked() {
+                                                ctl.reanudar();
+                                                self.estado =
+                                                    "Actualizando el catálogo en segundo plano…"
+                                                        .into();
+                                            }
+                                        } else if boton_sec(ui, "⏸ Pausar").clicked() {
+                                            ctl.pausar();
+                                            self.estado =
+                                                "Escaneo pausado. Pulsa Reanudar para continuar."
+                                                    .into();
+                                        }
+                                        if boton_sec(ui, "✖ Cancelar").clicked() {
+                                            ctl.cancelar();
+                                            self.estado = "Cancelando escaneo…".into();
+                                        }
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(
+                                        "En Manual solo se actualiza al pulsar Escanear ahora. Al iniciar se hace una vez al abrir la app. Pausar y Cancelar actúan sobre el escaneo en curso (también en la barra de estado).",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
                             });
                             ui.add_space(12.0);
                             marco_tarjeta(&p).show(ui, |ui| {
