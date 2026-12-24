@@ -83,6 +83,117 @@ fn url_encode(s: &str) -> String {
 }
 
 
+const PS_PUBLICAR: &str = r#"param([string]$App, [string]$Imagen, [string]$Texto)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+function Activar($patron) {
+  $p = Get-Process | Where-Object { $_.MainWindowTitle -match $patron } | Select-Object -First 1
+  if ($p) {
+    $ws = New-Object -ComObject WScript.Shell
+    [void]$ws.AppActivate($p.Id)
+    return $true
+  }
+  return $false
+}
+
+if ($Imagen -and (Test-Path -LiteralPath $Imagen)) {
+  Set-Clipboard -Path $Imagen
+}
+
+if ($App -eq 'Telegram') {
+  $tg = @("$env:APPDATA\Telegram Desktop\Telegram.exe", "$env:LOCALAPPDATA\Telegram Desktop\Telegram.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if (-not $tg) {
+    $reg = (Get-ItemProperty 'HKCU:\Software\Classes\tg\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+    if ($reg) {
+      $cand = $reg.Trim()
+      if ($cand -match '^"([^"]+\.exe)"') { $cand = $Matches[1] } elseif ($cand -match '^([^ ]+\.exe)') { $cand = $Matches[1] }
+      if (Test-Path -LiteralPath $cand) { $tg = $cand }
+    }
+  }
+  if ($tg) { Start-Process $tg } else { Start-Process 'https://web.telegram.org/' }
+  $patron = 'Telegram'
+} else {
+  Start-Process 'whatsapp://send'
+  $patron = 'WhatsApp'
+}
+
+$tope = (Get-Date).AddSeconds(25)
+$ok = $false
+while ((Get-Date) -lt $tope) {
+  if (Activar $patron) { $ok = $true; break }
+  Start-Sleep -Milliseconds 500
+}
+if (-not $ok) { exit 1 }
+
+Start-Sleep -Seconds 12
+[void](Activar $patron)
+Start-Sleep -Milliseconds 600
+
+if ($Imagen -and (Test-Path -LiteralPath $Imagen)) {
+  if (-not (Activar $patron)) { exit 2 }
+  Start-Sleep -Milliseconds 400
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  Start-Sleep -Milliseconds 2000
+}
+
+if ($Texto -and (Test-Path -LiteralPath $Texto)) {
+  if (-not (Activar $patron)) { exit 2 }
+  Set-Clipboard -Value (Get-Content -Raw -Encoding UTF8 -LiteralPath $Texto)
+  Start-Sleep -Milliseconds 500
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  Start-Sleep -Milliseconds 1000
+}
+
+if (-not (Activar $patron)) { exit 2 }
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+exit 0
+"#;
+
+/// Publica la ficha (portada + texto) de forma automática en WhatsApp o
+/// Telegram de escritorio: abre la app, espera 12 s a que elijas el chat y
+/// luego pega la portada, pega el texto y pulsa Enter.
+pub fn publicar_automatico(app: &str, texto: &str, imagen: Option<&str>) -> String {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, texto, imagen);
+        return "Publicación automática solo disponible en Windows.".into();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let dir = std::env::temp_dir();
+        let ps = dir.join("catalogo_publicar.ps1");
+        let txt = dir.join("catalogo_publicar.txt");
+        if let Err(e) = std::fs::write(&ps, PS_PUBLICAR) {
+            return format!("No se pudo preparar la publicación: {}", e);
+        }
+        let _ = std::fs::write(&txt, texto);
+        let img = imagen
+            .filter(|r| std::path::Path::new(r).is_file())
+            .unwrap_or("");
+        let mut cmd = catalogo_core::proc::comando("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ]);
+        cmd.arg(&ps);
+        cmd.arg("-App").arg(app);
+        cmd.arg("-Imagen").arg(img);
+        cmd.arg("-Texto").arg(&txt);
+        match cmd.spawn() {
+            Ok(_) => format!(
+                "{} abierto. Elige el chat en 12 s: se pegarán la portada y el texto y se enviará.",
+                app
+            ),
+            Err(e) => format!("No se pudo abrir {}: {}", app, e),
+        }
+    }
+}
+
 /// Abre Telegram (escritorio si está instalado; si no, la web) con el texto
 /// listo para compartir. La portada queda en el portapapeles para pegarla
 /// con Ctrl+V. No usa token ni Bot API.

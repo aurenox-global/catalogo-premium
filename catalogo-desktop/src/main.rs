@@ -3972,7 +3972,7 @@ impl App {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Puntuación, duración y creador se guardan solos. Telegram y WhatsApp abren la app con el texto listo y dejan la portada en el portapapeles para pegarla con Ctrl+V.",
+                        "Ambos botones abren la app, esperan 12 s a que elijas el chat y pegan la portada, la ficha y Enter. Puntuación, duración y creador se guardan solos.",
                     )
                     .size(10.0)
                     .color(p.tenue),
@@ -3996,12 +3996,12 @@ impl App {
                     if pill(ui, "📤 Telegram", false).clicked() {
                         let texto = publicar::texto_ficha(&it_pub);
                         let img = it_pub.imagen.as_deref();
-                        self.pub_msg = publicar::abrir_telegram(&texto, img);
+                        self.pub_msg = publicar::publicar_automatico("Telegram", &texto, img);
                     }
                     if pill(ui, "📲 WhatsApp", false).clicked() {
                         let texto = publicar::texto_ficha(&it_pub);
                         let img = it_pub.imagen.as_deref();
-                        self.pub_msg = publicar::abrir_whatsapp(&texto, img);
+                        self.pub_msg = publicar::publicar_automatico("WhatsApp", &texto, img);
                     }
                     if let Some(im) = it_pub.imagen.as_deref() {
                         if pill(ui, "🖼 WhatsApp solo portada", false).clicked() {
