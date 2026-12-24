@@ -1,11 +1,13 @@
 package com.yoanpc.catalogo
 
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -1332,6 +1334,10 @@ fun Ajustes(
     var probando by remember { mutableStateOf(false) }
     var prueba by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val ctxUpd = LocalContext.current
+    var bajandoApk by remember { mutableStateOf(false) }
+    var bajandoPc by remember { mutableStateOf(false) }
+    var msgUpd by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onCerrar,
@@ -1339,7 +1345,7 @@ fun Ajustes(
         containerColor = Panel
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 30.dp)
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 30.dp)
         ) {
             Text("Conexión", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text("Catálogo v" + VERSION_APP, fontSize = 11.sp, color = Tenue)
@@ -1374,6 +1380,53 @@ fun Ajustes(
             Text("Creador: Yoan", fontSize = 12.sp, color = Tenue)
             Text("Desarrollador: Aurenox", fontSize = 12.sp, color = Tenue)
             Text("Cuba", fontSize = 12.sp, color = Tenue)
+            Spacer(Modifier.height(14.dp))
+            Text("Actualizaciones", color = Tenue, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = {
+                    if (bajandoApk) return@Button
+                    bajandoApk = true
+                    msgUpd = "Buscando versión nueva…"
+                    scope.launch {
+                        val v = withContext(Dispatchers.IO) { Api.ultimaVersionApk() }
+                        if (v == null) {
+                            bajandoApk = false
+                            msgUpd = "Sin conexión con GitHub."
+                        } else if (!versionMayor(v, VERSION_APP)) {
+                            bajandoApk = false
+                            msgUpd = "Ya tienes la última versión (" + VERSION_APP + ")."
+                        } else {
+                            msgUpd = "Descargando Catálogo " + v + "…"
+                            val ok = withContext(Dispatchers.IO) { descargarApk(ctxUpd) }
+                            bajandoApk = false
+                            if (ok) {
+                                msgUpd = "Descarga lista. Abriendo la instalación de Android…"
+                                instalarApk(ctxUpd)
+                            } else {
+                                msgUpd = "No se pudo descargar la APK."
+                            }
+                        }
+                    }
+                },
+                enabled = !bajandoApk,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Morado)
+            ) { Text(if (bajandoApk) "Descargando APK…" else "Actualizar app (APK)") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    bajandoPc = true
+                    msgUpd = descargarInstaladorPc(ctxUpd)
+                    bajandoPc = false
+                },
+                enabled = !bajandoPc,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (bajandoPc) "Descargando…" else "Descargar instalador de PC", color = Texto) }
+            if (msgUpd.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(msgUpd, fontSize = 11.sp, color = Tenue)
+            }
             Spacer(Modifier.height(14.dp))
             Text("Dirección del servidor del catálogo", color = Tenue, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
@@ -1983,5 +2036,22 @@ fun instalarApk(ctx: Context) {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
     } catch (_: Exception) {
+    }
+}
+
+/** Descarga el instalador de PC (Catalogo_Setup.exe) a la carpeta Descargas. */
+fun descargarInstaladorPc(ctx: Context): String {
+    return try {
+        val url = "https://github.com/aurenox-global/catalogo-premium/releases/latest/download/Catalogo_Setup.exe"
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle("Catalogo_Setup.exe")
+            .setDescription("Instalador de Catalogo Premium para PC")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Catalogo_Setup.exe")
+        dm.enqueue(req)
+        "Descargando el instalador de PC en Descargas…"
+    } catch (_: Exception) {
+        "No se pudo iniciar la descarga del instalador de PC."
     }
 }
