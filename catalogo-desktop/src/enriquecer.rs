@@ -192,6 +192,13 @@ fn buscar(
         }
     }
 
+    // 5) Sin API: si sigue sin portada, última búsqueda de imagen en la web.
+    if necesita_imagen && portada.is_none() {
+        portada = imdb_portada(&titulo, it.anio)
+            .or_else(|| ddg_portada(&titulo, it.anio))
+            .or_else(|| bing_portada(&titulo, it.anio));
+    }
+
     let mut imagen = None;
     if necesita_imagen {
         if let Some(url) = portada {
@@ -203,6 +210,112 @@ fn buscar(
         }
     }
     Some((sinopsis, elenco, imagen))
+}
+
+/// Texto de búsqueda para la portada.
+fn consulta_portada(titulo: &str, anio: Option<i32>) -> String {
+    match anio {
+        Some(a) if a > 0 => format!("{} {} poster", titulo, a),
+        _ => format!("{} poster", titulo),
+    }
+}
+
+/// Último recurso sin clave ni API: sugerencias de IMDb (la misma consulta
+/// que usa su web). Devuelve la imagen del primer resultado que coincide.
+fn imdb_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
+    let url = format!(
+        "https://v3.sg.media-imdb.com/suggestion/x/{}.json?includeVideos=0",
+        enc(titulo)
+    );
+    let texto = leer(&url)?;
+    let v: Value = serde_json::from_str(&texto).ok()?;
+    let lista = v["d"].as_array()?;
+    for r in lista {
+        let img = match r["i"]["imageUrl"].as_str() {
+            Some(u) if url_http(u) => u,
+            _ => continue,
+        };
+        let nombre = r["l"].as_str().unwrap_or("");
+        if !nombre.is_empty()
+            && !parecido(titulo, nombre)
+            && titulo_base(titulo) != titulo_base(nombre)
+        {
+            continue;
+        }
+        if let Some(a) = anio {
+            if a > 0 {
+                if let Some(y) = r["y"].as_i64() {
+                    if (a as i64 - y).abs() > 1 {
+                        continue;
+                    }
+                }
+            }
+        }
+        return Some(img.to_string());
+    }
+    None
+}
+
+/// Último recurso sin clave ni API: imagen de DuckDuckGo.
+fn ddg_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
+    let q = enc(&consulta_portada(titulo, anio));
+    let html = leer(&format!(
+        "https://duckduckgo.com/?q={}&iax=images&ia=images",
+        q
+    ))?;
+    let i = html.find("vqd=")?;
+    let resto = &html[i + 4..];
+    let fin = resto
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(resto.len());
+    let vqd = resto[..fin].trim();
+    if vqd.is_empty() || vqd.len() > 200 {
+        return None;
+    }
+    let json = leer(&format!(
+        "https://duckduckgo.com/i.js?l=us-en&o=json&q={}&vqd={}",
+        q, vqd
+    ))?;
+    let v: Value = serde_json::from_str(&json).ok()?;
+    for r in v["results"].as_array()? {
+        if let Some(u) = r["image"].as_str() {
+            if url_http(u) {
+                return Some(u.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Último recurso sin clave ni API: imagen de Bing.
+fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
+    let q = enc(&consulta_portada(titulo, anio));
+    let html = leer(&format!(
+        "https://www.bing.com/images/search?q={}&form=HDRSC2",
+        q
+    ))?;
+    let mut desde = 0usize;
+    while let Some(rel) = html[desde..].find("murl") {
+        let i = desde + rel;
+        let resto = &html[i..];
+        if let Some(p) = resto.find("http") {
+            let sub = &resto[p..];
+            let fin = sub
+                .find(|c: char| c == '&' || c == '"' || c == '\\' || c == ' ')
+                .unwrap_or(sub.len());
+            let u = &sub[..fin];
+            if url_http(u)
+                && (u.contains(".jpg")
+                    || u.contains(".jpeg")
+                    || u.contains(".png")
+                    || u.contains(".webp"))
+            {
+                return Some(u.to_string());
+            }
+        }
+        desde = i + 4;
+    }
+    None
 }
 
 /// Descarga solo la portada de un título (para el botón de cada carpeta).

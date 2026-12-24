@@ -1058,7 +1058,6 @@ impl Db {
         Ok(())
     }
 
-    /// Datos que se muestran en la ficha al publicar en WhatsApp/Telegram.
     /// Quita del catalogo las portadas descargadas de internet (carpeta
     /// portadas_web) para que se vuelvan a buscar cuando haga falta.
     pub fn limpiar_portadas_descargadas(&self) -> Result<usize> {
@@ -1069,6 +1068,7 @@ impl Db {
         Ok(n)
     }
 
+    /// Datos que se muestran en la ficha al publicar en WhatsApp/Telegram.
     pub fn set_publicacion(
         &self,
         id: i64,
