@@ -915,6 +915,15 @@ struct CopiaEstado {
     duracion: f64,
     errores: u32,
     importe: f64,
+    /// Archivos que no se pudieron copiar (origen, destino, tamaño).
+    pendientes: Vec<(PathBuf, PathBuf, u64)>,
+}
+
+#[derive(Clone)]
+struct ReglaRename {
+    raiz: String,
+    formato: String,
+    auto: bool,
 }
 
 #[derive(Clone)]
@@ -1079,6 +1088,14 @@ struct App {
     texto_compartir: String,
     mostrar_historial: bool,
     usb_destino: Option<PathBuf>,
+    copia_estructura: String,
+    copia_solo_archivos: bool,
+    mostrar_renombrar: bool,
+    ren_reglas: Vec<ReglaRename>,
+    ren_ultimo: Vec<(String, String)>,
+    ren_nueva_raiz: String,
+    ren_nuevo_formato: String,
+    mostrar_panel: bool,
     liberar: bool,
     usb_entradas: Vec<EntradaUsb>,
     copia: Option<Arc<Mutex<CopiaEstado>>>,
@@ -1491,6 +1508,30 @@ impl App {
             .and_then(|d| d.get_config("auto_scan_min").ok().flatten())
             .and_then(|t| t.trim().parse::<u32>().ok())
             .unwrap_or(30);
+        let copia_estructura = db
+            .as_ref()
+            .and_then(|d| d.get_config("copia_estructura").ok().flatten())
+            .unwrap_or_else(|| "actual".to_string());
+        let copia_solo_archivos = db
+            .as_ref()
+            .and_then(|d| d.get_config("copia_solo_archivos").ok().flatten())
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let ren_reglas = db
+            .as_ref()
+            .and_then(|d| d.get_config("ren_reglas").ok().flatten())
+            .map(|t| parse_reglas_rename(&t))
+            .unwrap_or_default();
+        let ren_ultimo = db
+            .as_ref()
+            .and_then(|d| d.get_config("ren_ultimo").ok().flatten())
+            .map(|t| parse_lote_rename(&t))
+            .unwrap_or_default();
+        let ren_nueva_raiz = db
+            .as_ref()
+            .and_then(|d| d.raices().ok())
+            .and_then(|r| r.first().map(|x| x.ruta.clone()))
+            .unwrap_or_default();
         let auto_scan_inicio = db
             .as_ref()
             .and_then(|d| d.get_config("auto_scan_inicio").ok().flatten())
@@ -1663,6 +1704,14 @@ impl App {
             texto_compartir: String::new(),
             mostrar_historial: abrir_historial,
             usb_destino: None,
+            copia_estructura,
+            copia_solo_archivos,
+            mostrar_renombrar: false,
+            ren_reglas,
+            ren_ultimo,
+            ren_nueva_raiz,
+            ren_nuevo_formato: "{titulo} - {temporada}x{capitulo}".into(),
+            mostrar_panel: false,
             liberar: false,
             usb_entradas: Vec::new(),
             copia: None,
@@ -2802,6 +2851,17 @@ impl eframe::App for App {
                         )
                     };
                     self.recargar();
+                    let auto_cambios = aplicar_reglas_auto(&self.ren_reglas);
+                    if !auto_cambios.is_empty() {
+                        self.ren_ultimo = auto_cambios.clone();
+                        if let Some(db) = &self.db {
+                            guardar_lote_rename(db, &self.ren_ultimo);
+                        }
+                        bitacora::registrar(
+                            "renombrado",
+                            &format!("Automático: {} archivo(s)", auto_cambios.len()),
+                        );
+                    }
                     self.scan_ctl = None;
                 }
                 Ok(Err(e)) => {
@@ -3751,6 +3811,12 @@ impl eframe::App for App {
         }
         if self.mostrar_bitacora {
             self.ventana_bitacora(ctx);
+        }
+        if self.mostrar_renombrar {
+            self.ventana_renombrar_auto(ctx);
+        }
+        if self.mostrar_panel {
+            self.ventana_panel(ctx);
         }
         if self.mostrar_equipo {
             self.ventana_equipo(ctx);
@@ -10172,6 +10238,339 @@ capitulos={}
         }
     }
 
+    fn ventana_renombrar_auto(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_renombrar;
+        let mut reglas = self.ren_reglas.clone();
+        let mut guardar = false;
+        let mut aplicar: Option<usize> = None;
+        let mut quitar: Option<usize> = None;
+        let mut deshacer = false;
+        let raices = self
+            .db
+            .as_ref()
+            .and_then(|d| d.raices().ok())
+            .unwrap_or_default();
+        let mut nueva_raiz = self.ren_nueva_raiz.clone();
+        let mut nuevo_formato = self.ren_nuevo_formato.clone();
+        egui::Window::new("Renombrado automático")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(580.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Renombra los archivos de episodios según el formato. Marcas: {titulo} {temporada} {capitulo} {anio}. «Auto» lo aplica al terminar cada escaneo.",
+                    )
+                    .size(10.5)
+                    .color(p.tenue),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("ren_reglas_scroll")
+                    .max_height(250.0)
+                    .show(ui, |ui| {
+                        if reglas.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Sin reglas todavía.")
+                                    .size(11.0)
+                                    .color(p.tenue),
+                            );
+                        }
+                        for (i, r) in reglas.iter_mut().enumerate() {
+                            egui::Frame::NONE
+                                .fill(p.panel2)
+                                .corner_radius(10.0)
+                                .stroke(egui::Stroke::new(1.0, p.borde))
+                                .inner_margin(egui::Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(short_path(&r.raiz))
+                                                .strong()
+                                                .color(p.texto),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&r.raiz)
+                                                .size(9.5)
+                                                .color(p.tenue),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui.checkbox(&mut r.auto, "Auto").changed() {
+                                            guardar = true;
+                                        }
+                                        ui.label("Formato:");
+                                        if campo_texto(
+                                            ui,
+                                            &mut r.formato,
+                                            230.0,
+                                            "{titulo} - {temporada}x{capitulo}",
+                                        )
+                                        .lost_focus()
+                                        {
+                                            guardar = true;
+                                        }
+                                        if ui.small_button("Aplicar ahora").clicked() {
+                                            aplicar = Some(i);
+                                        }
+                                        if ui.small_button("Quitar").clicked() {
+                                            quitar = Some(i);
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Nueva regla en:");
+                    let sel_txt = if nueva_raiz.is_empty() {
+                        "Elige carpeta…".to_string()
+                    } else {
+                        short_path(&nueva_raiz)
+                    };
+                    egui::ComboBox::from_id_salt("ren_nueva_raiz")
+                        .selected_text(egui::RichText::new(sel_txt).size(11.0))
+                        .show_ui(ui, |ui| {
+                            for x in &raices {
+                                ui.selectable_value(
+                                    &mut nueva_raiz,
+                                    x.ruta.clone(),
+                                    x.ruta.clone(),
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Formato:");
+                    campo_texto(
+                        ui,
+                        &mut nuevo_formato,
+                        220.0,
+                        "{titulo} - {temporada}x{capitulo}",
+                    );
+                    if ui.button("Añadir regla").clicked() && !nueva_raiz.is_empty() {
+                        reglas.push(ReglaRename {
+                            raiz: nueva_raiz.clone(),
+                            formato: nuevo_formato.clone(),
+                            auto: false,
+                        });
+                        guardar = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let hay = !self.ren_ultimo.is_empty();
+                    if ui
+                        .add_enabled(hay, egui::Button::new("↩ Deshacer último"))
+                        .clicked()
+                    {
+                        deshacer = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} cambio(s) en el último lote",
+                            self.ren_ultimo.len()
+                        ))
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                });
+            });
+        self.mostrar_renombrar = abierta;
+        self.ren_nueva_raiz = nueva_raiz;
+        self.ren_nuevo_formato = nuevo_formato;
+        if let Some(i) = quitar {
+            if i < reglas.len() {
+                reglas.remove(i);
+                guardar = true;
+            }
+        }
+        self.ren_reglas = reglas;
+        if guardar {
+            if let Some(db) = &self.db {
+                guardar_reglas_rename(db, &self.ren_reglas);
+            }
+        }
+        if let Some(i) = aplicar {
+            if let Some(r) = self.ren_reglas.get(i).cloned() {
+                let cambios = aplicar_regla_rename(&r.raiz, &r.formato);
+                if cambios.is_empty() {
+                    self.estado = "Renombrado: no había archivos que cambiar.".into();
+                } else {
+                    let n = cambios.len();
+                    self.ren_ultimo = cambios;
+                    if let Some(db) = &self.db {
+                        guardar_lote_rename(db, &self.ren_ultimo);
+                    }
+                    bitacora::registrar(
+                        "renombrado",
+                        &format!("{} archivo(s) renombrado(s)", n),
+                    );
+                    self.estado = format!("Renombrado automático: {} archivo(s).", n);
+                }
+            }
+        }
+        if deshacer {
+            let n = deshacer_lote_rename(&self.ren_ultimo);
+            self.ren_ultimo.clear();
+            if let Some(db) = &self.db {
+                guardar_lote_rename(db, &self.ren_ultimo);
+            }
+            self.estado = format!("Deshechos {} cambio(s).", n);
+        }
+    }
+
+    fn ventana_panel(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_panel;
+        let hoy = chrono::Local::now();
+        let hoy_txt = hoy.format("%Y-%m-%d").to_string();
+        let (copias_hoy, bytes_hoy, disp_hoy) = self
+            .db
+            .as_ref()
+            .and_then(|db| {
+                let desde = (hoy.timestamp() - 8 * 86400) as f64;
+                let dias = db.stats_por_dia(desde).ok()?;
+                let mut c = 0i64;
+                let mut b = 0i64;
+                let mut d = 0i64;
+                for x in dias {
+                    if x.fecha == hoy_txt {
+                        c += x.normales + x.conocidas;
+                        b += x.bytes;
+                        d += x.dispositivos;
+                    }
+                }
+                Some((c, b, d))
+            })
+            .unwrap_or((0, 0, 0));
+        let copia = self.copia.as_ref().map(|c| {
+            let e = c.lock().unwrap();
+            (e.activo, e.hechos, e.total, e.mensaje.clone())
+        });
+        let unidades = self.unidades.clone();
+        let premium = self.es_premium();
+        let escaneo = match &self.scan_ctl {
+            Some(ctl) => {
+                if ctl.pausado() {
+                    "Pausado"
+                } else {
+                    "En curso"
+                }
+            }
+            None => "En espera",
+        };
+        let servidor = self
+            .db
+            .as_ref()
+            .and_then(|d| d.get_config("token_movil").ok().flatten())
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+        egui::Window::new("Panel de control")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("Resumen del negocio")
+                        .size(15.0)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Hoy ({}): {} copia(s) · {} · {} dispositivo(s)",
+                        hoy_txt,
+                        copias_hoy,
+                        fmt_bytes(bytes_hoy.max(0) as u64),
+                        disp_hoy
+                    ))
+                    .size(11.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Dispositivos conectados")
+                        .strong()
+                        .color(p.texto),
+                );
+                let usbs: Vec<_> = unidades.iter().filter(|u| u.total > 0).collect();
+                if usbs.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Ninguna USB conectada.")
+                            .size(11.0)
+                            .color(p.tenue),
+                    );
+                }
+                for u in usbs {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{} {}", u.letra, u.etiqueta)).strong(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} libre de {}",
+                                fmt_bytes(u.libre),
+                                fmt_bytes(u.total)
+                            ))
+                            .size(10.5)
+                            .color(p.tenue),
+                        );
+                    });
+                    let frac = if u.total > 0 {
+                        1.0 - (u.libre as f32 / u.total as f32)
+                    } else {
+                        0.0
+                    };
+                    barra_horizontal(ui, &p, frac, p.acento);
+                    ui.add_space(4.0);
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Estado")
+                        .strong()
+                        .color(p.texto),
+                );
+                let motor = if copia.as_ref().map(|c| c.0).unwrap_or(false) {
+                    "Copiando"
+                } else {
+                    "En espera"
+                };
+                ui.label(format!("Motor de copia: {}", motor));
+                if let Some((_, h, t, m)) = &copia {
+                    if *t > 0 {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "  {} ({:.0}% de {}) · {}",
+                                fmt_bytes(*h),
+                                (*h as f64 / *t as f64) * 100.0,
+                                fmt_bytes(*t),
+                                m
+                            ))
+                            .size(10.0)
+                            .color(p.tenue),
+                        );
+                    }
+                }
+                ui.label(format!("Escaneo: {}", escaneo));
+                ui.label(format!(
+                    "Licencia: {}",
+                    if premium { "Premium" } else { "Prueba" }
+                ));
+                ui.label(format!(
+                    "Servidor móvil: {}",
+                    if servidor { "Activo" } else { "Sin configurar" }
+                ));
+            });
+        self.mostrar_panel = abierta;
+    }
+
     fn ventana_bitacora(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_bitacora;
@@ -11386,6 +11785,7 @@ capitulos={}
                         inicio,
                         duracion,
                         importe_estado,
+                        pendientes,
                     ) = {
                         let e = estado.lock().unwrap();
                         (
@@ -11399,6 +11799,7 @@ capitulos={}
                             e.inicio,
                             e.duracion,
                             e.importe,
+                            e.pendientes.clone(),
                         )
                     };
                     if activo || terminado {
@@ -11523,6 +11924,62 @@ capitulos={}
                                 }
                             }
                         });
+                        if terminado && !cancelado && !pendientes.is_empty() {
+                            ui.separator();
+                            let peso_pend: u64 = pendientes.iter().map(|(_, _, t)| *t).sum();
+                            ui.label(
+                                egui::RichText::new("Copia interrumpida")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(paleta(tema_actual()).aviso),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Quedan {} archivo(s) sin copiar ({}) en {}. Reanuda o descarta.",
+                                    pendientes.len(),
+                                    fmt_bytes(peso_pend),
+                                    self.usb_destino
+                                        .as_ref()
+                                        .map(|d| d.display().to_string())
+                                        .unwrap_or_else(|| "USB".to_string())
+                                ))
+                                .size(10.5)
+                                .color(t_tenue()),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("pendientes_copia")
+                                .max_height(110.0)
+                                .show(ui, |ui| {
+                                    for (origen, _, tam) in pendientes.iter().take(60) {
+                                        let nombre = origen
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  ({})",
+                                                nombre,
+                                                fmt_bytes(*tam)
+                                            ))
+                                            .size(10.5),
+                                        );
+                                    }
+                                    if pendientes.len() > 60 {
+                                        ui.label(format!(
+                                            "… y {} más",
+                                            pendientes.len() - 60
+                                        ));
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                if ui.button("🔁 Reanudar copia").clicked() {
+                                    reanudar_copia_pendientes(self, pendientes.clone());
+                                }
+                                if ui.button("✖ Descartar").clicked() {
+                                    self.copia = None;
+                                }
+                            });
+                        }
                         ui.separator();
                         return;
                     }
@@ -11662,6 +12119,46 @@ capitulos={}
                     return;
                 }
 
+                ui.horizontal(|ui| {
+                    ui.label("Estructura:");
+                    let etiqueta = match self.copia_estructura.as_str() {
+                        "categoria" => "Por categoría",
+                        "fecha" => "Por fecha",
+                        _ => "Actual",
+                    };
+                    egui::ComboBox::from_id_salt("copia_estructura")
+                        .selected_text(egui::RichText::new(etiqueta).size(11.0))
+                        .show_ui(ui, |ui| {
+                            for (k, t) in [
+                                ("actual", "Actual (Catalogo / Título)"),
+                                ("categoria", "Por categoría (Catalogo / Categoría / Título)"),
+                                ("fecha", "Por fecha (Catalogo / Fecha / Título)"),
+                            ] {
+                                if ui
+                                    .selectable_value(&mut self.copia_estructura, k.to_string(), t)
+                                    .clicked()
+                                {
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config(
+                                            "copia_estructura",
+                                            &self.copia_estructura,
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    if ui
+                        .checkbox(&mut self.copia_solo_archivos, "Solo archivos")
+                        .changed()
+                    {
+                        if let Some(db) = &self.db {
+                            let _ = db.set_config(
+                                "copia_solo_archivos",
+                                if self.copia_solo_archivos { "1" } else { "0" },
+                            );
+                        }
+                    }
+                });
                 ui.label("Elige la unidad USB:");
                 let mut elegido: Option<(PathBuf, u64)> = None;
                 let unidades = self.unidades.clone();
@@ -12821,6 +13318,26 @@ capitulos={}
                                     ) {
                                         self.mostrar_duplicados = true;
                                         self.duplicados_analizados = false;
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if boton_herramienta(
+                                        ui,
+                                        w_tile,
+                                        "Renombrado automático",
+                                        "Reglas por carpeta",
+                                    ) {
+                                        self.mostrar_renombrar = true;
+                                    }
+                                    if boton_herramienta(
+                                        ui,
+                                        w_tile,
+                                        "Panel de control",
+                                        "Resumen del negocio",
+                                    ) {
+                                        self.mostrar_panel = true;
                                     }
                                 });
                                 ui.add_space(12.0);
@@ -14429,6 +14946,7 @@ fn empezar_copia_lista(
         duracion: 0.0,
         errores: 0,
         importe: (total as f64 / 1_000_000_000.0) * precio_gb.max(0.0),
+        pendientes: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -14452,6 +14970,10 @@ fn empezar_copia_lista(
                 }
                 if let Ok(mut s) = estado_hilo.lock() {
                     s.errores += 1;
+                    if s.pendientes.len() < 800 {
+                        let tam = std::fs::metadata(&origen).map(|m| m.len()).unwrap_or(0);
+                        s.pendientes.push((origen.clone(), destino.clone(), tam));
+                    }
                 }
             }
             if mover {
@@ -14527,6 +15049,64 @@ fn empezar_copia_lista(
     app.liberar = false;
 }
 
+/// Reanuda una copia interrumpida copiando solo los archivos pendientes.
+fn reanudar_copia_pendientes(app: &mut App, pendientes: Vec<(PathBuf, PathBuf, u64)>) {
+    if pendientes.is_empty() {
+        return;
+    }
+    let total: u64 = pendientes.iter().map(|(_, _, t)| *t).sum();
+    let estado = Arc::new(Mutex::new(CopiaEstado {
+        activo: true,
+        hechos: 0,
+        total,
+        mensaje: "Reanudando copia...".into(),
+        terminado: false,
+        pausado: false,
+        cancelado: false,
+        inicio: std::time::Instant::now(),
+        duracion: 0.0,
+        errores: 0,
+        importe: 0.0,
+        pendientes: Vec::new(),
+    }));
+    let estado_hilo = estado.clone();
+    std::thread::spawn(move || {
+        for (origen, destino, _) in pendientes {
+            if origen.is_file() {
+                if let Err(e) = copiar_archivo(&origen, &destino, &estado_hilo) {
+                    if e.kind() == std::io::ErrorKind::Other {
+                        break;
+                    }
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        s.errores += 1;
+                        if s.pendientes.len() < 800 {
+                            let tam = std::fs::metadata(&origen).map(|m| m.len()).unwrap_or(0);
+                            s.pendientes.push((origen.clone(), destino.clone(), tam));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut s) = estado_hilo.lock() {
+            s.activo = false;
+            s.terminado = true;
+            s.duracion = s.inicio.elapsed().as_secs_f64();
+            if !s.cancelado {
+                s.hechos = s.total;
+            }
+            s.mensaje = if s.cancelado {
+                "Copia cancelada.".to_string()
+            } else if s.errores > 0 {
+                format!("Copia terminada con {} error(es)", s.errores)
+            } else {
+                "Copia reanudada y terminada.".to_string()
+            };
+        }
+    });
+    app.copia = Some(estado);
+    app.mostrar_usb = true;
+}
+
 fn empezar_copia(
     app: &mut App,
     pedido: &Pedido,
@@ -14574,6 +15154,7 @@ fn empezar_copia(
         duracion: 0.0,
         errores: 0,
         importe,
+        pendientes: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);
@@ -14582,13 +15163,28 @@ fn empezar_copia(
         .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
     let conocido = tipo == "conocido" || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
     let aviso_puerto = app.aviso_modo == "puerto";
-    let items = pedido.items.clone();
+    let items: Vec<(PedidoItem, String)> = pedido
+        .items
+        .iter()
+        .map(|i| {
+            let cat = app
+                .items
+                .iter()
+                .find(|m| m.id == i.media_id)
+                .map(|m| m.categoria.clone())
+                .unwrap_or_default();
+            (i.clone(), cat)
+        })
+        .collect();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
+    let estructura = app.copia_estructura.clone();
+    let solo_archivos = app.copia_solo_archivos;
     let negocio_factura = app.negocio.clone();
     let pago_tarjeta_factura = app.pago_tarjeta.clone();
     let pago_confirmacion_factura = app.pago_confirmacion.clone();
-    let detalle: Vec<(String, i64)> = items
+    let detalle: Vec<(String, i64)> = pedido
+        .items
         .iter()
         .map(|i| {
             let r = normalizar_ruta(&i.ruta);
@@ -14604,7 +15200,21 @@ fn empezar_copia(
     std::thread::spawn(move || {
         let raiz = destino.join("Catalogo");
         let _ = std::fs::create_dir_all(&raiz);
-        for it in items {
+        let fecha_hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
+        for (it, categoria_item) in items {
+            let dir_base = match estructura.as_str() {
+                "categoria" => {
+                    let c = limpiar_nombre(categoria_item.trim());
+                    if c.is_empty() {
+                        raiz.clone()
+                    } else {
+                        raiz.join(c)
+                    }
+                }
+                "fecha" => raiz.join(&fecha_hoy),
+                _ => raiz.clone(),
+            };
+            let _ = std::fs::create_dir_all(&dir_base);
             let origen = normalizar_ruta(&it.ruta);
             let fuente = Path::new(&origen);
             if fuente.is_file() {
@@ -14618,9 +15228,9 @@ fn empezar_copia(
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
                 let carpeta = if grupo.trim().is_empty() {
-                    raiz.clone()
+                    dir_base.clone()
                 } else {
-                    raiz.join(limpiar_nombre(grupo.trim()))
+                    dir_base.join(limpiar_nombre(grupo.trim()))
                 };
                 let _ = std::fs::create_dir_all(&carpeta);
                 let destino_item = carpeta.join(limpiar_nombre(&nombre));
@@ -14630,10 +15240,16 @@ fn empezar_copia(
                     }
                     if let Ok(mut s) = estado_hilo.lock() {
                         s.errores += 1;
+                        if s.pendientes.len() < 800 {
+                            let tam = std::fs::metadata(fuente).map(|m| m.len()).unwrap_or(0);
+                            s.pendientes.push((fuente.to_path_buf(), destino_item.clone(), tam));
+                        }
                     }
                 }
+            } else if solo_archivos {
+                copiar_dir(fuente, &dir_base, &estado_hilo);
             } else {
-                let destino_item = raiz.join(limpiar_nombre(&it.titulo));
+                let destino_item = dir_base.join(limpiar_nombre(&it.titulo));
                 copiar_dir(fuente, &destino_item, &estado_hilo);
             }
         }
@@ -15521,9 +16137,173 @@ fn copiar_dir(origen: &Path, destino: &Path, estado: &Arc<Mutex<CopiaEstado>>) {
             }
             if let Ok(mut s) = estado.lock() {
                 s.errores += 1;
+                if s.pendientes.len() < 800 {
+                    let tam = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    s.pendientes.push((p.clone(), d.clone(), tam));
+                }
             }
         }
     }
+}
+
+fn short_path(s: &str) -> String {
+    Path::new(s)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| s.to_string())
+}
+
+fn parse_reglas_rename(txt: &str) -> Vec<ReglaRename> {
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt) {
+        if let Some(a) = v.as_array() {
+            for r in a {
+                let raiz = r["raiz"].as_str().unwrap_or("").to_string();
+                let formato = r["formato"]
+                    .as_str()
+                    .unwrap_or("{titulo} - {temporada}x{capitulo}")
+                    .to_string();
+                let auto = r["auto"].as_bool().unwrap_or(false);
+                if !raiz.is_empty() {
+                    out.push(ReglaRename {
+                        raiz,
+                        formato,
+                        auto,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn guardar_reglas_rename(db: &Db, reglas: &[ReglaRename]) {
+    let mut arr = Vec::new();
+    for r in reglas {
+        arr.push(serde_json::json!({
+            "raiz": r.raiz,
+            "formato": r.formato,
+            "auto": r.auto,
+        }));
+    }
+    let _ = db.set_config("ren_reglas", &serde_json::Value::Array(arr).to_string());
+}
+
+fn parse_lote_rename(txt: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt) {
+        if let Some(a) = v.as_array() {
+            for par in a {
+                if let (Some(de), Some(a)) = (par[0].as_str(), par[1].as_str()) {
+                    out.push((de.to_string(), a.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn guardar_lote_rename(db: &Db, lote: &[(String, String)]) {
+    let mut arr = Vec::new();
+    for (de, a) in lote.iter().rev().take(300) {
+        arr.push(serde_json::json!([de, a]));
+    }
+    let _ = db.set_config("ren_ultimo", &serde_json::Value::Array(arr).to_string());
+}
+
+/// Renombra los archivos de episodios dentro de una raíz según el formato.
+fn aplicar_regla_rename(raiz: &str, formato: &str) -> Vec<(String, String)> {
+    let mut cambios: Vec<(String, String)> = Vec::new();
+    let mut pila = vec![PathBuf::from(raiz)];
+    let mut vistos = 0usize;
+    while let Some(dir) = pila.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            vistos += 1;
+            if vistos > 20000 {
+                break;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                pila.push(p);
+                continue;
+            }
+            let nombre = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !catalogo_core::parse::es_media(&nombre) {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parsed = catalogo_core::parse::parsear_titulo(&nombre);
+            let (Some(t), Some(c)) = (parsed.temporada, parsed.capitulo) else {
+                continue;
+            };
+            let mut nuevo = formato.to_string();
+            nuevo = nuevo.replace("{titulo}", parsed.titulo.trim());
+            nuevo = nuevo.replace("{temporada}", &format!("{:02}", t));
+            nuevo = nuevo.replace("{capitulo}", &format!("{:02}", c));
+            if let Some(a) = parsed.anio {
+                nuevo = nuevo.replace("{anio}", &a.to_string());
+            }
+            let mut nuevo = limpiar_nombre(nuevo.trim());
+            if nuevo.trim().is_empty() {
+                continue;
+            }
+            if !ext.is_empty() {
+                nuevo = format!("{}.{}", nuevo, ext);
+            }
+            if nuevo == nombre {
+                continue;
+            }
+            let destino = dir.join(&nuevo);
+            if destino.exists() {
+                continue;
+            }
+            if std::fs::rename(&p, &destino).is_ok() {
+                cambios.push((
+                    p.display().to_string(),
+                    destino.display().to_string(),
+                ));
+            }
+        }
+    }
+    cambios
+}
+
+fn aplicar_reglas_auto(reglas: &[ReglaRename]) -> Vec<(String, String)> {
+    let mut todos = Vec::new();
+    for r in reglas {
+        if !r.auto || r.formato.trim().is_empty() {
+            continue;
+        }
+        if !Path::new(&r.raiz).is_dir() {
+            continue;
+        }
+        todos.extend(aplicar_regla_rename(&r.raiz, &r.formato));
+    }
+    todos
+}
+
+fn deshacer_lote_rename(lote: &[(String, String)]) -> usize {
+    let mut n = 0usize;
+    for (de, a) in lote.iter().rev() {
+        if Path::new(a).exists() && !Path::new(de).exists() {
+            if let Some(p) = Path::new(de).parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            if std::fs::rename(a, de).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 fn limpiar_nombre(s: &str) -> String {

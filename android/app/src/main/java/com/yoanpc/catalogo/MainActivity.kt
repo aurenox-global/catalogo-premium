@@ -93,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -754,6 +755,10 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
             Detalle(
                 item = item,
                 enLista = carrito.contains(item.id),
+                recomendados = catalogo.filter {
+                    it.id != item.id && it.genero.isNotBlank() && it.genero == item.genero
+                }.take(10),
+                onAbrir = { seleccion = it },
                 onToggle = { toggleCarrito(item) },
                 onCerrar = { seleccion = null }
             )
@@ -836,7 +841,7 @@ fun Buscador(valor: String, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = valor,
         onValueChange = onChange,
-        placeholder = { Text("Buscar película o serie", color = Tenue) },
+        placeholder = { Text("Buscar por título, elenco o género", color = Tenue) },
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -1068,9 +1073,23 @@ fun textoFicha(item: Item): String {
 }
 
 @Composable
+fun Chip(texto: String, fondo: Color = Panel2) {
+    Surface(shape = RoundedCornerShape(10.dp), color = fondo) {
+        Text(
+            texto,
+            fontSize = 11.sp,
+            color = Texto,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
 fun Detalle(
     item: Item,
     enLista: Boolean,
+    recomendados: List<Item>,
+    onAbrir: (Item) -> Unit,
     onToggle: () -> Unit,
     onCerrar: () -> Unit
 ) {
@@ -1089,6 +1108,27 @@ fun Detalle(
         Text(item.titulo, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(meta(item) + " · " + fmtPeso(item.peso), color = Tenue, fontSize = 13.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (item.puntuacion.isNotBlank()) Chip("⭐ " + item.puntuacion.trim())
+            if (item.anio != null) Chip("📅 " + item.anio)
+            if (item.duracion.isNotBlank()) Chip("⏱ " + item.duracion.trim())
+            if (item.creador.isNotBlank()) Chip("🎬 Dir.: " + item.creador.trim())
+        }
+        if (item.genero.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item.genero.split(",", "&").map { it.trim() }.filter { it.isNotBlank() }.forEach { g ->
+                    Chip("🏷 " + g, fondo = Morado.copy(alpha = 0.30f))
+                }
+            }
+        }
         if (item.sinopsis.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             Text("Sinopsis", color = Morado, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -1109,6 +1149,27 @@ fun Detalle(
         }
         Spacer(Modifier.height(16.dp))
         val ctxShare = LocalContext.current
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    val consulta = item.titulo + " " + (item.anio?.toString() ?: "") + " trailer"
+                    val q = java.net.URLEncoder.encode(consulta, "UTF-8")
+                    ctxShare.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + q))
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = Morado.copy(alpha = 0.80f))
+            ) { Text("▶ Ver tráiler", fontSize = 12.sp) }
+            if (!item.portada.isNullOrBlank()) {
+                Button(
+                    onClick = { descargarPoster(ctxShare, item.portada ?: "", item.titulo) },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Panel2)
+                ) { Text("⬇ Póster", fontSize = 12.sp) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = {
                 val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1134,6 +1195,84 @@ fun Detalle(
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Panel2)
         ) { Text("Cerrar", color = Texto) }
+        if (item.elenco.isNotBlank()) {
+            Spacer(Modifier.height(18.dp))
+            Text("REPARTO PRINCIPAL", fontSize = 11.sp, color = Tenue, letterSpacing = 1.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item.elenco.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(10).forEach { nombre ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
+                        Box(
+                            modifier = Modifier.size(56.dp).clip(CircleShape).background(Morado.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                nombre.split(" ").filter { it.isNotBlank() }.take(2).map { it.first().uppercase() }.joinToString(""),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            nombre,
+                            fontSize = 10.sp,
+                            color = Texto,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        if (recomendados.isNotEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            Text("TAMBIÉN TE PUEDE GUSTAR", fontSize = 11.sp, color = Tenue, letterSpacing = 1.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                recomendados.forEach { rec ->
+                    Column(modifier = Modifier.width(104.dp).clickable { onAbrir(rec) }) {
+                        if (!rec.portada.isNullOrBlank()) {
+                            AsyncImage(
+                                model = rec.portada,
+                                contentDescription = rec.titulo,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.width(104.dp).height(150.dp).clip(RoundedCornerShape(10.dp))
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            rec.titulo,
+                            fontSize = 11.sp,
+                            color = Texto,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun descargarPoster(ctx: Context, url: String, titulo: String) {
+    try {
+        if (!url.startsWith("http")) return
+        val seguro = titulo.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "portada" }
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle(titulo + ".jpg")
+            .setDescription("Póster de " + titulo)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_PICTURES, "Catalogo_Poster_" + seguro + ".jpg")
+        dm.enqueue(req)
+    } catch (_: Exception) {
     }
 }
 
