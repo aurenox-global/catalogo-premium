@@ -927,6 +927,23 @@ struct ReglaRename {
 }
 
 #[derive(Clone)]
+struct UpdArchivo {
+    origen: String,
+    nombre: String,
+    temporada: Option<i32>,
+    capitulo: Option<i32>,
+    peso: u64,
+}
+
+#[derive(Clone)]
+struct UpdGrupo {
+    titulo: String,
+    categoria: String,
+    archivos: Vec<UpdArchivo>,
+    nueva: bool,
+}
+
+#[derive(Clone)]
 struct ReparacionEstado {
     letra: String,
     etiqueta: String,
@@ -1096,6 +1113,19 @@ struct App {
     ren_nueva_raiz: String,
     ren_nuevo_formato: String,
     mostrar_panel: bool,
+    mostrar_actualizador: bool,
+    upd_disco: String,
+    upd_destino: String,
+    upd_grupos: Vec<UpdGrupo>,
+    upd_sel: Vec<bool>,
+    upd_msg: String,
+    upd_analizando: bool,
+    upd_rx: Option<std::sync::mpsc::Receiver<Result<Vec<UpdGrupo>, String>>>,
+    rescaneo_pendiente: bool,
+    red_caidas: Vec<String>,
+    red_rx: Option<std::sync::mpsc::Receiver<Vec<(String, bool)>>>,
+    ultimo_red: std::time::Instant,
+    red_msg: String,
     liberar: bool,
     usb_entradas: Vec<EntradaUsb>,
     copia: Option<Arc<Mutex<CopiaEstado>>>,
@@ -1532,6 +1562,15 @@ impl App {
             .and_then(|d| d.raices().ok())
             .and_then(|r| r.first().map(|x| x.ruta.clone()))
             .unwrap_or_default();
+        let upd_disco = db
+            .as_ref()
+            .and_then(|d| d.get_config("upd_disco").ok().flatten())
+            .unwrap_or_default();
+        let upd_destino = db
+            .as_ref()
+            .and_then(|d| d.get_config("upd_destino").ok().flatten())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| r"C:\Actualizaciones".to_string());
         let auto_scan_inicio = db
             .as_ref()
             .and_then(|d| d.get_config("auto_scan_inicio").ok().flatten())
@@ -1712,6 +1751,19 @@ impl App {
             ren_nueva_raiz,
             ren_nuevo_formato: "{titulo} - {temporada}x{capitulo}".into(),
             mostrar_panel: false,
+            mostrar_actualizador: false,
+            upd_disco,
+            upd_destino,
+            upd_grupos: Vec::new(),
+            upd_sel: Vec::new(),
+            upd_msg: String::new(),
+            upd_analizando: false,
+            upd_rx: None,
+            rescaneo_pendiente: false,
+            red_caidas: Vec::new(),
+            red_rx: None,
+            ultimo_red: std::time::Instant::now(),
+            red_msg: String::new(),
             liberar: false,
             usb_entradas: Vec::new(),
             copia: None,
@@ -2806,6 +2858,101 @@ impl eframe::App for App {
                 self.portadas.solicitar(&img);
             }
         }
+        if let Some(rx) = self.upd_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(g)) => {
+                    self.upd_analizando = false;
+                    self.upd_sel = vec![true; g.len()];
+                    self.upd_grupos = g;
+                    self.upd_msg = "Elige qué capítulos copiar.".into();
+                }
+                Ok(Err(e)) => {
+                    self.upd_analizando = false;
+                    self.upd_msg = e;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.upd_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.upd_analizando = false;
+                    self.upd_msg = "Error al analizar el disco.".into();
+                }
+            }
+        }
+        if self.rescaneo_pendiente {
+            let termino = self
+                .copia
+                .as_ref()
+                .map(|c| c.lock().map(|e| e.terminado).unwrap_or(false))
+                .unwrap_or(true);
+            if termino && self.scan_rx.is_none() {
+                self.rescaneo_pendiente = false;
+                self.lanzar_rescaneo(false);
+            }
+        }
+        // Catálogo por red: comprobar que las carpetas UNC siguen disponibles.
+        if self.red_rx.is_none() && self.ultimo_red.elapsed().as_secs() >= 40 {
+            let raices_red: Vec<String> = self
+                .db
+                .as_ref()
+                .and_then(|d| d.raices().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| ruta_red(&r.ruta))
+                .map(|r| r.ruta)
+                .collect();
+            if !raices_red.is_empty() {
+                self.ultimo_red = std::time::Instant::now();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let res: Vec<(String, bool)> = raices_red
+                        .iter()
+                        .map(|r| (r.clone(), ruta_red_viva(r)))
+                        .collect();
+                    let _ = tx.send(res);
+                });
+                self.red_rx = Some(rx);
+            }
+        }
+        if let Some(rx) = self.red_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let mut caidas: Vec<String> = Vec::new();
+                    for (r, ok) in &res {
+                        if !ok {
+                            caidas.push(r.clone());
+                        }
+                    }
+                    for r in &caidas {
+                        if !self.red_caidas.contains(r) {
+                            let msg = format!("Sin conexión: {}", r);
+                            avisos::enviar(msg.clone(), msg.clone());
+                            bitacora::registrar("red", &msg);
+                            self.estado = msg;
+                        }
+                    }
+                    for r in &self.red_caidas {
+                        if !caidas.contains(r) {
+                            let msg = format!("Conexión restablecida: {}", r);
+                            avisos::enviar(msg.clone(), msg.clone());
+                            bitacora::registrar("red", &msg);
+                            self.estado = msg;
+                        }
+                    }
+                    self.red_caidas = caidas;
+                    self.red_msg = if self.red_caidas.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Sin conexión: {}", self.red_caidas.join(" · "))
+                    };
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.red_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+
         // Escaneo automático configurable: busca archivos nuevos en las
         // carpetas ya añadidas sin tener que pulsar Reescanear.
         if self.auto_scan_min > 0 && self.scan_rx.is_none() {
@@ -3627,6 +3774,16 @@ impl eframe::App for App {
                 );
                 ui.add_space(4.0);
             }
+            if !self.red_caidas.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("⚠ {}", self.red_msg))
+                            .size(11.0)
+                            .strong()
+                            .color(paleta(tema_actual()).error),
+                    );
+                });
+            }
             if self.scan_rx.is_some() {
                 let ctl_ui = self.scan_ctl.clone();
                 ui.horizontal(|ui| {
@@ -3817,6 +3974,9 @@ impl eframe::App for App {
         }
         if self.mostrar_panel {
             self.ventana_panel(ctx);
+        }
+        if self.mostrar_actualizador {
+            self.ventana_actualizador(ctx);
         }
         if self.mostrar_equipo {
             self.ventana_equipo(ctx);
@@ -6081,7 +6241,7 @@ capitulos={}
                         ui,
                         &mut self.carpeta_input,
                         (ancho - 44.0).max(320.0),
-                        r"Ej.: C:\Users\...\Peliculas",
+                        r"Ej.: C:\Peliculas  o  \PC2\Peliculas",
                     );
                     ui.add_space(8.0);
                     ui.label(
@@ -10238,6 +10398,265 @@ capitulos={}
         }
     }
 
+    fn ventana_actualizador(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_actualizador;
+        egui::Window::new("Disco de actualización")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Elige el disco o carpeta que trae los capítulos nuevos. Se compara con tu catálogo y solo se lee el disco.",
+                    )
+                    .size(10.5)
+                    .color(p.tenue),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("DISCO O CARPETA DE ACTUALIZACIÓN")
+                        .size(10.0)
+                        .strong()
+                        .color(p.tenue),
+                );
+                ui.horizontal(|ui| {
+                    campo_texto(ui, &mut self.upd_disco, 400.0, r"E:\  o  \PC2\Paquete");
+                    if ui.small_button("Elegir…").clicked() {
+                        if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                            self.upd_disco = d.display().to_string();
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("upd_disco", self.upd_disco.trim());
+                            }
+                        }
+                    }
+                    if ui.small_button("⟳ Unidades").clicked() {
+                        self.unidades = usb::unidades();
+                    }
+                });
+                let unidades = self.unidades.clone();
+                ui.horizontal_wrapped(|ui| {
+                    for u in unidades.iter().filter(|u| u.total > 0) {
+                        if ui
+                            .small_button(format!("{} {}", u.letra, u.etiqueta))
+                            .on_hover_text("Usar esta unidad como disco de actualización")
+                            .clicked()
+                        {
+                            self.upd_disco = u.raiz.display().to_string();
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("upd_disco", self.upd_disco.trim());
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("DESTINO DE LAS ACTUALIZACIONES")
+                        .size(10.0)
+                        .strong()
+                        .color(p.tenue),
+                );
+                ui.horizontal(|ui| {
+                    campo_texto(ui, &mut self.upd_destino, 400.0, r"C:\Actualizaciones");
+                    if ui.small_button("Elegir…").clicked() {
+                        if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                            self.upd_destino = d.display().to_string();
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("upd_destino", self.upd_destino.trim());
+                            }
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for u in unidades.iter().filter(|u| u.total > 0).take(8) {
+                        if ui
+                            .small_button(format!("{}:", u.letra.trim_end_matches(['\\', '/'])))
+                            .on_hover_text("Guardar en esta unidad, carpeta Actualizaciones")
+                            .clicked()
+                        {
+                            let base = if u.letra.ends_with('\\') {
+                                u.letra.clone()
+                            } else {
+                                format!("{}\\", u.letra)
+                            };
+                            self.upd_destino = format!("{}Actualizaciones", base);
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config("upd_destino", self.upd_destino.trim());
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.upd_analizando,
+                            egui::Button::new(if self.upd_analizando {
+                                "Analizando…"
+                            } else {
+                                "🔍 Analizar disco"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        let disco = self.upd_disco.trim().to_string();
+                        if disco.is_empty() {
+                            self.upd_msg = "Elige un disco o carpeta.".into();
+                        } else {
+                            let locales: Vec<(String, String, String, Vec<(i32, i32)>)> = self
+                                .items
+                                .iter()
+                                .filter(|i| !i.categoria.eq_ignore_ascii_case("Musica"))
+                                .map(|i| {
+                                    (
+                                        i.titulo.clone(),
+                                        i.categoria.clone(),
+                                        i.ruta.clone(),
+                                        archivos_locales_cap(&i.ruta),
+                                    )
+                                })
+                                .collect();
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            self.upd_rx = Some(rx);
+                            self.upd_analizando = true;
+                            self.upd_grupos.clear();
+                            self.upd_sel.clear();
+                            self.upd_msg = "Analizando el disco…".into();
+                            std::thread::spawn(move || {
+                                let res = analizar_actualizacion(Path::new(&disco), locales);
+                                let _ = tx.send(res);
+                            });
+                        }
+                    }
+                    ui.label(egui::RichText::new(&self.upd_msg).size(10.5).color(p.tenue));
+                });
+                if !self.upd_grupos.is_empty() {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Todos").clicked() {
+                            self.upd_sel = vec![true; self.upd_grupos.len()];
+                        }
+                        if ui.small_button("Ninguno").clicked() {
+                            self.upd_sel = vec![false; self.upd_grupos.len()];
+                        }
+                        let total_n: usize = self
+                            .upd_grupos
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| self.upd_sel.get(*i).copied().unwrap_or(false))
+                            .map(|(_, g)| g.archivos.len())
+                            .sum();
+                        ui.label(format!("{} capítulo(s) seleccionados", total_n));
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("upd_grupos")
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for (i, g) in self.upd_grupos.iter().enumerate() {
+                                let mut sel = self.upd_sel.get(i).copied().unwrap_or(false);
+                                egui::Frame::NONE
+                                    .fill(p.panel2)
+                                    .corner_radius(8.0)
+                                    .stroke(egui::Stroke::new(1.0, p.borde))
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut sel, "").changed() {
+                                                if let Some(x) = self.upd_sel.get_mut(i) {
+                                                    *x = sel;
+                                                }
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(&g.titulo)
+                                                    .strong()
+                                                    .color(p.texto),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "· {} · {} nuevo(s){}",
+                                                    g.categoria,
+                                                    g.archivos.len(),
+                                                    if g.nueva { " · serie nueva" } else { "" }
+                                                ))
+                                                .size(10.0)
+                                                .color(p.tenue),
+                                            );
+                                        });
+                                        let peso: u64 = g.archivos.iter().map(|a| a.peso).sum();
+                                        let muestra: Vec<String> = g
+                                            .archivos
+                                            .iter()
+                                            .take(5)
+                                            .map(|a| a.nombre.clone())
+                                            .collect();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · {}",
+                                                fmt_bytes(peso),
+                                                muestra.join(", ")
+                                            ))
+                                            .size(9.5)
+                                            .color(p.tenue),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.separator();
+                    if ui.button("📥 Copiar seleccionados").clicked() {
+                        let destino = self
+                            .upd_destino
+                            .trim()
+                            .trim_end_matches(['\\', '/'])
+                            .to_string();
+                        if destino.is_empty() {
+                            self.upd_msg = "Elige la carpeta destino.".into();
+                        } else {
+                            let mut trabajos: Vec<(PathBuf, PathBuf)> = Vec::new();
+                            let mut cats: Vec<String> = Vec::new();
+                            for (i, g) in self.upd_grupos.iter().enumerate() {
+                                if !self.upd_sel.get(i).copied().unwrap_or(false) {
+                                    continue;
+                                }
+                                if !cats.iter().any(|c| c == &g.categoria) {
+                                    cats.push(g.categoria.clone());
+                                }
+                                for a in &g.archivos {
+                                    let mut dir = PathBuf::from(&destino)
+                                        .join(limpiar_nombre(&g.categoria))
+                                        .join(limpiar_nombre(&g.titulo));
+                                    if let Some(t) = a.temporada {
+                                        if t > 0 {
+                                            dir = dir.join(format!("Temporada {}", t));
+                                        }
+                                    }
+                                    trabajos.push((
+                                        PathBuf::from(&a.origen),
+                                        dir.join(limpiar_nombre(&a.nombre)),
+                                    ));
+                                }
+                            }
+                            if trabajos.is_empty() {
+                                self.upd_msg = "No hay capítulos seleccionados.".into();
+                            } else {
+                                self.upd_msg =
+                                    format!("Copiando {} archivo(s)…", trabajos.len());
+                                iniciar_copia_actualizaciones(
+                                    self,
+                                    trabajos,
+                                    destino.clone(),
+                                    cats,
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        self.mostrar_actualizador = abierta;
+    }
+
     fn ventana_renombrar_auto(&mut self, ctx: &egui::Context) {
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_renombrar;
@@ -10559,6 +10978,19 @@ capitulos={}
                     }
                 }
                 ui.label(format!("Escaneo: {}", escaneo));
+                ui.horizontal(|ui| {
+                    if ui.small_button("Comprobar red ahora").clicked() {
+                        self.ultimo_red = std::time::Instant::now()
+                            - std::time::Duration::from_secs(60);
+                    }
+                    if !self.red_caidas.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!("Sin conexión: {}", self.red_caidas.join(" · ")))
+                                .size(10.0)
+                                .color(p.error),
+                        );
+                    }
+                });
                 ui.label(format!(
                     "Licencia: {}",
                     if premium { "Premium" } else { "Prueba" }
@@ -13338,6 +13770,15 @@ capitulos={}
                                         "Resumen del negocio",
                                     ) {
                                         self.mostrar_panel = true;
+                                    }
+                                    if boton_herramienta(
+                                        ui,
+                                        w_tile,
+                                        "Disco de actualización",
+                                        "Capítulos nuevos",
+                                    ) {
+                                        self.mostrar_actualizador = true;
+                                        self.unidades = usb::unidades();
                                     }
                                 });
                                 ui.add_space(12.0);
@@ -16151,6 +16592,354 @@ fn short_path(s: &str) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| s.to_string())
+}
+
+fn ruta_red(ruta: &str) -> bool {
+    let r = ruta.trim();
+    r.starts_with("\\") || r.starts_with("//")
+}
+
+fn ruta_red_viva(ruta: &str) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = ruta.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(Path::new(&r).is_dir());
+    });
+    rx.recv_timeout(std::time::Duration::from_millis(3500))
+        .unwrap_or(false)
+}
+
+fn norm_txt(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            _ => c,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn es_video_ext(nombre: &str) -> bool {
+    let low = nombre.to_lowercase();
+    [".mp4", ".ts", ".mkv", ".avi", ".mpg", ".mpeg", ".wmv", ".mov", ".flv", ".webm", ".m4v"]
+        .iter()
+        .any(|e| low.ends_with(e))
+}
+
+/// Saca título, temporada y capítulo de un nombre de archivo. Reconoce
+/// S01E02, 1x80, Cap 80, Capítulo 80, Ep 80 y número final.
+fn parse_cap_nombre(nombre: &str) -> (String, Option<i32>, Option<i32>) {
+    let stem = Path::new(nombre)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(nombre)
+        .to_string();
+    let p = catalogo_core::parse::parsear_titulo(&stem);
+    if let (Some(t), Some(c)) = (p.temporada, p.capitulo) {
+        return (p.titulo, Some(t), Some(c));
+    }
+    let low: Vec<char> = stem.to_lowercase().chars().collect();
+    let st: Vec<char> = stem.chars().collect();
+    let recortar = |hasta: usize| -> String {
+        let n = hasta.min(st.len());
+        let t: String = st[..n].iter().collect();
+        t.trim()
+            .trim_end_matches(['-', '_', '.', ' ', ','])
+            .to_string()
+    };
+    let leer_num = |v: &[char], mut i: usize| -> Option<i32> {
+        while i < v.len() && (v[i] == ' ' || v[i] == '.' || v[i] == ':' || v[i] == '-') {
+            i += 1;
+        }
+        let mut num = String::new();
+        while i < v.len() && v[i].is_ascii_digit() {
+            num.push(v[i]);
+            i += 1;
+        }
+        if num.is_empty() {
+            None
+        } else {
+            num.parse::<i32>().ok()
+        }
+    };
+    // 1x80
+    for i in 0..low.len() {
+        if low[i] == 'x' && i > 0 && i + 1 < low.len() && low[i + 1].is_ascii_digit() {
+            let mut a = i;
+            while a > 0 && (low[a - 1].is_ascii_digit() || low[a - 1] == ' ') {
+                a -= 1;
+            }
+            let temp_txt: String = low[a..i]
+                .iter()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            let cap = leer_num(&low, i + 1);
+            if let (Ok(t), Some(c)) = (temp_txt.parse::<i32>(), cap) {
+                return (recortar(a), Some(t), Some(c));
+            }
+        }
+    }
+    // cap 80 / capítulo 80 / ep 80
+    for marca in ["capitulo", "capítulo", "cap", "episodio", "ep"] {
+        let marca: Vec<char> = marca.chars().collect();
+        let mlen = marca.len();
+        let mut i = 0;
+        while i + mlen <= low.len() {
+            if low[i..i + mlen] == marca[..] {
+                let prev_ok = i == 0 || !low[i - 1].is_alphabetic();
+                let sig_ok = i + mlen >= low.len() || !low[i + mlen].is_alphabetic();
+                if prev_ok && sig_ok {
+                    if let Some(c) = leer_num(&low, i + mlen) {
+                        return (recortar(i), None, Some(c));
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    // número final (el señor de los cielos 80)
+    let mut fin = low.len();
+    while fin > 0 && !low[fin - 1].is_ascii_digit() {
+        fin -= 1;
+    }
+    if fin > 0 {
+        let mut ini = fin;
+        while ini > 0 && low[ini - 1].is_ascii_digit() {
+            ini -= 1;
+        }
+        if ini > 2 {
+            if let Ok(c) = low[ini..fin]
+                .iter()
+                .collect::<String>()
+                .parse::<i32>()
+            {
+                if c > 0 {
+                    return (recortar(ini), None, Some(c));
+                }
+            }
+        }
+    }
+    (stem, None, None)
+}
+
+fn categoria_por_ruta(ruta: &str) -> String {
+    let t = ruta.to_lowercase();
+    if t.contains("novela") {
+        "Novelas".into()
+    } else if t.contains("anime") {
+        "Anime".into()
+    } else if t.contains("show") || t.contains("reality") {
+        "Show".into()
+    } else if t.contains("pelicula") || t.contains("película") || t.contains("movies") {
+        "Películas".into()
+    } else {
+        "Series".into()
+    }
+}
+
+fn archivos_locales_cap(ruta: &str) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut pila = vec![PathBuf::from(ruta)];
+    let mut vistos = 0usize;
+    while let Some(dir) = pila.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            vistos += 1;
+            if vistos > 5000 {
+                break;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                pila.push(p);
+                continue;
+            }
+            let nombre = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !es_video_ext(&nombre) {
+                continue;
+            }
+            let (_, t, c) = parse_cap_nombre(&nombre);
+            if let Some(c) = c {
+                out.push((t.unwrap_or(0), c));
+            }
+        }
+    }
+    out
+}
+
+/// Compara un disco con el catálogo local y devuelve los capítulos nuevos
+/// agrupados por serie. No modifica nada.
+fn analizar_actualizacion(
+    disco: &Path,
+    locales: Vec<(String, String, String, Vec<(i32, i32)>)>,
+) -> Result<Vec<UpdGrupo>, String> {
+    if !disco.is_dir() {
+        return Err("El disco o carpeta no está disponible.".into());
+    }
+    let mut pila = vec![disco.to_path_buf()];
+    let mut grupos: std::collections::BTreeMap<String, UpdGrupo> = std::collections::BTreeMap::new();
+    let mut vistos = 0usize;
+    while let Some(dir) = pila.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            vistos += 1;
+            if vistos > 60000 {
+                break;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                pila.push(p);
+                continue;
+            }
+            let nombre = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !es_video_ext(&nombre) {
+                continue;
+            }
+            let (titulo, temp, cap) = parse_cap_nombre(&nombre);
+            let Some(cap) = cap else { continue };
+            let mut clave = norm_txt(&titulo);
+            if clave.is_empty() {
+                clave = norm_txt(
+                    &dir.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                );
+            }
+            if clave.is_empty() {
+                continue;
+            }
+            let peso = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let cat = categoria_por_ruta(&p.display().to_string());
+            let g = grupos.entry(clave).or_insert_with(|| UpdGrupo {
+                titulo: titulo.clone(),
+                categoria: cat.clone(),
+                archivos: Vec::new(),
+                nueva: false,
+            });
+            g.archivos.push(UpdArchivo {
+                origen: p.display().to_string(),
+                nombre,
+                temporada: temp,
+                capitulo: Some(cap),
+                peso,
+            });
+        }
+    }
+    let mut salida = Vec::new();
+    for (clave, mut g) in grupos {
+        if let Some((tit, cat, _ruta, caps)) =
+            locales.iter().find(|(t, _, _, _)| norm_txt(t) == clave)
+        {
+            g.titulo = tit.clone();
+            g.categoria = cat.clone();
+            g.nueva = false;
+            g.archivos.retain(|a| {
+                let k = (a.temporada.unwrap_or(0), a.capitulo.unwrap_or(0));
+                !caps.contains(&k)
+            });
+        } else {
+            g.nueva = true;
+        }
+        if !g.archivos.is_empty() {
+            g.archivos
+                .sort_by_key(|a| (a.temporada.unwrap_or(0), a.capitulo.unwrap_or(0)));
+            salida.push(g);
+        }
+    }
+    salida.sort_by(|a, b| a.titulo.to_lowercase().cmp(&b.titulo.to_lowercase()));
+    Ok(salida)
+}
+
+fn iniciar_copia_actualizaciones(
+    app: &mut App,
+    trabajos: Vec<(PathBuf, PathBuf)>,
+    destino: String,
+    cats: Vec<String>,
+) {
+    if trabajos.is_empty() {
+        return;
+    }
+    let total: u64 = trabajos
+        .iter()
+        .map(|(o, _)| std::fs::metadata(o).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let estado = Arc::new(Mutex::new(CopiaEstado {
+        activo: true,
+        hechos: 0,
+        total,
+        mensaje: "Copiando actualizaciones...".into(),
+        terminado: false,
+        pausado: false,
+        cancelado: false,
+        inicio: std::time::Instant::now(),
+        duracion: 0.0,
+        errores: 0,
+        importe: 0.0,
+        pendientes: Vec::new(),
+    }));
+    let estado_hilo = estado.clone();
+    let destino_cl = destino.clone();
+    std::thread::spawn(move || {
+        for (origen, dest) in trabajos {
+            if let Some(p) = dest.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            if let Err(e) = copiar_archivo(&origen, &dest, &estado_hilo) {
+                if e.kind() == std::io::ErrorKind::Other {
+                    break;
+                }
+                if let Ok(mut s) = estado_hilo.lock() {
+                    s.errores += 1;
+                    if s.pendientes.len() < 800 {
+                        let tam = std::fs::metadata(&origen).map(|m| m.len()).unwrap_or(0);
+                        s.pendientes.push((origen.clone(), dest.clone(), tam));
+                    }
+                }
+            }
+        }
+        if let Ok(mut s) = estado_hilo.lock() {
+            s.activo = false;
+            s.terminado = true;
+            s.duracion = s.inicio.elapsed().as_secs_f64();
+            if !s.cancelado {
+                s.hechos = s.total;
+            }
+            s.mensaje = if s.cancelado {
+                "Copia cancelada.".to_string()
+            } else if s.errores > 0 {
+                format!("Actualizaciones copiadas con {} error(es)", s.errores)
+            } else {
+                "Actualizaciones copiadas.".to_string()
+            };
+        }
+        if let Ok(db) = Db::open(&ruta_db().display().to_string()) {
+            for cat in cats {
+                let r = Path::new(&destino_cl).join(&cat);
+                if r.is_dir() {
+                    let _ = db.agregar_raiz(&r.display().to_string(), &cat, None, false);
+                }
+            }
+        }
+    });
+    app.copia = Some(estado);
+    app.mostrar_usb = true;
+    app.rescaneo_pendiente = true;
 }
 
 fn parse_reglas_rename(txt: &str) -> Vec<ReglaRename> {
