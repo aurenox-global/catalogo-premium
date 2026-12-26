@@ -20,63 +20,116 @@ const HTML: &str = r#"<!doctype html>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:#121216;color:#f2f2f5;font-family:system-ui,Segoe UI,Roboto,sans-serif}
-header{position:sticky;top:0;background:#1a1a21;padding:14px 16px;display:flex;gap:12px;align-items:center;z-index:2}
-h1{font-size:18px;margin:0;letter-spacing:.5px}
-#q{flex:1;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:9px 12px;font-size:14px}
+body{margin:0;background:#121216;color:#f2f2f5;font-family:system-ui,Segoe UI,Roboto,sans-serif;padding-bottom:76px}
+header{position:sticky;top:0;background:#1a1a21;padding:12px;display:flex;gap:8px;align-items:center;z-index:2}
+h1{font-size:17px;margin:0;letter-spacing:.5px}
+#q{flex:1;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:9px 10px;font-size:14px;min-width:0}
+#btnLista{background:#2b2b3a;border:0;color:#fff;padding:9px 12px;border-radius:10px;font-size:13px;white-space:nowrap}
 main{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;padding:14px}
-.card{background:#1a1a21;border-radius:12px;overflow:hidden;cursor:pointer}
+.card{background:#1a1a21;border-radius:12px;overflow:hidden;position:relative}
 .card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;background:#22222c}
 .ph{width:100%;aspect-ratio:2/3;display:flex;align-items:center;justify-content:center;color:#78788c;font-size:11px;background:#22222c}
 .t{padding:8px;font-size:13px;font-weight:600;line-height:1.25}
 .m{padding:0 8px 9px;font-size:11px;color:#9a9aab}
-.empty{padding:60px 20px;text-align:center;color:#9a9aab}
-#lista{display:none;position:fixed;inset:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
-.cab{position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:14px 16px;font-size:16px}
+.plus{position:absolute;top:6px;right:6px;width:30px;height:30px;border-radius:50%;border:0;background:#3b2f7a;color:#fff;font-size:18px;line-height:1}
+.plus.on{background:#2b9a63}
+.empty{padding:60px 20px;text-align:center;color:#9a9aab;grid-column:1/-1}
+#lista,#carrito{display:none;position:fixed;inset:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
+.cab{position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:14px 16px;font-size:16px;gap:8px}
 .cab button{background:#2b2b3a;border:0;color:#fff;padding:9px 14px;border-radius:10px;font-size:14px}
 .items{padding:14px;display:flex;flex-direction:column;gap:8px}
 .dl{display:flex;justify-content:space-between;gap:10px;padding:12px 14px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;color:#f2f2f5;text-decoration:none;font-size:14px}
 .dl em{font-style:normal;color:#9a9aab;font-size:12px}
 .vacio{padding:30px;text-align:center;color:#9a9aab}
+#barra{position:fixed;left:0;right:0;bottom:0;background:#1a1a21;border-top:1px solid #2c2c38;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+#barra button{background:#5b4bd8;border:0;color:#fff;padding:12px 16px;border-radius:12px;font-size:15px;font-weight:600}
+.form{padding:16px;display:flex;flex-direction:column;gap:10px;max-width:420px}
+.form input,.form select{background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:11px 12px;font-size:15px}
+.form button{background:#5b4bd8;border:0;color:#fff;padding:13px;border-radius:12px;font-size:15px;font-weight:600}
 </style></head><body>
-<header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."></header>
+<header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."><button id="btnLista">Mi lista</button></header>
 <main id="g"></main>
+<div id="barra"><span id="resumen">Mi lista vacía</span><button onclick="verCarrito()">Enviar pedido</button></div>
+<div id="lista"></div>
+<div id="carrito"></div>
 <script>
 let datos=[];
+const KEY='catalogo_lista_v1';
+let lista=[];
+try{lista=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){lista=[]}
+function guarda(){localStorage.setItem(KEY,JSON.stringify(lista));pintaBarra()}
 function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function enLista(id){return lista.indexOf(id)>=0}
+function pintaBarra(){
+  document.getElementById('btnLista').textContent='Mi lista ('+lista.length+')';
+  document.getElementById('resumen').textContent=lista.length?('Mi lista: '+lista.length+' título(s)'):'Mi lista vacía';
+}
+function mas(id,ev){ev.stopPropagation();const i=lista.indexOf(id);if(i>=0)lista.splice(i,1);else lista.push(id);guarda();pinta();}
 function pinta(){
   const f=document.getElementById('q').value.toLowerCase();
   const g=document.getElementById('g');
-  const lista=datos.filter(x=>(x.titulo||'').toLowerCase().includes(f));
-  if(!lista.length){g.innerHTML='<div class="empty">Sin resultados</div>';return}
-  g.innerHTML=lista.map(x=>{
+  const l=datos.filter(x=>(x.titulo||'').toLowerCase().includes(f));
+  if(!l.length){g.innerHTML='<div class="empty">Sin resultados</div>';return}
+  g.innerHTML=l.map(x=>{
     const meta=[x.anio||'',x.temporada?('T'+x.temporada):(x.genero||'')].filter(Boolean).join(' · ');
     const img=x.portada_url?('<img loading="lazy" src="'+x.portada_url+'">'):'<div class="ph">SIN PORTADA</div>';
-    return '<div class="card" onclick="abrir('+Number(x.id)+')">'+img+'<div class="t">'+esc(x.titulo||'')+'</div><div class="m">'+esc(meta)+'</div></div>';
+    const on=enLista(x.id)?' on':'';
+    return '<div class="card" onclick="abrir('+Number(x.id)+')">'+img+'<button class="plus'+on+'" onclick="mas('+Number(x.id)+',event)">'+(enLista(x.id)?'✓':'+')+'</button><div class="t">'+esc(x.titulo||'')+'</div><div class="m">'+esc(meta)+'</div></div>';
   }).join('');
 }
-function cerrar(){document.getElementById('lista').style.display='none'}
+function cerrar(id){document.getElementById(id).style.display='none'}
 async function abrir(id){
   const caja=document.getElementById('lista');
   caja.style.display='block';
-  caja.innerHTML='<div class="cab"><b>Cargando...</b><button onclick="cerrar()">Cerrar</button></div>';
+  caja.innerHTML='<div class="cab"><b>Cargando...</b><button onclick="cerrar(\'lista\')">Cerrar</button></div>';
   try{
     const r=await fetch('capitulos/'+id,{cache:'no-store'});
     const j=await r.json();
-    if(!j.items||!j.items.length){caja.innerHTML='<div class="cab"><b>'+esc(j.titulo||'')+'</b><button onclick="cerrar()">Cerrar</button></div><div class="vacio">Sin archivos para descargar.</div>';return;}
-    let h='<div class="cab"><b>'+esc(j.titulo||'')+'</b><button onclick="cerrar()">Cerrar</button></div><div class="items">';
+    let h='<div class="cab"><b>'+esc(j.titulo||'')+'</b><button onclick="cerrar(\'lista\')">Cerrar</button></div>';
+    if(!j.items||!j.items.length){h+='<div class="vacio">Sin archivos para descargar.</div>';caja.innerHTML=h;return;}
+    h+='<div class="items">';
     j.items.forEach(function(c){
-      const url='descargar/'+id+'/'+encodeURIComponent(c.rel);
-      h+='<a class="dl" href="'+url+'" download><span>'+esc(c.titulo)+'</span><em>'+Math.round((c.peso||0)/1048576)+' MB</em></a>';
+      h+='<a class="dl" href="descargar/'+id+'/'+encodeURIComponent(c.rel)+'" download><span>'+esc(c.titulo)+'</span><em>'+Math.round((c.peso||0)/1048576)+' MB</em></a>';
     });
     h+='</div>';
     caja.innerHTML=h;
-  }catch(e){caja.innerHTML='<div class="cab"><b>Error al cargar</b><button onclick="cerrar()">Cerrar</button></div>';}
+  }catch(e){caja.innerHTML='<div class="cab"><b>Error al cargar</b><button onclick="cerrar(\'lista\')">Cerrar</button></div>';}
 }
-fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pinta()}).catch(()=>{
+function verCarrito(){
+  const c=document.getElementById('carrito');
+  c.style.display='block';
+  if(!lista.length){
+    c.innerHTML='<div class="cab"><b>Mi lista</b><button onclick="cerrar(\'carrito\')">Cerrar</button></div><div class="vacio">Todavía no has añadido títulos. Toca el + en las portadas.</div>';
+    return;
+  }
+  let h='<div class="cab"><b>Mi lista ('+lista.length+')</b><button onclick="cerrar(\'carrito\')">Cerrar</button></div><div class="form">';
+  h+='<input id="u" placeholder="Tu nombre" value="" />';
+  h+='<select id="cap"><option value="4">USB 4 GB</option><option value="8">USB 8 GB</option><option value="16">USB 16 GB</option><option value="32" selected>USB 32 GB</option><option value="64">USB 64 GB</option><option value="128">USB 128 GB</option><option value="256">USB 256 GB</option></select>';
+  h+='<button onclick="enviar()">Enviar pedido a la PC</button>';
+  h+='<div class="vacio" id="msj"></div></div>';
+  c.innerHTML=h;
+}
+async function enviar(){
+  const u=(document.getElementById('u').value||'').trim();
+  const cap=parseInt(document.getElementById('cap').value||'32',10);
+  const msj=document.getElementById('msj');
+  if(!u){msj.textContent='Escribe tu nombre.';return;}
+  msj.textContent='Enviando...';
+  try{
+    const r=await fetch('orden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({usuario:u,capacidad:cap,ids:lista})});
+    const j=await r.json();
+    if(j&&j.ok){
+      const idped=j.id;
+      document.getElementById('carrito').innerHTML='<div class="cab"><b>Pedido enviado</b><button onclick="cerrar(\'carrito\')">Cerrar</button></div><div class="form"><div class="vacio">La PC ya recibió tu lista. Para descargar los archivos a tu teléfono abre el enlace:</div><a class="dl" href="pedido/'+idped+'"><span>Descargar mis archivos (WiFi)</span><em>→</em></a></div>';
+    }else{msj.textContent='No se pudo enviar el pedido.';}
+  }catch(e){msj.textContent='Sin conexión con la PC.';}
+}
+fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pintaBarra();pinta()}).catch(()=>{
   document.getElementById('g').innerHTML='<div class="empty">No se pudo cargar el catálogo</div>';
 });
 document.getElementById('q').addEventListener('input',pinta);
+document.getElementById('btnLista').addEventListener('click',verCarrito);
+pintaBarra();
 </script></body></html>"#;
 
 pub struct ServidorMovil {
@@ -255,6 +308,26 @@ fn pct_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        let c = *b as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn tipo_archivo(nombre: &str) -> &'static str {
@@ -555,6 +628,99 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                 .to_string();
                 return responder(&mut stream, "200 OK", "application/json; charset=utf-8", cuerpo.as_bytes())
                     .map_err(Into::into);
+            }
+        }
+        return responder(&mut stream, "404 Not Found", "text/plain", b"no")
+            .map_err(Into::into);
+    }
+    if let Some(rest) = rel.strip_prefix("pedido_archivo/") {
+        let mut partes = rest.splitn(3, '/');
+        let pid = partes.next().and_then(|x| x.parse::<i64>().ok());
+        let idx = partes.next().and_then(|x| x.parse::<usize>().ok());
+        let rel_enc = partes.next().unwrap_or("");
+        if let (Some(pid), Some(idx)) = (pid, idx) {
+            let db = Db::open(db_path)?;
+            if let Some(p) = db.pedidos()?.into_iter().find(|p| p.id == pid) {
+                if let Some(item) = p.items.get(idx) {
+                    let base = PathBuf::from(normalizar_ruta(&item.ruta));
+                    let archivo = if rel_enc.is_empty() {
+                        base.clone()
+                    } else {
+                        base.join(pct_decode(rel_enc))
+                    };
+                    let ok = if rel_enc.is_empty() {
+                        archivo.is_file()
+                    } else {
+                        std::fs::canonicalize(&base)
+                            .ok()
+                            .zip(std::fs::canonicalize(&archivo).ok())
+                            .map(|(b, a)| a.starts_with(&b))
+                            .unwrap_or(false)
+                    };
+                    if ok && archivo.is_file() {
+                        let nombre = archivo
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "archivo".into());
+                        let tipo = tipo_archivo(&nombre);
+                        return responder_archivo(&mut stream, &archivo, &nombre, tipo)
+                            .map_err(Into::into);
+                    }
+                }
+            }
+        }
+        return responder(&mut stream, "404 Not Found", "text/plain", b"no")
+            .map_err(Into::into);
+    }
+    if let Some(id_txt) = rel.strip_prefix("pedido/") {
+        if let Ok(pid) = id_txt.parse::<i64>() {
+            let db = Db::open(db_path)?;
+            if let Some(p) = db.pedidos()?.into_iter().find(|p| p.id == pid) {
+                let mut html = String::from(r#"<!doctype html><html lang=es><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Mis archivos</title><style>body{margin:0;background:#121216;color:#f2f2f5;font-family:system-ui,Segoe UI,Roboto,sans-serif;padding:14px}a{display:flex;justify-content:space-between;gap:10px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;padding:12px;margin:8px 0;color:#f2f2f5;text-decoration:none;font-size:14px}em{font-style:normal;color:#9a9aab;font-size:12px}h2{font-size:19px}.h{color:#9a9aab;font-size:13px;margin-top:16px}</style></head><body>"#);
+                html.push_str(&format!(
+                    r#"<h2>Mis archivos · Pedido #{}</h2><div class="h">Para {} · toca cada archivo para descargarlo</div>"#,
+                    p.id,
+                    html_escape(&p.usuario)
+                ));
+                for (idx, it) in p.items.iter().enumerate() {
+                    let base = PathBuf::from(normalizar_ruta(&it.ruta));
+                    if base.is_file() {
+                        let nombre = base
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| it.titulo.clone());
+                        html.push_str(&format!(
+                            r#"<a href="pedido_archivo/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
+                            p.id,
+                            idx,
+                            html_escape(&nombre),
+                            it.peso / 1_048_576
+                        ));
+                    } else if base.is_dir() {
+                        html.push_str(&format!(
+                            r#"<div class="h">{}</div>"#,
+                            html_escape(&it.titulo)
+                        ));
+                        for (rel, titulo, peso) in listar_capitulos(&base.display().to_string()) {
+                            html.push_str(&format!(
+                                r#"<a href="pedido_archivo/{}/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
+                                p.id,
+                                idx,
+                                pct_encode(&rel),
+                                html_escape(&titulo),
+                                peso / 1_048_576
+                            ));
+                        }
+                    }
+                }
+                html.push_str("</body></html>");
+                return responder(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                )
+                .map_err(Into::into);
             }
         }
         return responder(&mut stream, "404 Not Found", "text/plain", b"no")

@@ -1566,6 +1566,17 @@ fun Ajustes(
                 Spacer(Modifier.height(6.dp))
                 Text(msgUpd, fontSize = 11.sp, color = Tenue)
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (servidor.isNotBlank()) {
+                        ctxUpd.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(servidor)))
+                    } else {
+                        msgUpd = "Configura primero la dirección del servidor."
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Abrir catálogo web (descargar por WiFi)", color = Texto) }
             Spacer(Modifier.height(14.dp))
             Text("Dirección del servidor del catálogo", color = Tenue, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))

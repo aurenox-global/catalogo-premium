@@ -1202,6 +1202,8 @@ struct App {
     mostrar_duplicados: bool,
     update_info: Option<UpdateInfo>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<UpdateInfo, String>>>,
+    update_prog: Option<std::sync::Arc<Mutex<(u64, u64, bool)>>>,
+    update_version_txt: String,
     update_auto: bool,
     update_disponible: bool,
     clic_pendiente: Option<(i64, std::time::Instant)>,
@@ -1867,6 +1869,8 @@ impl App {
             mostrar_duplicados: false,
             update_info: None,
             update_rx: Some(upd_rx),
+            update_prog: None,
+            update_version_txt: String::new(),
             update_auto: true,
             update_disponible: false,
             clic_pendiente: None,
@@ -2305,6 +2309,14 @@ impl eframe::App for App {
                     .insert(id, (n, std::time::Instant::now()));
             }
             ctx.request_repaint();
+        }
+        if self
+            .update_prog
+            .as_ref()
+            .and_then(|p| p.lock().ok().map(|e| e.2))
+            .unwrap_or(false)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         if let Some(rx) = self.update_rx.take() {
             match rx.try_recv() {
@@ -5295,7 +5307,10 @@ impl App {
                 });
             });
         if actualizar {
-            descargar_ejecutar_actualizacion(&info.setup_url);
+            let prog = std::sync::Arc::new(Mutex::new((0u64, 0u64, true)));
+            self.update_prog = Some(prog.clone());
+            self.update_version_txt = info.version.clone();
+            descargar_ejecutar_actualizacion(&info.setup_url, prog);
             self.update_info = None;
             self.estado = "Descargando actualización…".into();
         } else if cerrar {
@@ -13772,18 +13787,62 @@ capitulos={}
                                     .color(p.tenue),
                                 );
                                 ui.add_space(6.0);
-                                if boton_sec(ui, "Buscar actualización").clicked() {
-                                    let (tx, rx) = std::sync::mpsc::channel();
-                                    self.update_rx = Some(rx);
-                                    self.update_auto = false;
-                                    std::thread::spawn(move || {
-                                        let _ = tx.send(buscar_actualizacion());
-                                    });
-                                    self.estado = "Buscando actualización…".into();
-                                }
-                                ui.add_space(6.0);
-                                if boton_sec(ui, "Abrir web").clicked() {
-                                    abrir_url("https://aurenox-global.github.io/catalogo-premium/");
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "Buscar actualización").clicked() {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        self.update_rx = Some(rx);
+                                        self.update_auto = false;
+                                        std::thread::spawn(move || {
+                                            let _ = tx.send(buscar_actualizacion());
+                                        });
+                                        self.estado = "Buscando actualización…".into();
+                                    }
+                                    ui.add_space(6.0);
+                                    if boton_sec(ui, "Abrir web").clicked() {
+                                        abrir_url("https://aurenox-global.github.io/catalogo-premium/");
+                                    }
+                                });
+                                if let Some(prog) = &self.update_prog {
+                                    let (h, t, act) = *prog.lock().unwrap();
+                                    ui.add_space(6.0);
+                                    if act {
+                                        let frac = if t > 0 {
+                                            (h as f32 / t as f32).clamp(0.0, 1.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        ui.add(
+                                            egui::ProgressBar::new(frac)
+                                                .desired_height(18.0)
+                                                .text(if t > 0 {
+                                                    format!(
+                                                        "Descargando v{}… {:.0}%",
+                                                        self.update_version_txt, frac * 100.0
+                                                    )
+                                                } else {
+                                                    "Descargando actualización…".to_string()
+                                                }),
+                                        );
+                                        if t > 0 {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} de {}",
+                                                    fmt_bytes(h),
+                                                    fmt_bytes(t)
+                                                ))
+                                                .size(10.0)
+                                                .color(p.tenue),
+                                            );
+                                        }
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Descarga terminada. Abriendo el instalador…",
+                                            )
+                                            .size(10.5)
+                                            .color(p.texto),
+                                        );
+                                    }
                                 }
                             });
                             ui.add_space(12.0);
@@ -17686,17 +17745,55 @@ fn buscar_actualizacion() -> Result<UpdateInfo, String> {
     })
 }
 
-fn descargar_ejecutar_actualizacion(url: &str) {
+fn descargar_ejecutar_actualizacion(
+    url: &str,
+    progreso: std::sync::Arc<Mutex<(u64, u64, bool)>>,
+) {
     let url = url.to_string();
     std::thread::spawn(move || {
         let destino = std::env::temp_dir().join("Catalogo_Premium_Actualizacion.exe");
         let ruta = destino.display().to_string();
-        let ok = catalogo_core::proc::comando("curl")
+        let _ = std::fs::remove_file(&destino);
+        let mut total: u64 = 0;
+        if let Ok(out) = catalogo_core::proc::comando("curl")
+            .args(["-sIL", "--max-time", "20", &url])
+            .output()
+        {
+            for l in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                    if let Ok(n) = v.trim().parse::<u64>() {
+                        total = n;
+                    }
+                }
+            }
+        }
+        if let Ok(mut p) = progreso.lock() {
+            *p = (0, total, true);
+        }
+        let ok = match catalogo_core::proc::comando("curl")
             .args(["-sL", "--max-time", "600", "-o", &ruta, &url])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
+            .spawn()
+        {
+            Ok(mut hijo) => {
+                loop {
+                    let hecho = std::fs::metadata(&destino).map(|m| m.len()).unwrap_or(0);
+                    if let Ok(mut p) = progreso.lock() {
+                        *p = (hecho, total, true);
+                    }
+                    match hijo.try_wait() {
+                        Ok(Some(st)) => break st.success(),
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(250)),
+                        Err(_) => break false,
+                    }
+                }
+            }
+            Err(_) => false,
+        };
+        let size = std::fs::metadata(&destino).map(|m| m.len()).unwrap_or(0);
+        if let Ok(mut p) = progreso.lock() {
+            *p = (size, total.max(size), false);
+        }
+        if ok && size > 100_000 {
             let _ = catalogo_core::proc::comando(&ruta).spawn();
         }
     });
