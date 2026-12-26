@@ -7044,6 +7044,7 @@ capitulos={}
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new("Descargar este pedido en el teléfono").strong().color(t_texto()));
                                         ui.label(egui::RichText::new("Escanea el QR con la cámara del iPhone o Android, abre el enlace y toca cada archivo. Se guarda en Archivos.").size(10.0).color(t_tenue()));
+                                        ui.label(egui::RichText::new("La descarga solo se habilita cuando el pedido está En camino, Copiado o Entregado.").size(10.0).color(paleta(tema_actual()).aviso));
                                         ui.label(egui::RichText::new(&url).size(9.5).color(t_tenue()));
                                         if ui.small_button("Copiar enlace").clicked() {
                                             ui.ctx().copy_text(url.clone());

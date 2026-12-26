@@ -99,9 +99,9 @@ async function abrir(id){
     if(!j.items||!j.items.length){h+='<div class="vacio">Sin archivos para descargar.</div>';caja.innerHTML=h;return;}
     h+='<div class="items">';
     j.items.forEach(function(c){
-      h+='<a class="dl" href="descargar/'+id+'/'+encodeURIComponent(c.rel)+'" download><span>'+esc(c.titulo)+'</span><em>'+Math.round((c.peso||0)/1048576)+' MB</em></a>';
+      h+='<div class="dl"><span>'+esc(c.titulo)+'</span><em>'+Math.round((c.peso||0)/1048576)+' MB</em></div>';
     });
-    h+='</div>';
+    h+='<div class="vacio">Para descargar: toca + en la portada, arma Mi lista y envia el pedido. El vendedor debe autorizarlo.</div></div>';
     caja.innerHTML=h;
   }catch(e){caja.innerHTML='<div class="cab"><b>Error al cargar</b><button onclick="cerrar(\'lista\')">Cerrar</button></div>';}
 }
@@ -654,6 +654,15 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
         if let (Some(pid), Some(idx)) = (pid, idx) {
             let db = Db::open(db_path)?;
             if let Some(p) = db.pedidos()?.into_iter().find(|p| p.id == pid) {
+                if p.estado == "pendiente" {
+                    return responder(
+                        &mut stream,
+                        "403 Forbidden",
+                        "text/plain; charset=utf-8",
+                        "Pedido pendiente de autorizacion del vendedor.".as_bytes(),
+                    )
+                    .map_err(Into::into);
+                }
                 if let Some(item) = p.items.get(idx) {
                     let base = PathBuf::from(normalizar_ruta(&item.ruta));
                     let archivo = if rel_enc.is_empty() {
@@ -695,6 +704,12 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                     p.id,
                     html_escape(&p.usuario)
                 ));
+                if p.estado == "pendiente" {
+                    html.push_str(r#"<meta http-equiv="refresh" content="10"><div style="margin-top:18px;padding:14px;border:1px solid #2c2c38;border-radius:12px">El pedido esta <b>pendiente de autorizacion del vendedor</b>. La pagina se actualiza sola; cuando lo autorice apareceran los archivos.</div>"#);
+                    html.push_str("</body></html>");
+                    return responder(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes())
+                        .map_err(Into::into);
+                }
                 for (idx, it) in p.items.iter().enumerate() {
                     let base = PathBuf::from(normalizar_ruta(&it.ruta));
                     if base.is_file() {
@@ -739,33 +754,15 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
         return responder(&mut stream, "404 Not Found", "text/plain", b"no")
             .map_err(Into::into);
     }
-    if let Some(rest) = rel.strip_prefix("descargar/") {
-        if let Some((id_txt, rel_enc)) = rest.split_once('/') {
-            if let Ok(id) = id_txt.parse::<i64>() {
-                let db = Db::open(db_path)?;
-                if let Some(item) = db.media()?.into_iter().find(|m| m.id == id) {
-                    let base = PathBuf::from(normalizar_ruta(&item.ruta));
-                    let rel_dec = pct_decode(rel_enc);
-                    let archivo = base.join(rel_dec.trim_start_matches(['/', '\\']));
-                    let ok_base = std::fs::canonicalize(&base)
-                        .ok()
-                        .zip(std::fs::canonicalize(&archivo).ok())
-                        .map(|(b, a)| a.starts_with(&b))
-                        .unwrap_or(false);
-                    if ok_base && archivo.is_file() {
-                        let nombre = archivo
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "archivo".into());
-                        let tipo = tipo_archivo(&nombre);
-                        return responder_archivo(&mut stream, &archivo, &nombre, tipo)
-                            .map_err(Into::into);
-                    }
-                }
-            }
-        }
-        return responder(&mut stream, "404 Not Found", "text/plain", b"no")
-            .map_err(Into::into);
+    if rel.starts_with("descargar/") {
+        // La descarga directa sin pedido autorizado no se permite.
+        return responder(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            "Descarga no autorizada. Anade el titulo a Mi lista, envia el pedido y espera la autorizacion del vendedor.".as_bytes(),
+        )
+        .map_err(Into::into);
     }
     if let Some(id_txt) = rel.strip_prefix("p/") {
         if let Ok(id) = id_txt.parse::<i64>() {
