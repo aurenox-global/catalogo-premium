@@ -478,11 +478,11 @@ dependencies = [
 
 [[package]]
 name = "catalogo-burbuja"
-version = "0.3.141"
+version = "0.3.142"
 
 [[package]]
 name = "catalogo-core"
-version = "0.3.141"
+version = "0.3.142"
 dependencies = [
  "anyhow",
  "base64",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "catalogo-desktop"
-version = "0.3.141"
+version = "0.3.142"
 dependencies = [
  "anyhow",
  "base64",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "licencia"
-version = "0.3.141"
+version = "0.3.142"
 dependencies = [
  "anyhow",
  "base64",

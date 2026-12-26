@@ -206,13 +206,18 @@ fn buscar(
                 let dir_item = {
                     let p = PathBuf::from(&it.ruta);
                     if p.is_dir() {
-                        Some(p)
+                        Some((p, None))
                     } else {
-                        p.parent().map(|x| x.to_path_buf())
+                        p.parent().map(|x| {
+                            (
+                                x.to_path_buf(),
+                                p.file_stem().map(|n| n.to_string_lossy().to_string()),
+                            )
+                        })
                     }
                 };
                 if let Some(ruta) =
-                    descargar_portada(&url, it.id, carpeta, dir_item.as_deref())
+                    descargar_portada(&url, it.id, carpeta, dir_item.as_ref())
                 {
                     imagen = Some(ruta);
                 }
@@ -232,6 +237,59 @@ fn consulta_portada(titulo: &str, anio: Option<i32>) -> String {
 
 /// Último recurso sin clave ni API: sugerencias de IMDb (la misma consulta
 /// que usa su web). Devuelve la imagen del primer resultado que coincide.
+/// Lista de posibles portadas desde IMDb (varias) y Bing como respaldo.
+pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let url = format!(
+        "https://v3.sg.media-imdb.com/suggestion/x/{}.json?includeVideos=0",
+        enc(titulo)
+    );
+    if let Some(texto) = leer(&url) {
+        if let Ok(v) = serde_json::from_str::<Value>(&texto) {
+            if let Some(lista) = v["d"].as_array() {
+                for r in lista {
+                    if out.len() >= 8 {
+                        break;
+                    }
+                    if let Some(img) = r["i"]["imageUrl"].as_str() {
+                        if url_http(img) && !out.iter().any(|x| x == img) {
+                            out.push(img.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.len() < 2 {
+        if let Some(u) = bing_portada(titulo, anio) {
+            if !out.iter().any(|x| x == &u) {
+                out.push(u);
+            }
+        }
+    }
+    out
+}
+
+/// Descarga una portada candidata a la carpeta temporal y devuelve la ruta.
+pub fn descargar_candidata(url: &str, indice: usize) -> Option<String> {
+    let bytes = http(url)?;
+    if bytes.len() < 800 || bytes.len() > 12_000_000 {
+        return None;
+    }
+    let ext = if bytes.len() > 12 && &bytes[..4] == b"\x89PNG" {
+        "png"
+    } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "jpg"
+    };
+    let dir = std::env::temp_dir().join("CatalogoPortadasCand");
+    std::fs::create_dir_all(&dir).ok()?;
+    let ruta = dir.join(format!("cand_{}_{}.{}", std::process::id(), indice, ext));
+    std::fs::write(&ruta, &bytes).ok()?;
+    Some(ruta.display().to_string())
+}
+
 fn imdb_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
     let url = format!(
         "https://v3.sg.media-imdb.com/suggestion/x/{}.json?includeVideos=0",
@@ -531,7 +589,7 @@ fn descargar_portada(
     url: &str,
     id: i64,
     carpeta: &Path,
-    dir_item: Option<&Path>,
+    dir_item: Option<&(PathBuf, Option<String>)>,
 ) -> Option<String> {
     let bytes = http(url)?;
     if bytes.len() < 800 || bytes.len() > 8_000_000 {
@@ -546,8 +604,26 @@ fn descargar_portada(
     };
     // Primero se guarda dentro de la carpeta del titulo, como una portada
     // mas; si esa carpeta no existe, en la cache portadas_web.
-    if let Some(d) = dir_item.filter(|d| d.is_dir()) {
-        let ruta = d.join(format!("portada_catalogo.{}", ext));
+    if let Some((d, base_archivo)) = dir_item.filter(|(d, _)| d.is_dir()) {
+        // Si el titulo es un archivo suelto, la portada lleva su mismo
+        // nombre para que no se mezclen con otros de la misma carpeta.
+        let nombre = match base_archivo {
+            Some(base) if !base.trim().is_empty() => {
+                let limpio: String = base
+                    .chars()
+                    .map(|c| {
+                        if c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+                            '_'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                format!("{}.{}", limpio, ext)
+            }
+            _ => format!("portada_catalogo.{}", ext),
+        };
+        let ruta = d.join(nombre);
         if std::fs::write(&ruta, &bytes).is_ok() {
             return Some(ruta.display().to_string());
         }

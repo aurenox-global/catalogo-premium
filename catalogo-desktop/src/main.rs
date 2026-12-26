@@ -1118,6 +1118,12 @@ struct App {
     mostrar_panel: bool,
     estilo_barra: String,
     descuento: String,
+    mostrar_portadas: bool,
+    portadas_item: Option<i64>,
+    portadas_cands: Vec<String>,
+    portadas_cargando: bool,
+    portadas_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    portadas_msg: String,
     mostrar_actualizador: bool,
     upd_disco: String,
     upd_destino: String,
@@ -1766,6 +1772,12 @@ impl App {
             mostrar_panel: false,
             estilo_barra,
             descuento: String::new(),
+            mostrar_portadas: false,
+            portadas_item: None,
+            portadas_cands: Vec::new(),
+            portadas_cargando: false,
+            portadas_rx: None,
+            portadas_msg: String::new(),
             mostrar_actualizador: false,
             upd_disco,
             upd_destino,
@@ -2860,6 +2872,9 @@ impl eframe::App for App {
                             if let Some(img) = &c.imagen {
                                 it.imagen = Some(img.clone());
                                 imagenes.push(img.clone());
+                                if let Some(db) = &self.db {
+                                    let _ = db.set_imagen(c.id, img);
+                                }
                             }
                             actualizado = Some(it.clone());
                         }
@@ -4003,6 +4018,9 @@ impl eframe::App for App {
         if self.mostrar_actualizador {
             self.ventana_actualizador(ctx);
         }
+        if self.mostrar_portadas {
+            self.ventana_portadas(ctx);
+        }
         if self.mostrar_equipo {
             self.ventana_equipo(ctx);
         }
@@ -4186,50 +4204,13 @@ impl App {
                         }
                     }
                     if pill(ui, "🖼 Cambiar portada…", false)
-                        .on_hover_text("Elegir otra imagen de portada para este título")
+                        .on_hover_text("Elegir otra imagen de portada: del equipo o de internet")
                         .clicked()
                     {
-                        if let Some(img) = rfd::FileDialog::new()
-                            .add_filter("Imagen", &["jpg", "jpeg", "png", "webp", "bmp"])
-                            .pick_file()
-                        {
-                            let ext = img
-                                .extension()
-                                .map(|x| x.to_string_lossy().to_string())
-                                .unwrap_or_else(|| "jpg".into());
-                            let dir = {
-                                let rp = PathBuf::from(&item.ruta);
-                                if rp.is_dir() {
-                                    rp
-                                } else {
-                                    rp.parent().map(|x| x.to_path_buf()).unwrap_or_default()
-                                }
-                            };
-                            if !dir.is_dir() {
-                                self.estado = "La carpeta del título no existe.".into();
-                            } else {
-                                let dest = dir.join(format!("portada_custom.{}", ext));
-                                match std::fs::copy(&img, &dest) {
-                                    Ok(_) => {
-                                        let txt = dest.display().to_string();
-                                        if let Some(db) = &self.db {
-                                            let _ = db.set_imagen(item.id, &txt);
-                                        }
-                                        if let Some(x) = self.items.iter_mut().find(|x| x.id == item.id) {
-                                            x.imagen = Some(txt.clone());
-                                        }
-                                        if let Some(v) = self.visor.as_mut() {
-                                            v.imagen = Some(txt.clone());
-                                        }
-                                        self.portadas.solicitar(&txt);
-                                        self.estado = "Portada cambiada.".into();
-                                    }
-                                    Err(e) => {
-                                        self.estado = format!("No se pudo guardar la portada: {}", e);
-                                    }
-                                }
-                            }
-                        }
+                        self.portadas_item = Some(item.id);
+                        self.portadas_cands.clear();
+                        self.portadas_msg.clear();
+                        self.mostrar_portadas = true;
                     }
                     if pill(ui, "Renombrar carpeta…", false).clicked() {
                         let ruta = PathBuf::from(&item.ruta);
@@ -10742,6 +10723,193 @@ capitulos={}
                 }
             });
         self.mostrar_actualizador = abierta;
+    }
+
+    fn aplicar_portada(&mut self, item_id: i64, origen: &Path) {
+        let Some(item) = self.items.iter().find(|x| x.id == item_id).cloned() else {
+            return;
+        };
+        let p = PathBuf::from(&item.ruta);
+        let (dir, es_archivo) = if p.is_dir() {
+            (p.clone(), false)
+        } else {
+            (
+                p.parent().map(|x| x.to_path_buf()).unwrap_or_default(),
+                true,
+            )
+        };
+        if !dir.is_dir() {
+            self.portadas_msg = "La carpeta del título no existe.".into();
+            return;
+        }
+        let ext = origen
+            .extension()
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_else(|| "jpg".into());
+        let nombre = if es_archivo {
+            let base = p
+                .file_stem()
+                .map(|n| limpiar_nombre(&n.to_string_lossy()))
+                .unwrap_or_else(|| format!("portada_{}", item_id));
+            format!("{}.{}", base, ext)
+        } else {
+            format!("portada_custom.{}", ext)
+        };
+        let dest = dir.join(nombre);
+        match std::fs::copy(origen, &dest) {
+            Ok(_) => {
+                let txt = dest.display().to_string();
+                if let Some(db) = &self.db {
+                    let _ = db.set_imagen(item_id, &txt);
+                }
+                if let Some(x) = self.items.iter_mut().find(|x| x.id == item_id) {
+                    x.imagen = Some(txt.clone());
+                }
+                if let Some(v) = self.visor.as_mut() {
+                    if v.id == item_id {
+                        v.imagen = Some(txt.clone());
+                    }
+                }
+                self.portadas.solicitar(&txt);
+                self.estado = "Portada cambiada.".into();
+                self.mostrar_portadas = false;
+            }
+            Err(e) => {
+                self.portadas_msg = format!("No se pudo guardar la portada: {}", e);
+            }
+        }
+    }
+
+    fn ventana_portadas(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_portadas;
+        if let Some(rx) = self.portadas_rx.take() {
+            match rx.try_recv() {
+                Ok(lista) => {
+                    self.portadas_cargando = false;
+                    self.portadas_cands = lista;
+                    if self.portadas_cands.is_empty() {
+                        self.portadas_msg = "No se encontraron portadas en internet.".into();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.portadas_rx = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.portadas_cargando = false;
+                }
+            }
+        }
+        let item = self
+            .portadas_item
+            .and_then(|id| self.items.iter().find(|x| x.id == id).cloned());
+        let Some(item) = item else {
+            self.mostrar_portadas = false;
+            return;
+        };
+        let mut elegido: Option<PathBuf> = None;
+        let mut buscar = false;
+        egui::Window::new("Cambiar portada")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(&item.titulo)
+                        .strong()
+                        .size(14.0)
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new("Elige una imagen del equipo o busca varias portadas en internet.")
+                        .size(10.5)
+                        .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "📁 Del equipo…").clicked() {
+                        if let Some(img) = rfd::FileDialog::new()
+                            .add_filter("Imagen", &["jpg", "jpeg", "png", "webp", "bmp"])
+                            .pick_file()
+                        {
+                            elegido = Some(img);
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(
+                            !self.portadas_cargando,
+                            egui::Button::new(if self.portadas_cargando {
+                                "Buscando…"
+                            } else {
+                                "🌐 Buscar en internet"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        buscar = true;
+                    }
+                });
+                if !self.portadas_msg.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.portadas_msg)
+                            .size(10.5)
+                            .color(p.aviso),
+                    );
+                }
+                if !self.portadas_cands.is_empty() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("Toca una portada para usarla:")
+                            .size(10.5)
+                            .color(p.tenue),
+                    );
+                    ui.add_space(4.0);
+                    let cands = self.portadas_cands.clone();
+                    egui::ScrollArea::vertical()
+                        .id_salt("portadas_cands")
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for c in &cands {
+                                    let uri = format!("file://{}", c.replace('\\', "/"));
+                                    let resp = ui.add(
+                                        egui::Image::new(uri)
+                                            .fit_to_exact_size(egui::vec2(104.0, 150.0))
+                                            .corner_radius(8.0)
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    if resp.clicked() {
+                                        elegido = Some(PathBuf::from(c));
+                                    }
+                                }
+                            });
+                        });
+                }
+            });
+        if buscar {
+            self.portadas_cargando = true;
+            self.portadas_msg.clear();
+            let titulo = item.titulo.clone();
+            let anio = item.anio;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.portadas_rx = Some(rx);
+            std::thread::spawn(move || {
+                let urls = enriquecer::candidatos_portada(&titulo, anio);
+                let mut rutas = Vec::new();
+                for (i, u) in urls.iter().enumerate() {
+                    if let Some(r) = enriquecer::descargar_candidata(u, i) {
+                        rutas.push(r);
+                    }
+                }
+                let _ = tx.send(rutas);
+            });
+        }
+        if let Some(img) = elegido {
+            self.aplicar_portada(item.id, &img);
+        }
+        self.mostrar_portadas = abierta;
     }
 
     fn ventana_renombrar_auto(&mut self, ctx: &egui::Context) {
