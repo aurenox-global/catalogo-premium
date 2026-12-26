@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/catalogo-core", "licencia", "catalogo-desktop", "catalogo-burbuja"]
 
 [workspace.package]
-version = "0.3.143"
+version = "0.3.144"
 edition = "2021"
 license = "proprietary"
 

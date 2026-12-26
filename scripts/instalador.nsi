@@ -3,14 +3,14 @@
 !include "x64.nsh"
 
 !define APPNAME "Catálogo Premium"
-!define APPVER "0.3.143"
+!define APPVER "0.3.144"
 !define APPEXE "Catalogo.exe"
 !define APPEXE32 "Catalogo32.exe"
 !define PUBLISHER "Aurenox LLC"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CatalogoPremium"
 
 Name "${APPNAME} ${APPVER}"
-OutFile "..\dist\Catalogo_Premium_${APPVER}_setup.exe"
+OutFile "..\dist\Catalogo_${APPVER}_setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Catalogo Premium"
 InstallDirRegKey HKCU "Software\CatalogoPremium" "InstallDir"
 RequestExecutionLevel user
@@ -41,10 +41,13 @@ Section "Instalar ${APPNAME}" SecMain
   nsExec::ExecToLog 'taskkill /F /IM Catalogo32.exe'
   nsExec::ExecToLog 'taskkill /F /IM CatalogoBurbuja.exe'
   nsExec::ExecToLog 'taskkill /F /IM CatalogoBurbuja32.exe'
-  File "..\dist\Catalogo.exe"
-  File "..\dist\Catalogo.sig"
-  File "..\dist\Catalogo32.exe"
-  File "..\dist\Catalogo32.sig"
+  ; Los ejecutables compilados llevan la version en el nombre
+  ; (Catalogo_0.3.144.exe); dentro de la carpeta se instalan con el nombre
+  ; fijo que usan accesos directos, actualizador y sello.
+  File "/oname=${APPEXE}" "..\dist\Catalogo_${APPVER}.exe"
+  File "/oname=Catalogo.sig" "..\dist\Catalogo_${APPVER}.sig"
+  File "/oname=${APPEXE32}" "..\dist\Catalogo32_${APPVER}.exe"
+  File "/oname=Catalogo32.sig" "..\dist\Catalogo32_${APPVER}.sig"
   File "..\dist\CatalogoBurbuja.exe"
   File "..\dist\CatalogoBurbuja32.exe"
   File "..\dist\LEEME.txt"

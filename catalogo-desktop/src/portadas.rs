@@ -7,12 +7,19 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// Ancho al que se guardan las miniaturas. Las tarjetas nunca miden más.
 const ANCHO_MINI: u32 = 240;
 const ANCHO_MINI_LIGERO: u32 = 180;
 const LIMITE: usize = 260;
 const LIMITE_LIGERO: usize = 140;
+
+/// Caché en disco de miniaturas ya reducidas (JPEG ligero). Evita decodificar
+/// el póster grande en cada pasada y mantiene el uso de disco acotado.
+const CACHE_DISCO_LIMITE: u64 = 96 * 1024 * 1024;
+const CACHE_DISCO_OBJETIVO: u64 = 80 * 1024 * 1024;
+const CALIDAD_JPEG: u8 = 80;
 
 /// Equipos de bajos recursos: pocos núcleos o build de 32 bits.
 /// Reducimos hilos, tamaño de portadas y memoria de la caché.
@@ -82,23 +89,45 @@ pub struct Portadas {
     /// Pila compartida: lo último pedido (lo visible ahora) se procesa primero.
     cola: Arc<(Mutex<Vec<Peticion>>, Condvar)>,
     pendientes: usize,
+    /// Carpeta de miniaturas ya reducidas (JPEG). Si no se puede usar, se
+    /// trabaja solo en memoria como antes.
+    dir_cache: Option<std::path::PathBuf>,
+    /// Mientras el usuario se desplaza se frena el trabajo pesado: no se
+    /// encolan portadas nuevas y solo queda una decodificación en curso.
+    pausa: Arc<AtomicBool>,
+    activos: Arc<AtomicUsize>,
+    escritas: Arc<AtomicU32>,
 }
 
 impl Portadas {
-    pub fn nuevo() -> Self {
+    pub fn nuevo(dir_cache: std::path::PathBuf) -> Self {
         let (tx_res, rx) = channel::<(String, Option<egui::ColorImage>)>();
         let cola = Arc::new((Mutex::new(Vec::<Peticion>::new()), Condvar::new()));
+        let pausa = Arc::new(AtomicBool::new(false));
+        let activos = Arc::new(AtomicUsize::new(0));
+        let escritas = Arc::new(AtomicU32::new(0));
+        let dir_ok = std::fs::create_dir_all(&dir_cache).ok().and_then(|_| {
+            let prueba = dir_cache.join(".prueba");
+            let r = std::fs::write(&prueba, b"ok").ok()?;
+            let _ = std::fs::remove_file(&prueba);
+            let _ = r;
+            Some(dir_cache.clone())
+        });
         let nucleos = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2);
         let hilos = if modo_ligero() {
-            nucleos.clamp(1, 2)
+            nucleos.clamp(1, 1)
         } else {
             nucleos.clamp(2, 3)
         };
         for i in 0..hilos {
             let cola = cola.clone();
             let tx_res = tx_res.clone();
+            let pausa = pausa.clone();
+            let activos = activos.clone();
+            let escritas = escritas.clone();
+            let dir_ok = dir_ok.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("portada-{i}"))
                 .spawn(move || {
@@ -122,16 +151,25 @@ impl Portadas {
                                 };
                             }
                         };
+                        // Al desplazarse solo se permite una miniatura en curso:
+                        // se atiende lo visible sin acaparar CPU.
+                        while pausa.load(Ordering::Relaxed)
+                            && activos.load(Ordering::Relaxed) > 0
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(35));
+                        }
+                        activos.fetch_add(1, Ordering::Relaxed);
                         let (clave, img) = match peticion {
                             Peticion::Imagen(ruta) => {
-                                let img = miniatura(&ruta);
+                                let img = con_cache(&dir_ok, &ruta, &ruta, &escritas, || miniatura(&ruta));
                                 (ruta, img)
                             }
                             Peticion::Miniatura { clave, ruta } => {
-                                let img = miniatura_media(&ruta);
+                                let img = con_cache(&dir_ok, &ruta, &clave, &escritas, || miniatura_media(&ruta));
                                 (clave, img)
                             }
                         };
+                        activos.fetch_sub(1, Ordering::Relaxed);
                         if tx_res.send((clave, img)).is_err() {
                             break;
                         }
@@ -146,11 +184,27 @@ impl Portadas {
             rx,
             cola,
             pendientes: 0,
+            dir_cache: dir_ok,
+            pausa,
+            activos,
+            escritas,
         }
+    }
+
+    /// Frena las peticiones nuevas mientras la lista se está desplazando.
+    pub fn pausar(&self, v: bool) {
+        self.pausa.store(v, Ordering::Relaxed);
+    }
+
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
     }
 
     /// Pide una portada si no está ya en memoria o en cola.
     pub fn solicitar(&mut self, ruta: &str) {
+        if self.pausa.load(Ordering::Relaxed) {
+            return;
+        }
         if self.cache.contains_key(ruta) || self.pedidas.contains(ruta) || self.fallidas.contains(ruta) {
             return;
         }
@@ -172,6 +226,9 @@ impl Portadas {
     /// Pide la vista previa (miniatura del sistema) de un vídeo, canción o
     /// carpeta. `clave` debe ser única (p. ej. "vid:ruta").
     pub fn solicitar_miniatura(&mut self, clave: &str, ruta: &str) {
+        if self.pausa.load(Ordering::Relaxed) {
+            return;
+        }
         if self.cache.contains_key(clave) || self.pedidas.contains(clave) || self.fallidas.contains(clave) {
             return;
         }
@@ -194,9 +251,9 @@ impl Portadas {
     }
 
     /// Sube a la GPU las miniaturas que hayan terminado.
-    pub fn procesar(&mut self, ctx: &egui::Context) {
+    pub fn procesar(&mut self, ctx: &egui::Context, max_subidas: usize) {
         let mut subidas = 0usize;
-        while subidas < 6 {
+        while subidas < max_subidas.max(1) {
             let Ok((ruta, img)) = self.rx.try_recv() else {
                 break;
             };
@@ -246,6 +303,136 @@ impl Portadas {
     pub fn pendientes(&self) -> usize {
         self.pendientes
     }
+}
+
+/// Identifica una miniatura por ruta + fecha + tamaño: si el archivo cambia,
+/// se vuelve a generar.
+fn clave_disco(ruta: &str, clave: &str) -> Option<u64> {
+    let meta = std::fs::metadata(ruta).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut h: u64 = 1469598103934665603;
+    let mut mezcla = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(1099511628211);
+    };
+    for b in clave.bytes() {
+        mezcla(b as u64);
+    }
+    mezcla(mtime);
+    mezcla(meta.len());
+    mezcla(meta.is_dir() as u64);
+    Some(h)
+}
+
+fn leer_cache(archivo: &std::path::Path) -> Option<egui::ColorImage> {
+    let bytes = std::fs::read(archivo).ok()?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        rgba.as_raw(),
+    ))
+}
+
+fn escribir_cache(dir: &std::path::Path, clave: u64, img: &egui::ColorImage) -> bool {
+    let (w, h) = (img.size[0] as u32, img.size[1] as u32);
+    let mut rgb: Vec<u8> = Vec::with_capacity(img.pixels.len() * 3);
+    for c in &img.pixels {
+        rgb.push(c.r());
+        rgb.push(c.g());
+        rgb.push(c.b());
+    }
+    let Some(imagen) = image::RgbImage::from_raw(w, h, rgb) else {
+        return false;
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, CALIDAD_JPEG);
+    if enc.encode_image(&imagen).is_err() {
+        return false;
+    }
+    let destino = dir.join(format!("{clave:016x}.jpg"));
+    let tmp = dir.join(format!("{clave:016x}.tmp"));
+    if std::fs::write(&tmp, &buf).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp, &destino).is_ok() {
+        true
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        false
+    }
+}
+
+/// Recorta la caché en disco por fecha de uso si pasa del límite.
+fn podar_cache(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut lista: Vec<(u64, u64, std::path::PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for e in rd.flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_file() {
+            continue;
+        }
+        let ruta = e.path();
+        if ruta.extension().and_then(|x| x.to_str()) != Some("jpg") {
+            continue;
+        }
+        let mt = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        total += m.len();
+        lista.push((mt, m.len(), ruta));
+    }
+    if total <= CACHE_DISCO_LIMITE {
+        return;
+    }
+    lista.sort_by_key(|x| x.0);
+    for (_, len, ruta) in lista {
+        if total <= CACHE_DISCO_OBJETIVO {
+            break;
+        }
+        if std::fs::remove_file(&ruta).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+fn con_cache(
+    dir: &Option<std::path::PathBuf>,
+    ruta: &str,
+    clave: &str,
+    escritas: &AtomicU32,
+    original: impl FnOnce() -> Option<egui::ColorImage>,
+) -> Option<egui::ColorImage> {
+    let Some(d) = dir.as_ref() else {
+        return original();
+    };
+    let Some(k) = clave_disco(ruta, clave) else {
+        return original();
+    };
+    let archivo = d.join(format!("{k:016x}.jpg"));
+    if let Some(img) = leer_cache(&archivo) {
+        return Some(img);
+    }
+    let img = original()?;
+    if escribir_cache(d, k, &img) && escritas.fetch_add(1, Ordering::Relaxed) % 40 == 0 {
+        podar_cache(d);
+    }
+    Some(img)
 }
 
 fn miniatura(ruta: &str) -> Option<egui::ColorImage> {

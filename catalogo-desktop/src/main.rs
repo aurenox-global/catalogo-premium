@@ -977,6 +977,21 @@ struct GrupoDuplicado {
     imagenes: Vec<ImgDuplicada>,
 }
 
+/// Vista del catálogo ya calculada (lista filtrada, conteos y chips).
+#[derive(Default)]
+struct CacheVista {
+    firma: u64,
+    idx: Vec<usize>,
+    total_filtrado: usize,
+    n_nuevos_cat: usize,
+    generos: Vec<String>,
+    anios: Vec<i32>,
+    hay_sin_anio: bool,
+    opciones: Vec<(String, bool, Option<String>, bool, f32)>,
+    filas_chips: Vec<Vec<usize>>,
+    demo_ids: Vec<i64>,
+}
+
 struct App {
     db: Option<Db>,
     items: Vec<MediaItem>,
@@ -1183,6 +1198,16 @@ struct App {
     ventana_ajustada: bool,
     cat_firma: String,
     cat_idx: Vec<usize>,
+    vista: CacheVista,
+    /// Último momento en que la lista se desplazó (para no cargar portadas
+    /// mientras se mueve y no gastar CPU en tarjetas que solo pasan).
+    scroll_ultimo: std::time::Instant,
+    grid_offset: f32,
+    rend_inicio: std::time::Instant,
+    rend_frames: u32,
+    rend_ms: f64,
+    rend_ms_max: f64,
+    rend_ultimo_log: std::time::Instant,
     telefono_rx: Option<std::sync::mpsc::Receiver<Vec<telefono::Telefono>>>,
     telefono_desde: Option<std::time::Instant>,
     tel_cargado: bool,
@@ -1803,7 +1828,7 @@ impl App {
             categoria_nueva: "Peliculas".into(),
             finalizada_nueva: false,
             anio_filtro: "Todos".into(),
-            portadas: portadas::Portadas::nuevo(),
+            portadas: portadas::Portadas::nuevo(carpeta_datos().join("minis")),
             scan_rx: None,
             scan_ctl: None,
             carpeta_pendiente: None,
@@ -1837,6 +1862,14 @@ impl App {
             ventana_ajustada: false,
             cat_firma: String::new(),
             cat_idx: Vec::new(),
+            vista: CacheVista::default(),
+            scroll_ultimo: std::time::Instant::now() - std::time::Duration::from_secs(5),
+            grid_offset: 0.0,
+            rend_inicio: std::time::Instant::now(),
+            rend_frames: 0,
+            rend_ms: 0.0,
+            rend_ms_max: 0.0,
+            rend_ultimo_log: std::time::Instant::now(),
             telefono_rx: None,
             telefono_desde: None,
             tel_cargado: false,
@@ -2311,6 +2344,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let rend_t0 = std::time::Instant::now();
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
         let mut caps_listas = Vec::new();
         while let Ok(x) = self.caps_rx.try_recv() {
@@ -2806,7 +2840,10 @@ impl eframe::App for App {
             };
             self.elegir_carpeta(&cat);
         }
-        self.portadas.procesar(ctx);
+        let en_movimiento = self.scroll_ultimo.elapsed() < std::time::Duration::from_millis(180);
+        self.portadas.pausar(en_movimiento);
+        self.portadas
+            .procesar(ctx, if en_movimiento { 2 } else { 6 });
         if self.portadas.pendientes() > 0 {
             let ms = if portadas::modo_ligero() { 90 } else { 60 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
@@ -3440,113 +3477,287 @@ impl eframe::App for App {
             }
 
             let filtro = self.busqueda.to_lowercase();
-            // Solo se guardan índices: clonar miles de fichas cada frame era
-            // una de las causas de que la UI fuera lenta.
-            // Primero por búsqueda y categoría. Los géneros disponibles se
-            // calculan con lo que hay en esa categoría, así el filtro nunca
-            // deja la pantalla vacía sin forma de volver atrás.
-            let ahora_ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
-            let hace_7_dias = 7.0 * 86_400.0;
-            let es_novedad = |m: &MediaItem| {
-                m.nuevo > 0.0 && ahora_ts - m.nuevo <= hace_7_dias
-            };
-            let base: Vec<usize> = self
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| {
-                    let en_categoria = self.categoria_filtro == "Todas"
-                        || misma_categoria(&m.categoria, &self.categoria_filtro);
-                    let en_nuevos = !self.solo_nuevos || es_novedad(m);
-                    let en_estado = match self.estado_filtro.as_str() {
-                        "finalizada" => m.finalizada,
-                        "transmision" => !m.finalizada && categoria_con_estado(&m.categoria),
-                        _ => true,
-                    };
-                    (filtro.is_empty()
-                        || m.titulo.to_lowercase().contains(&filtro)
-                        || m.elenco.to_lowercase().contains(&filtro))
-                        && en_categoria
-                        && en_nuevos
-                        && en_estado
-                })
-                .map(|(i, _)| i)
-                .collect();
-            // Lista de géneros administrable + cualquier género extra que
-            // venga de una carpeta escaneada.
-            let mut generos: Vec<String> = self.generos_lista.clone();
-            let mut extras: Vec<String> = base
-                .iter()
-                .filter_map(|i| {
-                    let g = self.items[*i].genero.trim();
-                    if g.is_empty() { None } else { Some(g.to_string()) }
-                })
-                .collect();
-            extras.sort_by_key(|g| g.to_lowercase());
-            extras.dedup();
-            for g in extras {
-                if !generos.iter().any(|x| x.eq_ignore_ascii_case(&g)) {
-                    generos.push(g);
-                }
-            }
-            if self.genero_filtro != "Todos"
-                && !generos
-                    .iter()
-                    .any(|g| misma_categoria(g, &self.genero_filtro))
+            // Firma barata de todo lo que afecta a la lista: si no cambia, se
+            // reutiliza lo calculado en el fotograma anterior. Así desplazarse
+            // por la lista no recalcula filtros, conteos ni chips.
+            let es_premium = self.es_premium();
+            let ancho_panel = ui.available_width();
+            let mut firma: u64 = 1469598103934665603;
             {
-                self.genero_filtro = "Todos".into();
-            }
-            let mut anios: Vec<i32> = base
-                .iter()
-                .filter_map(|i| self.items[*i].anio)
-                .collect();
-            anios.sort_unstable();
-            anios.dedup();
-            if self.anio_filtro != "Todos" && self.anio_filtro != "Sin año" {
-                let sigue = self
-                    .anio_filtro
-                    .parse::<i32>()
-                    .map(|a| anios.contains(&a))
-                    .unwrap_or(false);
-                if !sigue {
-                    self.anio_filtro = "Todos".into();
+                let mut mz = |v: u64| {
+                    firma ^= v;
+                    firma = firma.wrapping_mul(1099511628211);
+                };
+                for b in filtro.bytes() {
+                    mz(b as u64);
+                }
+                for t in [
+                    self.categoria_filtro.as_str(),
+                    self.genero_filtro.as_str(),
+                    self.anio_filtro.as_str(),
+                    self.estado_filtro.as_str(),
+                ] {
+                    mz(t.len() as u64);
+                    for b in t.bytes() {
+                        mz(b as u64);
+                    }
+                }
+                for g in &self.generos_lista {
+                    mz(g.len() as u64);
+                    for b in g.bytes() {
+                        mz(b as u64);
+                    }
+                }
+                mz(self.solo_nuevos as u64);
+                mz(es_premium as u64);
+                mz((ancho_panel * 4.0) as u64);
+                mz(self.items.len() as u64);
+                for m in &self.items {
+                    mz(m.id as u64);
+                    mz(m.categoria.len() as u64);
+                    mz(m.genero.len() as u64);
+                    mz(m.titulo.len() as u64);
+                    mz(m.elenco.len() as u64);
+                    for b in m.categoria.bytes().take(24) {
+                        mz(b as u64);
+                    }
+                    for b in m.genero.bytes().take(24) {
+                        mz(b as u64);
+                    }
+                    for b in m.titulo.bytes().take(24) {
+                        mz(b as u64);
+                    }
+                    for b in m.elenco.bytes().take(24) {
+                        mz(b as u64);
+                    }
+                    mz(m.anio.unwrap_or(-1) as i64 as u64);
+                    mz(m.nuevo.to_bits());
+                    mz(m.finalizada as u64);
                 }
             }
-            let hay_sin_anio = base.iter().any(|i| self.items[*i].anio.is_none());
-            let mut idx: Vec<usize> = base
-                .into_iter()
-                .filter(|i| {
-                    (self.genero_filtro == "Todos"
-                        || misma_categoria(&self.items[*i].genero, &self.genero_filtro))
-                        && match self.anio_filtro.as_str() {
-                            "Todos" => true,
-                            "Sin año" => self.items[*i].anio.is_none(),
-                            otro => self.items[*i]
-                                .anio
-                                .map(|a| a.to_string() == otro)
-                                .unwrap_or(false),
-                        }
-                })
-                .collect();
-            let total_filtrado = idx.len();
-            if !self.es_premium() {
-                idx.truncate(DEMO_MAX);
-            }
-            // En la prueba solo se ven las primeras portadas; el resto de
-            // títulos aparecen sin imagen.
-            if self.es_premium() {
-                self.demo_img_ids.clear();
-            } else {
-                self.demo_img_ids = idx
+            if self.vista.firma != firma {
+                let ahora_ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                let hace_7_dias = 7.0 * 86_400.0;
+                let es_novedad = |m: &MediaItem| {
+                    m.nuevo > 0.0 && ahora_ts - m.nuevo <= hace_7_dias
+                };
+                let base: Vec<usize> = self
+                    .items
                     .iter()
-                    .take(DEMO_IMAGENES)
-                    .map(|&k| self.items[k].id)
+                    .enumerate()
+                    .filter(|(_, m)| {
+                        let en_categoria = self.categoria_filtro == "Todas"
+                            || misma_categoria(&m.categoria, &self.categoria_filtro);
+                        let en_nuevos = !self.solo_nuevos || es_novedad(m);
+                        let en_estado = match self.estado_filtro.as_str() {
+                            "finalizada" => m.finalizada,
+                            "transmision" => {
+                                !m.finalizada && categoria_con_estado(&m.categoria)
+                            }
+                            _ => true,
+                        };
+                        (filtro.is_empty()
+                            || m.titulo.to_lowercase().contains(&filtro)
+                            || m.elenco.to_lowercase().contains(&filtro))
+                            && en_categoria
+                            && en_nuevos
+                            && en_estado
+                    })
+                    .map(|(i, _)| i)
                     .collect();
+                // Lista de géneros administrable + cualquier género extra que
+                // venga de una carpeta escaneada.
+                let mut generos: Vec<String> = self.generos_lista.clone();
+                let mut extras: Vec<String> = base
+                    .iter()
+                    .filter_map(|i| {
+                        let g = self.items[*i].genero.trim();
+                        if g.is_empty() {
+                            None
+                        } else {
+                            Some(g.to_string())
+                        }
+                    })
+                    .collect();
+                extras.sort_by_key(|g| g.to_lowercase());
+                extras.dedup();
+                for g in extras {
+                    if !generos.iter().any(|x| x.eq_ignore_ascii_case(&g)) {
+                        generos.push(g);
+                    }
+                }
+                if self.genero_filtro != "Todos"
+                    && !generos
+                        .iter()
+                        .any(|g| misma_categoria(g, &self.genero_filtro))
+                {
+                    self.genero_filtro = "Todos".into();
+                }
+                let mut anios: Vec<i32> = base
+                    .iter()
+                    .filter_map(|i| self.items[*i].anio)
+                    .collect();
+                anios.sort_unstable();
+                anios.dedup();
+                if self.anio_filtro != "Todos" && self.anio_filtro != "Sin año" {
+                    let sigue = self
+                        .anio_filtro
+                        .parse::<i32>()
+                        .map(|a| anios.contains(&a))
+                        .unwrap_or(false);
+                    if !sigue {
+                        self.anio_filtro = "Todos".into();
+                    }
+                }
+                let hay_sin_anio = base.iter().any(|i| self.items[*i].anio.is_none());
+                let mut idx: Vec<usize> = base
+                    .into_iter()
+                    .filter(|i| {
+                        (self.genero_filtro == "Todos"
+                            || misma_categoria(
+                                &self.items[*i].genero,
+                                &self.genero_filtro,
+                            ))
+                            && match self.anio_filtro.as_str() {
+                                "Todos" => true,
+                                "Sin año" => self.items[*i].anio.is_none(),
+                                otro => self.items[*i]
+                                    .anio
+                                    .map(|a| a.to_string() == otro)
+                                    .unwrap_or(false),
+                            }
+                    })
+                    .collect();
+                let total_filtrado = idx.len();
+                if !es_premium {
+                    idx.truncate(DEMO_MAX);
+                }
+                // En la prueba solo se ven las primeras portadas; el resto de
+                // títulos aparecen sin imagen.
+                let demo_ids: Vec<i64> = if es_premium {
+                    Vec::new()
+                } else {
+                    idx.iter()
+                        .take(DEMO_IMAGENES)
+                        .map(|&k| self.items[k].id)
+                        .collect()
+                };
+                self.demo_img_ids = demo_ids.iter().copied().collect();
+                // Conteo por categoría (todas siempre visibles).
+                let mut conteo: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for m in &self.items {
+                    *conteo
+                        .entry(sin_acentos(m.categoria.trim()).to_lowercase())
+                        .or_insert(0) += 1;
+                }
+                let n_nuevos_cat = self
+                    .items
+                    .iter()
+                    .filter(|m| {
+                        es_novedad(m)
+                            && (self.categoria_filtro == "Todas"
+                                || misma_categoria(
+                                    &m.categoria,
+                                    &self.categoria_filtro,
+                                ))
+                    })
+                    .count();
+                // Las categorías se reparten solas: en una sola fila cuando
+                // la ventana es ancha y saltando de línea solo si no caben.
+                let ancho_disp = ancho_panel.max(180.0);
+                let sep = ui.spacing().item_spacing.x.max(4.0);
+                let mut opciones: Vec<(String, bool, Option<String>, bool, f32)> =
+                    Vec::new();
+                {
+                    let mut agregar = |texto: String,
+                                       activa: bool,
+                                       cat: Option<String>,
+                                       es_nuevos: bool| {
+                        let w = ui
+                            .painter()
+                            .layout_no_wrap(
+                                texto.clone(),
+                                egui::FontId::proportional(12.0),
+                                t_texto(),
+                            )
+                            .size()
+                            .x
+                            + 24.0;
+                        opciones.push((texto, activa, cat, es_nuevos, w));
+                    };
+                    agregar(
+                        "Todas".to_string(),
+                        self.categoria_filtro == "Todas",
+                        Some("Todas".to_string()),
+                        false,
+                    );
+                    for c in catalogo_core::parse::CATEGORIAS {
+                        let n = *conteo
+                            .get(&sin_acentos(c).to_lowercase())
+                            .unwrap_or(&0);
+                        let texto = if n > 0 {
+                            format!("{} ({})", c, n)
+                        } else {
+                            (*c).to_string()
+                        };
+                        agregar(
+                            texto,
+                            misma_categoria(&self.categoria_filtro, c),
+                            Some((*c).to_string()),
+                            false,
+                        );
+                    }
+                    let texto_nuevos = if n_nuevos_cat > 0 {
+                        format!("Nuevos ({})", n_nuevos_cat)
+                    } else {
+                        "Nuevos".to_string()
+                    };
+                    agregar(texto_nuevos, self.solo_nuevos, None, true);
+                }
+                let mut filas: Vec<Vec<usize>> = Vec::new();
+                let mut fila: Vec<usize> = Vec::new();
+                let mut ancho_fila = 0.0f32;
+                for (i, (_, _, _, es_nuevos, w)) in opciones.iter().enumerate() {
+                    let hueco = if *es_nuevos && !fila.is_empty() {
+                        10.0
+                    } else {
+                        0.0
+                    };
+                    if !fila.is_empty() && ancho_fila + hueco + *w > ancho_disp {
+                        filas.push(std::mem::take(&mut fila));
+                        ancho_fila = 0.0;
+                    }
+                    if !fila.is_empty() && *es_nuevos {
+                        ancho_fila += 10.0;
+                    }
+                    ancho_fila += *w + sep;
+                    fila.push(i);
+                }
+                if !fila.is_empty() {
+                    filas.push(fila);
+                }
+                self.vista = CacheVista {
+                    firma,
+                    idx,
+                    total_filtrado,
+                    n_nuevos_cat,
+                    generos,
+                    anios,
+                    hay_sin_anio,
+                    opciones,
+                    filas_chips: filas,
+                    demo_ids,
+                };
             }
-
+            let idx: Vec<usize> = self.vista.idx.clone();
+            let total_filtrado = self.vista.total_filtrado;
+            let generos: Vec<String> = self.vista.generos.clone();
+            let anios: Vec<i32> = self.vista.anios.clone();
+            let hay_sin_anio = self.vista.hay_sin_anio;
             if self.items.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
@@ -3555,94 +3766,9 @@ impl eframe::App for App {
                 });
                 return;
             }
-            // Todas las categorías siempre visibles (con salto de línea si no
-            // caben) y un botón aparte para filtrar solo las novedades.
-            let mut conteo: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for m in &self.items {
-                *conteo
-                    .entry(sin_acentos(m.categoria.trim()).to_lowercase())
-                    .or_insert(0) += 1;
-            }
-            let n_nuevos_cat = self
-                .items
-                .iter()
-                .filter(|m| {
-                    es_novedad(m)
-                        && (self.categoria_filtro == "Todas"
-                            || misma_categoria(&m.categoria, &self.categoria_filtro))
-                })
-                .count();
             let mut cat_elegida: Option<String> = None;
-            // Las categorías se reparten solas: en una sola fila cuando la
-            // ventana es ancha y saltando de línea solo si no caben.
-            let ancho_disp = ui.available_width().max(180.0);
-            let sep = ui.spacing().item_spacing.x.max(4.0);
-            let mut opciones: Vec<(String, bool, Option<String>, bool, f32)> = Vec::new();
-            {
-                let mut agregar = |texto: String,
-                                   activa: bool,
-                                   cat: Option<String>,
-                                   es_nuevos: bool| {
-                    let w = ui
-                        .painter()
-                        .layout_no_wrap(
-                            texto.clone(),
-                            egui::FontId::proportional(12.0),
-                            t_texto(),
-                        )
-                        .size()
-                        .x
-                        + 24.0;
-                    opciones.push((texto, activa, cat, es_nuevos, w));
-                };
-                agregar(
-                    "Todas".to_string(),
-                    self.categoria_filtro == "Todas",
-                    Some("Todas".to_string()),
-                    false,
-                );
-                for c in catalogo_core::parse::CATEGORIAS {
-                    let n = *conteo
-                        .get(&sin_acentos(c).to_lowercase())
-                        .unwrap_or(&0);
-                    let texto = if n > 0 {
-                        format!("{} ({})", c, n)
-                    } else {
-                        (*c).to_string()
-                    };
-                    agregar(
-                        texto,
-                        misma_categoria(&self.categoria_filtro, c),
-                        Some((*c).to_string()),
-                        false,
-                    );
-                }
-                let texto_nuevos = if n_nuevos_cat > 0 {
-                    format!("Nuevos ({})", n_nuevos_cat)
-                } else {
-                    "Nuevos".to_string()
-                };
-                agregar(texto_nuevos, self.solo_nuevos, None, true);
-            }
-            let mut filas: Vec<Vec<usize>> = Vec::new();
-            let mut fila: Vec<usize> = Vec::new();
-            let mut ancho_fila = 0.0f32;
-            for (i, (_, _, _, es_nuevos, w)) in opciones.iter().enumerate() {
-                let hueco = if *es_nuevos && !fila.is_empty() { 10.0 } else { 0.0 };
-                if !fila.is_empty() && ancho_fila + hueco + *w > ancho_disp {
-                    filas.push(std::mem::take(&mut fila));
-                    ancho_fila = 0.0;
-                }
-                if !fila.is_empty() && *es_nuevos {
-                    ancho_fila += 10.0;
-                }
-                ancho_fila += *w + sep;
-                fila.push(i);
-            }
-            if !fila.is_empty() {
-                filas.push(fila);
-            }
+            let opciones = self.vista.opciones.clone();
+            let filas = self.vista.filas_chips.clone();
             for (n_fila, indices) in filas.iter().enumerate() {
                 if n_fila > 0 {
                     ui.add_space(4.0);
@@ -3906,7 +4032,7 @@ impl eframe::App for App {
             let filas = (idx.len() + cols - 1) / cols;
             // Solo se dibujan las filas visibles: con miles de títulos esto
             // mantiene la respuesta fluida incluso en PCs de 32 bits.
-            egui::ScrollArea::vertical().show_rows(
+            let salida = egui::ScrollArea::vertical().show_rows(
                 ui,
                 alto_total + 18.0,
                 filas,
@@ -3927,6 +4053,18 @@ impl eframe::App for App {
                     }
                 },
             );
+            // Desplazamiento detectado por el propio ScrollArea (sin leer el DOM
+            // ni consultas caras): mientras se mueve, las portadas que falten
+            // esperan a que la lista se detenga.
+            let offset = salida.state.offset.y;
+            let rueda = ui.input(|i| {
+                i.smooth_scroll_delta.length_sq() > 0.01
+                    || i.raw_scroll_delta.length_sq() > 0.01
+            });
+            if (offset - self.grid_offset).abs() > 0.25 || rueda {
+                self.grid_offset = offset;
+                self.scroll_ultimo = std::time::Instant::now();
+            }
             }
         });
 
@@ -4093,10 +4231,70 @@ impl eframe::App for App {
             self.nav_redo.clear();
             self.nav_ultimo = actual_nav;
         }
+        self.anotar_rendimiento(rend_t0.elapsed());
     }
 }
 
 impl App {
+    /// Mide el coste de cada fotograma y, cada pocos segundos, apunta en
+    /// `rendimiento.log` el consumo real de CPU del proceso (como lo muestra
+    /// el Administrador de tareas) para comprobar las mejoras.
+    fn anotar_rendimiento(&mut self, dt: std::time::Duration) {
+        let ms = dt.as_secs_f64() * 1000.0;
+        self.rend_frames += 1;
+        self.rend_ms += ms;
+        if ms > self.rend_ms_max {
+            self.rend_ms_max = ms;
+        }
+        let paso = self.rend_ultimo_log.elapsed();
+        if paso.as_secs_f32() >= 4.0 {
+            let n = self.rend_frames.max(1);
+            let medio = self.rend_ms / n as f64;
+            let nucleos = std::thread::available_parallelism()
+                .map(|x| x.get())
+                .unwrap_or(1) as f64;
+            let (cpu_total, cpu_uno) = uso_cpu_proceso().unwrap_or((-1.0, -1.0));
+            let linea = format!(
+                "{} frames={} fps={:.1} ms_medio={:.2} ms_max={:.2} cpu_total={:.1}% cpu_1nucleo={:.1}% portadas={} pendientes={}
+",
+                chrono::Local::now().format("%H:%M:%S"),
+                n,
+                n as f64 / paso.as_secs_f64().max(0.001),
+                medio,
+                self.rend_ms_max,
+                cpu_total,
+                cpu_uno,
+                self.portadas.cache_len(),
+                self.portadas.pendientes(),
+            );
+            let _ = nucleos;
+            let archivo = carpeta_datos().join("rendimiento.log");
+            let grande = std::fs::metadata(&archivo)
+                .map(|m| m.len() > 400_000)
+                .unwrap_or(false);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(!grande)
+                .truncate(grande)
+                .open(&archivo)
+            {
+                if grande {
+                    let _ = writeln!(
+                        f,
+                        "# Catalogo Premium - rendimiento (se reinicia al pasar de 400 KB)"
+                    );
+                }
+                let _ = f.write_all(linea.as_bytes());
+            }
+            self.rend_frames = 0;
+            self.rend_ms = 0.0;
+            self.rend_ms_max = 0.0;
+            self.rend_ultimo_log = std::time::Instant::now();
+        }
+    }
+
     fn guardar_publicacion(&mut self, it: &MediaItem) {
         if let Some(db) = &self.db {
             let _ = db.set_publicacion(it.id, &it.puntuacion, &it.duracion, &it.creador);
@@ -18330,4 +18528,70 @@ mod tests {
         assert!(ventana_licencia_tras_activar(true, false));
         assert!(!ventana_licencia_tras_activar(false, false));
     }
+}
+
+/// Consumo de CPU de este proceso desde la llamada anterior.
+/// Devuelve (% del total del equipo, % de un solo núcleo), igual que lo
+/// muestra el Administrador de tareas.
+#[cfg(windows)]
+fn uso_cpu_proceso() -> Option<(f32, f32)> {
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FileTime {
+        baja: u32,
+        alta: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(
+            h: isize,
+            creacion: *mut FileTime,
+            salida: *mut FileTime,
+            nucleo: *mut FileTime,
+            usuario: *mut FileTime,
+        ) -> i32;
+    }
+    fn a_u64(t: FileTime) -> u64 {
+        ((t.alta as u64) << 32) | t.baja as u64
+    }
+    static ANTERIOR: OnceLock<Mutex<Option<(u64, std::time::Instant)>>> = OnceLock::new();
+    let mut c = FileTime { baja: 0, alta: 0 };
+    let mut s = FileTime { baja: 0, alta: 0 };
+    let mut k = FileTime { baja: 0, alta: 0 };
+    let mut u = FileTime { baja: 0, alta: 0 };
+    let ok = unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut c, &mut s, &mut k, &mut u)
+    };
+    if ok == 0 {
+        return None;
+    }
+    let total = a_u64(k) + a_u64(u);
+    let ahora = std::time::Instant::now();
+    let m = ANTERIOR.get_or_init(|| Mutex::new(None));
+    let mut guard = m.lock().ok()?;
+    let res = if let Some((prev, tprev)) = *guard {
+        let seg = ahora.duration_since(tprev).as_secs_f64();
+        if seg > 0.05 {
+            let cpu_seg = total.saturating_sub(prev) as f64 / 1e7;
+            let uno = (cpu_seg / seg * 100.0) as f32;
+            let nucleos = std::thread::available_parallelism()
+                .map(|x| x.get())
+                .unwrap_or(1) as f32;
+            Some((uno / nucleos.max(1.0), uno))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    *guard = Some((total, ahora));
+    res
+}
+
+#[cfg(not(windows))]
+fn uso_cpu_proceso() -> Option<(f32, f32)> {
+    None
 }
