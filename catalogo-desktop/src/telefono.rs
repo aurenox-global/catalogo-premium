@@ -245,10 +245,12 @@ try {
     }
 
     $ok = $false
+    $detalle = ""
+    $antes = @($carpeta.Items()).Count
 
     try {
       $carpeta.CopyHere($p, 20)
-    } catch { }
+    } catch { $detalle = $_.Exception.Message }
 
     for($i=0; $i -lt 60; $i++){
       Start-Sleep -Milliseconds 500
@@ -260,7 +262,7 @@ try {
       try {
         Set-Clipboard -LiteralPath $p -ErrorAction Stop
         $carpetaItem.InvokeVerb("paste")
-      } catch { }
+      } catch { $detalle = $_.Exception.Message }
       for($i=0; $i -lt 200; $i++){
         Start-Sleep -Milliseconds 500
         $hay = $carpeta.Items() | Where-Object { $_.Name -eq $nombre } | Select-Object -First 1
@@ -270,7 +272,9 @@ try {
       }
     }
 
-    if($ok){ Pon ("OK " + $nombre) } else { Pon ("ERR " + $nombre) }
+    if($ok){ Pon ("OK " + $nombre) } else {
+      if($detalle){ Pon ("ERR " + $nombre + " :: " + $detalle) } else { Pon ("ERR " + $nombre) }
+    }
   }
   Pon "DONE"
 } catch {
