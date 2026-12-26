@@ -1593,7 +1593,7 @@ impl Db {
         Ok(self
             .pedidos()?
             .into_iter()
-            .filter(|p| p.estado != "copiado")
+            .filter(|p| p.estado == "pendiente")
             .collect())
     }
 

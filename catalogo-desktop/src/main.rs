@@ -1003,6 +1003,7 @@ struct App {
     mostrar_ajustes: bool,
     ajustes_tab: u8,
     mostrar_pedidos: bool,
+    pedido_qr: Option<i64>,
     pedidos: Vec<Pedido>,
     pedido_sel: Option<i64>,
     mostrar_usb: bool,
@@ -1630,6 +1631,7 @@ impl App {
             mostrar_ajustes: abrir_ajustes,
             ajustes_tab,
             mostrar_pedidos: false,
+            pedido_qr: None,
             pedidos: Vec::new(),
             pedido_sel: None,
             mostrar_usb: abrir_usb,
@@ -6946,7 +6948,7 @@ capitulos={}
                         self.reporte_dia = None;
                         self.mostrar_reporte = true;
                     }
-                    ui.label("Los pedidos llegan desde la app Android.");
+                    ui.label("Los pedidos llegan desde la app Android y la web (iPhone/Android).");
                 });
                 ui.separator();
                 let pedidos = self.pedidos.clone();
@@ -6973,6 +6975,10 @@ capitulos={}
                         }
                         if ui.button("Compartir").clicked() {
                             compartir = Some(texto_pedido_whatsapp(&self.negocio, p));
+                        }
+                        if ui.button("📱 WiFi iPhone").on_hover_text("QR para descargar este pedido al iPhone o Android").clicked() {
+                            self.pedido_sel = Some(p.id);
+                            self.pedido_qr = if self.pedido_qr == Some(p.id) { None } else { Some(p.id) };
                         }
                         if ui.button("Cancelar pedido").clicked() {
                             cancelar = Some(p.id);
@@ -7021,6 +7027,30 @@ capitulos={}
                         ui.add_space(4.0);
                         for it in &p.items {
                             ui.label(format!("• {}  ({})", it.titulo, fmt_bytes(it.peso as u64)));
+                        }
+                        if self.pedido_qr == Some(p.id) {
+                            ui.add_space(6.0);
+                            if self.url_movil.is_empty() {
+                                ui.label("Activa el servidor móvil en Ajustes > Móvil y QR para descargar por WiFi.");
+                            } else {
+                                let base = if self.url_movil.ends_with('/') {
+                                    self.url_movil.clone()
+                                } else {
+                                    format!("{}/", self.url_movil)
+                                };
+                                let url = format!("{}pedido/{}", base, p.id);
+                                ui.horizontal(|ui| {
+                                    pintar_qr(ui, &url, 130.0);
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new("Descargar este pedido en el teléfono").strong().color(t_texto()));
+                                        ui.label(egui::RichText::new("Escanea el QR con la cámara del iPhone o Android, abre el enlace y toca cada archivo. Se guarda en Archivos.").size(10.0).color(t_tenue()));
+                                        ui.label(egui::RichText::new(&url).size(9.5).color(t_tenue()));
+                                        if ui.small_button("Copiar enlace").clicked() {
+                                            ui.ctx().copy_text(url.clone());
+                                        }
+                                    });
+                                });
+                            }
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {

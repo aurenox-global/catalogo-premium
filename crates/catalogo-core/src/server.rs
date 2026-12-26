@@ -20,34 +20,37 @@ const HTML: &str = r#"<!doctype html>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:#121216;color:#f2f2f5;font-family:system-ui,Segoe UI,Roboto,sans-serif;padding-bottom:76px}
-header{position:sticky;top:0;background:#1a1a21;padding:12px;display:flex;gap:8px;align-items:center;z-index:2}
-h1{font-size:17px;margin:0;letter-spacing:.5px}
-#q{flex:1;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:9px 10px;font-size:14px;min-width:0}
-#btnLista{background:#2b2b3a;border:0;color:#fff;padding:9px 12px;border-radius:10px;font-size:13px;white-space:nowrap}
-main{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;padding:14px}
-.card{background:#1a1a21;border-radius:12px;overflow:hidden;position:relative}
-.card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;background:#22222c}
-.ph{width:100%;aspect-ratio:2/3;display:flex;align-items:center;justify-content:center;color:#78788c;font-size:11px;background:#22222c}
+html,body{margin:0;padding:0}
+body{background:#121216;color:#f2f2f5;font-family:-apple-system,Helvetica,Arial,sans-serif;padding-bottom:80px;font-size:16px}
+header{position:-webkit-sticky;position:sticky;top:0;background:#1a1a21;padding:10px;display:flex;align-items:center;z-index:2}
+h1{font-size:16px;margin:0 8px 0 0;white-space:nowrap}
+#q{flex:1;min-width:0;height:38px;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:0 8px;font-size:16px}
+header button{height:38px;margin-left:6px;background:#2b2b3a;border:0;color:#fff;padding:0 10px;border-radius:10px;font-size:13px;white-space:nowrap}
+#g{display:flex;flex-wrap:wrap;padding:8px}
+.card{width:calc(50% - 12px);margin:6px;background:#1a1a21;border-radius:12px;position:relative;overflow:hidden}
+.card img{width:100%;height:200px;object-fit:cover;display:block;background:#22222c}
+.ph{width:100%;height:200px;display:flex;align-items:center;justify-content:center;color:#78788c;font-size:11px;background:#22222c}
 .t{padding:8px;font-size:13px;font-weight:600;line-height:1.25}
 .m{padding:0 8px 9px;font-size:11px;color:#9a9aab}
-.plus{position:absolute;top:6px;right:6px;width:30px;height:30px;border-radius:50%;border:0;background:#3b2f7a;color:#fff;font-size:18px;line-height:1}
+.plus{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:16px;border:0;background:#3b2f7a;color:#fff;font-size:19px;line-height:32px;text-align:center;padding:0}
 .plus.on{background:#2b9a63}
-.empty{padding:60px 20px;text-align:center;color:#9a9aab;grid-column:1/-1}
-#lista,#carrito{display:none;position:fixed;inset:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
-.cab{position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:14px 16px;font-size:16px;gap:8px}
+.empty{padding:60px 20px;text-align:center;color:#9a9aab;width:100%}
+#lista,#carrito{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
+.cab{position:-webkit-sticky;position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-size:16px}
 .cab button{background:#2b2b3a;border:0;color:#fff;padding:9px 14px;border-radius:10px;font-size:14px}
-.items{padding:14px;display:flex;flex-direction:column;gap:8px}
-.dl{display:flex;justify-content:space-between;gap:10px;padding:12px 14px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;color:#f2f2f5;text-decoration:none;font-size:14px}
-.dl em{font-style:normal;color:#9a9aab;font-size:12px}
-.vacio{padding:30px;text-align:center;color:#9a9aab}
-#barra{position:fixed;left:0;right:0;bottom:0;background:#1a1a21;border-top:1px solid #2c2c38;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
-#barra button{background:#5b4bd8;border:0;color:#fff;padding:12px 16px;border-radius:12px;font-size:15px;font-weight:600}
-.form{padding:16px;display:flex;flex-direction:column;gap:10px;max-width:420px}
-.form input,.form select{background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:11px 12px;font-size:15px}
-.form button{background:#5b4bd8;border:0;color:#fff;padding:13px;border-radius:12px;font-size:15px;font-weight:600}
+.items{padding:12px}
+.dl{display:block;padding:12px 14px;margin-bottom:8px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;color:#f2f2f5;text-decoration:none;font-size:14px}
+.dl span{display:block}
+.dl em{display:block;font-style:normal;color:#9a9aab;font-size:12px;margin-top:4px}
+.vacio{padding:24px;text-align:center;color:#9a9aab}
+#barra{position:fixed;left:0;right:0;bottom:0;background:#1a1a21;border-top:1px solid #2c2c38;padding:10px 12px;display:flex;align-items:center;justify-content:space-between}
+#barra button{background:#5b4bd8;border:0;color:#fff;padding:12px 14px;border-radius:12px;font-size:15px;font-weight:600}
+.form{padding:14px}
+.form input,.form select{width:100%;height:46px;margin-bottom:10px;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:0 12px;font-size:16px}
+.form button{width:100%;background:#5b4bd8;border:0;color:#fff;padding:14px;border-radius:12px;font-size:16px;font-weight:600}
+@media (min-width:620px){.card{width:calc(25% - 12px)}}
 </style></head><body>
-<header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."><button id="btnLista">Mi lista</button></header>
+<header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."><button id="btnLista">Mi lista</button><button id="btnPedido" onclick="verPedido()">Mi pedido</button></header>
 <main id="g"></main>
 <div id="barra"><span id="resumen">Mi lista vacía</span><button onclick="verCarrito()">Enviar pedido</button></div>
 <div id="lista"></div>
@@ -55,6 +58,13 @@ main{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:
 <script>
 let datos=[];
 const KEY='catalogo_lista_v1';
+let ultimoPedido=null;
+try{ultimoPedido=localStorage.getItem('catalogo_pedido')}catch(e){}
+function verPedido(){
+  if(ultimoPedido){location.href='pedido/'+ultimoPedido;}
+  else{alert('Todavía no has enviado un pedido.');}
+}
+if(!ultimoPedido){document.getElementById('btnPedido').style.display='none';}
 let lista=[];
 try{lista=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){lista=[]}
 function guarda(){localStorage.setItem(KEY,JSON.stringify(lista));pintaBarra()}
@@ -120,6 +130,9 @@ async function enviar(){
     const j=await r.json();
     if(j&&j.ok){
       const idped=j.id;
+      ultimoPedido=idped;
+      try{localStorage.setItem('catalogo_pedido',String(idped))}catch(e){}
+      document.getElementById('btnPedido').style.display='';
       document.getElementById('carrito').innerHTML='<div class="cab"><b>Pedido enviado</b><button onclick="cerrar(\'carrito\')">Cerrar</button></div><div class="form"><div class="vacio">La PC ya recibió tu lista. Para descargar los archivos a tu teléfono abre el enlace:</div><a class="dl" href="pedido/'+idped+'"><span>Descargar mis archivos (WiFi)</span><em>→</em></a></div>';
     }else{msj.textContent='No se pudo enviar el pedido.';}
   }catch(e){msj.textContent='Sin conexión con la PC.';}
