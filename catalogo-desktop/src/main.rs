@@ -917,6 +917,8 @@ struct CopiaEstado {
     importe: f64,
     /// Archivos que no se pudieron copiar (origen, destino, tamaño).
     pendientes: Vec<(PathBuf, PathBuf, u64)>,
+    /// Nombres de los archivos ya copiados en este trabajo.
+    copiados: Vec<(String, u64)>,
 }
 
 #[derive(Clone)]
@@ -1113,6 +1115,8 @@ struct App {
     ren_nueva_raiz: String,
     ren_nuevo_formato: String,
     mostrar_panel: bool,
+    estilo_barra: String,
+    descuento: String,
     mostrar_actualizador: bool,
     upd_disco: String,
     upd_destino: String,
@@ -1562,6 +1566,11 @@ impl App {
             .and_then(|d| d.raices().ok())
             .and_then(|r| r.first().map(|x| x.ruta.clone()))
             .unwrap_or_default();
+        let estilo_barra = db
+            .as_ref()
+            .and_then(|d| d.get_config("barra_estilo").ok().flatten())
+            .filter(|t| t == "onda" || t == "segmentada")
+            .unwrap_or_else(|| "segmentada".to_string());
         let upd_disco = db
             .as_ref()
             .and_then(|d| d.get_config("upd_disco").ok().flatten())
@@ -1751,6 +1760,8 @@ impl App {
             ren_nueva_raiz,
             ren_nuevo_formato: "{titulo} - {temporada}x{capitulo}".into(),
             mostrar_panel: false,
+            estilo_barra,
+            descuento: String::new(),
             mostrar_actualizador: false,
             upd_disco,
             upd_destino,
@@ -7432,23 +7443,7 @@ capitulos={}
                                 );
                             });
                             ui.add_space(10.0);
-                            let (barra, _) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 6.0),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(barra, 999.0, p.panel);
-                            let lleno = egui::Rect::from_min_size(
-                                barra.min,
-                                egui::vec2(
-                                    barra.width() * frac.clamp(0.0, 1.0),
-                                    barra.height(),
-                                ),
-                            );
-                            ui.painter().rect_filled(
-                                lleno,
-                                999.0,
-                                if frac > 0.9 { p.error } else { p.acento },
-                            );
+                            barra_por_estilo(ui, &p, frac, &self.estilo_barra, 12.0);
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -12218,6 +12213,7 @@ capitulos={}
                         duracion,
                         importe_estado,
                         pendientes,
+                        copiados,
                     ) = {
                         let e = estado.lock().unwrap();
                         (
@@ -12232,6 +12228,7 @@ capitulos={}
                             e.duracion,
                             e.importe,
                             e.pendientes.clone(),
+                            e.copiados.clone(),
                         )
                     };
                     if activo || terminado {
@@ -12240,14 +12237,32 @@ capitulos={}
                         } else {
                             0.0
                         };
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .show_percentage()
-                                .text(format!(
-                                    "{} / {}",
-                                    fmt_bytes(hechos),
-                                    fmt_bytes(total)
-                                )),
+                        let pal = paleta(tema_actual());
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let ancho = (ui.available_width() - 62.0).max(120.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ancho, 24.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    barra_por_estilo(ui, &pal, frac, &self.estilo_barra, 14.0);
+                                },
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("{:.0}%", frac * 100.0))
+                                    .size(18.0)
+                                    .strong()
+                                    .color(pal.acento),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} / {}",
+                                fmt_bytes(hechos),
+                                fmt_bytes(total)
+                            ))
+                            .size(10.5)
+                            .color(pal.tenue),
                         );
                         let segundos = if terminado {
                             duracion
@@ -12356,6 +12371,103 @@ capitulos={}
                                 }
                             }
                         });
+                        if !copiados.is_empty() {
+                            ui.add_space(4.0);
+                            ui.collapsing(format!("Copiados ({})", copiados.len()), |ui| {
+                                for (n, tam) in copiados.iter().rev().take(30) {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{}  ({})",
+                                            n,
+                                            fmt_bytes(*tam)
+                                        ))
+                                        .size(10.0)
+                                        .color(t_texto()),
+                                    );
+                                }
+                            });
+                        }
+                        {
+                            let pal = paleta(tema_actual());
+                            let pendiente = (importe_estado - importe_vivo).max(0.0);
+                            let desc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
+                            let total_fact = (importe_estado - desc).max(0.0);
+                            let qr_txt = format!(
+                                "TRANSFERMOVIL|{}|{}|{}|{}",
+                                self.pago_tarjeta.trim(),
+                                self.pago_confirmacion.trim(),
+                                precios::dinero(total_fact),
+                                self.negocio.trim()
+                            );
+                            ui.add_space(6.0);
+                            egui::Frame::NONE
+                                .fill(pal.panel2)
+                                .corner_radius(14.0)
+                                .stroke(egui::Stroke::new(1.0, pal.borde))
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        egui::RichText::new(if self.negocio.trim().is_empty() {
+                                            "Recibo".to_string()
+                                        } else {
+                                            self.negocio.trim().to_string()
+                                        })
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.texto),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Copiados: {}",
+                                            precios::dinero(importe_vivo)
+                                        ))
+                                        .size(10.5)
+                                        .color(pal.tenue),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Pendiente de copiar: {}",
+                                            precios::dinero(pendiente)
+                                        ))
+                                        .size(10.5)
+                                        .color(pal.tenue),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label("Descuento:");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.descuento)
+                                                .desired_width(70.0),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Total a pagar: {}",
+                                                precios::dinero(total_fact)
+                                            ))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(pal.aviso),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                pintar_qr(ui, &qr_txt, 96.0);
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(
+                                            chrono::Local::now()
+                                                .format("%d/%m/%Y · %H:%M")
+                                                .to_string(),
+                                        )
+                                        .size(9.5)
+                                        .color(pal.tenue),
+                                    );
+                                });
+                        }
                         if terminado && !cancelado && !pendientes.is_empty() {
                             ui.separator();
                             let peso_pend: u64 = pendientes.iter().map(|(_, _, t)| *t).sum();
@@ -12467,6 +12579,12 @@ capitulos={}
                     .strong()
                     .color(paleta(tema_actual()).aviso),
                 );
+                ui.horizontal(|ui| {
+                    ui.label("Descuento:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.descuento).desired_width(70.0),
+                    );
+                });
                 ui.separator();
 
 
@@ -12545,6 +12663,8 @@ capitulos={}
                             } else {
                                 self.importe_pedido(&pedido)
                             };
+                            let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
+                            let importe = (importe - dsc).max(0.0);
                             empezar_copia(self, &pedido, destino, if self.copia_conocido { "conocido" } else { "copia" }, importe);
                         }
                     }
@@ -12615,6 +12735,8 @@ capitulos={}
                         } else {
                             self.importe_pedido(&pedido)
                         };
+                        let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
+                        let importe = (importe - dsc).max(0.0);
                         empezar_copia(self, &pedido, destino, if self.copia_conocido { "conocido" } else { "copia" }, importe);
                     } else {
                         self.usb_destino = Some(destino.clone());
@@ -13054,6 +13176,35 @@ capitulos={}
                                         if let Some(db) = &self.db {
                                             let _ = db.set_config("tema", t.key());
                                         }
+                                    }
+                                }
+                            });
+                            ui.add_space(14.0);
+                            ui.label(
+                                egui::RichText::new("Barra de progreso")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Estilo de las barras de las unidades y de la copia.",
+                                )
+                                .size(10.5)
+                                .color(p.tenue),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if chip(ui, "Segmentada", self.estilo_barra == "segmentada") {
+                                    self.estilo_barra = "segmentada".into();
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("barra_estilo", "segmentada");
+                                    }
+                                }
+                                if chip(ui, "Con onda", self.estilo_barra == "onda") {
+                                    self.estilo_barra = "onda".into();
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("barra_estilo", "onda");
                                     }
                                 }
                             });
@@ -15388,6 +15539,7 @@ fn empezar_copia_lista(
         errores: 0,
         importe: (total as f64 / 1_000_000_000.0) * precio_gb.max(0.0),
         pendientes: Vec::new(),
+        copiados: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -15509,6 +15661,7 @@ fn reanudar_copia_pendientes(app: &mut App, pendientes: Vec<(PathBuf, PathBuf, u
         errores: 0,
         importe: 0.0,
         pendientes: Vec::new(),
+        copiados: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     std::thread::spawn(move || {
@@ -15596,6 +15749,7 @@ fn empezar_copia(
         errores: 0,
         importe,
         pendientes: Vec::new(),
+        copiados: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);
@@ -16076,6 +16230,81 @@ fn stat_card(ui: &mut egui::Ui, p: &Paleta, titulo: &str, valor: &str) {
         });
 }
 
+fn barra_segmentada(ui: &mut egui::Ui, p: &Paleta, frac: f32, alto: f32) {
+    let ancho = ui.available_width().max(80.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, alto), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let n = 20usize;
+    let gap = 3.0;
+    let w = ((rect.width() - gap * (n as f32 - 1.0)) / n as f32).max(2.0);
+    let llenos = (frac.clamp(0.0, 1.0) * n as f32).round() as usize;
+    for i in 0..n {
+        let x = rect.left() + i as f32 * (w + gap);
+        let r = egui::Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            egui::vec2(w, rect.height()),
+        );
+        let col = if i < llenos {
+            if i + 1 == llenos {
+                mezcla(p.acento, p.texto, 0.35)
+            } else {
+                p.acento
+            }
+        } else {
+            p.panel2
+        };
+        painter.rect_filled(r, 3.0, col);
+    }
+}
+
+fn barra_onda(ui: &mut egui::Ui, p: &Paleta, frac: f32, alto: f32) {
+    let ancho = ui.available_width().max(80.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, alto), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let radio = alto * 0.5;
+    painter.rect_filled(rect, radio, p.panel2);
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let lleno = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2((rect.width() * f).max(alto), rect.height()),
+        );
+        painter.rect_filled(lleno, radio, p.acento);
+        let clip = painter.with_clip_rect(lleno);
+        let paso = 12.0;
+        let mut x = lleno.left() - alto;
+        while x < lleno.right() {
+            let poly = vec![
+                egui::pos2(x, lleno.bottom()),
+                egui::pos2(x + 5.0, lleno.bottom()),
+                egui::pos2(x + 5.0 + alto, lleno.top()),
+                egui::pos2(x + alto, lleno.top()),
+            ];
+            clip.add(egui::Shape::convex_polygon(
+                poly,
+                mezcla(p.acento, p.texto, 0.22),
+                egui::Stroke::NONE,
+            ));
+            x += paso;
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        radio,
+        egui::Stroke::new(1.0, p.borde),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn barra_por_estilo(ui: &mut egui::Ui, p: &Paleta, frac: f32, estilo: &str, alto: f32) {
+    if estilo == "onda" {
+        barra_onda(ui, p, frac, alto);
+    } else {
+        barra_segmentada(ui, p, frac, alto);
+    }
+}
+
+
 fn barra_horizontal(ui: &mut egui::Ui, p: &Paleta, fraccion: f32, color: egui::Color32) {
     let ancho = ui.available_width().max(80.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ancho, 9.0), egui::Sense::hover());
@@ -16450,6 +16679,15 @@ fn copiar_nativo_windows(
     if let Ok(mut s) = estado.lock() {
         s.hechos = base + total;
     }
+    if let Ok(mut s) = estado.lock() {
+        if s.copiados.len() < 400 {
+            let n = origen
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            s.copiados.push((n, total));
+        }
+    }
     let escrito = std::fs::metadata(destino).map(|m| m.len()).unwrap_or(0);
     if escrito != total {
         return Err(std::io::Error::new(
@@ -16527,6 +16765,15 @@ fn copiar_archivo(
     }
     let _ = salida.sync_all();
     drop(salida);
+    if let Ok(mut s) = estado.lock() {
+        if s.copiados.len() < 400 {
+            let n = origen
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            s.copiados.push((n, total));
+        }
+    }
     let escrito = std::fs::metadata(destino).map(|m| m.len()).unwrap_or(0);
     if escrito != total {
         return Err(std::io::Error::new(
@@ -16892,6 +17139,7 @@ fn iniciar_copia_actualizaciones(
         errores: 0,
         importe: 0.0,
         pendientes: Vec::new(),
+        copiados: Vec::new(),
     }));
     let estado_hilo = estado.clone();
     let destino_cl = destino.clone();
