@@ -72,16 +72,18 @@ if(!ultimoPedido){document.getElementById('btnPedido').style.display='none';}
 let lista=[];
 try{lista=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){lista=[]}
 let catSel='Todas';
+let catsGlobal=[];
 function pintaCats(){
   const c=document.getElementById('cats');
   const cats=[];
   datos.forEach(x=>{const k=(x.categoria||'').trim();if(k&&cats.indexOf(k)<0)cats.push(k)});
   cats.sort();
-  let h='<button class="chip'+(catSel==='Todas'?' on':'')+'" onclick="setCat('Todas')">Todas</button>';
-  cats.forEach(k=>{h+='<button class="chip'+(catSel===k?' on':'')+'" onclick="setCat(''+k.replace(/'/g,"")+'')">'+esc(k)+'</button>'});
+  catsGlobal=cats;
+  let h='<button class="chip'+(catSel==='Todas'?' on':'')+'" onclick="setCatIdx(-1)">Todas</button>';
+  cats.forEach(function(k,i){h+='<button class="chip'+(catSel===k?' on':'')+'" onclick="setCatIdx('+i+')">'+esc(k)+'</button>'});
   c.innerHTML=h;
 }
-function setCat(k){catSel=k;pintaCats();pinta();}
+function setCatIdx(i){catSel=i<0?'Todas':catsGlobal[i];pintaCats();pinta();}
 function guarda(){localStorage.setItem(KEY,JSON.stringify(lista));pintaBarra()}
 function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function enLista(id){return lista.indexOf(id)>=0}
