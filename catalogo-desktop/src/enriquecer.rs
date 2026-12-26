@@ -203,7 +203,17 @@ fn buscar(
     if necesita_imagen {
         if let Some(url) = portada {
             if url_http(&url) {
-                if let Some(ruta) = descargar_portada(&url, it.id, carpeta) {
+                let dir_item = {
+                    let p = PathBuf::from(&it.ruta);
+                    if p.is_dir() {
+                        Some(p)
+                    } else {
+                        p.parent().map(|x| x.to_path_buf())
+                    }
+                };
+                if let Some(ruta) =
+                    descargar_portada(&url, it.id, carpeta, dir_item.as_deref())
+                {
                     imagen = Some(ruta);
                 }
             }
@@ -517,7 +527,12 @@ fn enc(texto: &str) -> String {
     out
 }
 
-fn descargar_portada(url: &str, id: i64, carpeta: &Path) -> Option<String> {
+fn descargar_portada(
+    url: &str,
+    id: i64,
+    carpeta: &Path,
+    dir_item: Option<&Path>,
+) -> Option<String> {
     let bytes = http(url)?;
     if bytes.len() < 800 || bytes.len() > 8_000_000 {
         return None;
@@ -529,6 +544,14 @@ fn descargar_portada(url: &str, id: i64, carpeta: &Path) -> Option<String> {
     } else {
         "jpg"
     };
+    // Primero se guarda dentro de la carpeta del titulo, como una portada
+    // mas; si esa carpeta no existe, en la cache portadas_web.
+    if let Some(d) = dir_item.filter(|d| d.is_dir()) {
+        let ruta = d.join(format!("portada_catalogo.{}", ext));
+        if std::fs::write(&ruta, &bytes).is_ok() {
+            return Some(ruta.display().to_string());
+        }
+    }
     let dir = carpeta.join("portadas_web");
     std::fs::create_dir_all(&dir).ok()?;
     let ruta = dir.join(format!("{}.{}", id, ext));

@@ -4185,6 +4185,52 @@ impl App {
                             abrir_archivo(imagen);
                         }
                     }
+                    if pill(ui, "🖼 Cambiar portada…", false)
+                        .on_hover_text("Elegir otra imagen de portada para este título")
+                        .clicked()
+                    {
+                        if let Some(img) = rfd::FileDialog::new()
+                            .add_filter("Imagen", &["jpg", "jpeg", "png", "webp", "bmp"])
+                            .pick_file()
+                        {
+                            let ext = img
+                                .extension()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "jpg".into());
+                            let dir = {
+                                let rp = PathBuf::from(&item.ruta);
+                                if rp.is_dir() {
+                                    rp
+                                } else {
+                                    rp.parent().map(|x| x.to_path_buf()).unwrap_or_default()
+                                }
+                            };
+                            if !dir.is_dir() {
+                                self.estado = "La carpeta del título no existe.".into();
+                            } else {
+                                let dest = dir.join(format!("portada_custom.{}", ext));
+                                match std::fs::copy(&img, &dest) {
+                                    Ok(_) => {
+                                        let txt = dest.display().to_string();
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_imagen(item.id, &txt);
+                                        }
+                                        if let Some(x) = self.items.iter_mut().find(|x| x.id == item.id) {
+                                            x.imagen = Some(txt.clone());
+                                        }
+                                        if let Some(v) = self.visor.as_mut() {
+                                            v.imagen = Some(txt.clone());
+                                        }
+                                        self.portadas.solicitar(&txt);
+                                        self.estado = "Portada cambiada.".into();
+                                    }
+                                    Err(e) => {
+                                        self.estado = format!("No se pudo guardar la portada: {}", e);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if pill(ui, "Renombrar carpeta…", false).clicked() {
                         let ruta = PathBuf::from(&item.ruta);
                         let nombre = ruta

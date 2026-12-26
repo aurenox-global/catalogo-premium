@@ -21,36 +21,40 @@ const HTML: &str = r#"<!doctype html>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
-body{background:#121216;color:#f2f2f5;font-family:-apple-system,Helvetica,Arial,sans-serif;padding-bottom:80px;font-size:16px}
-header{position:-webkit-sticky;position:sticky;top:0;background:#1a1a21;padding:10px;display:flex;align-items:center;z-index:2}
-h1{font-size:16px;margin:0 8px 0 0;white-space:nowrap}
-#q{flex:1;min-width:0;height:38px;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:0 8px;font-size:16px}
-header button{height:38px;margin-left:6px;background:#2b2b3a;border:0;color:#fff;padding:0 10px;border-radius:10px;font-size:13px;white-space:nowrap}
+body{background:#04050a;background:linear-gradient(180deg,#0a1124 0%,#04050a 55%);background-attachment:fixed;color:#f2f5ff;font-family:-apple-system,Helvetica,Arial,sans-serif;padding-bottom:82px;font-size:16px;min-height:100vh}
+header{position:-webkit-sticky;position:sticky;top:0;background:rgba(15,22,40,.92);padding:10px;display:flex;align-items:center;z-index:2;border-bottom:1px solid rgba(120,140,200,.16)}
+h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap;letter-spacing:1px;color:#c9b8ff}
+#q{flex:1;min-width:0;height:38px;background:#0f1a33;border:1px solid #253358;color:#f2f5ff;border-radius:12px;padding:0 10px;font-size:16px}
+header button{height:38px;margin-left:6px;background:#1a2747;border:1px solid #2a3a63;color:#e6ecff;padding:0 10px;border-radius:12px;font-size:13px;white-space:nowrap}
+#cats{display:flex;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:8px 8px 4px;background:rgba(10,16,30,.55)}
+.chip{flex:0 0 auto;margin-right:6px;background:#121d36;border:1px solid #22314f;color:#b9c4dd;border-radius:999px;padding:7px 13px;font-size:13px;white-space:nowrap}
+.chip.on{background:#7c5cff;border-color:#7c5cff;color:#fff;font-weight:600}
 #g{display:flex;flex-wrap:wrap;padding:8px}
-.card{width:calc(50% - 12px);margin:6px;background:#1a1a21;border-radius:12px;position:relative;overflow:hidden}
-.card img{width:100%;height:200px;object-fit:cover;display:block;background:#22222c}
-.ph{width:100%;height:200px;display:flex;align-items:center;justify-content:center;color:#78788c;font-size:11px;background:#22222c}
-.t{padding:8px;font-size:13px;font-weight:600;line-height:1.25}
-.m{padding:0 8px 9px;font-size:11px;color:#9a9aab}
-.plus{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:16px;border:0;background:#3b2f7a;color:#fff;font-size:19px;line-height:32px;text-align:center;padding:0}
+.card{width:calc(50% - 12px);margin:6px;background:#101a30;border:1px solid #1c2a46;border-radius:16px;position:relative;overflow:hidden}
+.card img{width:100%;height:200px;object-fit:cover;display:block;background:#16213a}
+.ph{width:100%;height:200px;display:flex;align-items:center;justify-content:center;color:#7c8ab0;font-size:11px;background:#16213a}
+.t{padding:8px;font-size:13px;font-weight:600;line-height:1.25;color:#f2f5ff}
+.m{padding:0 8px 9px;font-size:11px;color:#8f9bb3}
+.plus{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:16px;border:0;background:rgba(124,92,255,.92);color:#fff;font-size:19px;line-height:32px;text-align:center;padding:0}
 .plus.on{background:#2b9a63}
-.empty{padding:60px 20px;text-align:center;color:#9a9aab;width:100%}
-#lista,#carrito{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
-.cab{position:-webkit-sticky;position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-size:16px}
-.cab button{background:#2b2b3a;border:0;color:#fff;padding:9px 14px;border-radius:10px;font-size:14px}
+.empty{padding:60px 20px;text-align:center;color:#8f9bb3;width:100%}
+#lista,#carrito{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:linear-gradient(180deg,#0a1124,#04050a);z-index:5;overflow:auto;padding:0 0 30px}
+.cab{position:-webkit-sticky;position:sticky;top:0;background:rgba(15,22,40,.95);display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-size:16px;border-bottom:1px solid rgba(120,140,200,.16)}
+.cab button{background:#1a2747;border:1px solid #2a3a63;color:#fff;padding:9px 14px;border-radius:12px;font-size:14px}
 .items{padding:12px}
-.dl{display:block;padding:12px 14px;margin-bottom:8px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;color:#f2f2f5;text-decoration:none;font-size:14px}
+.dl{display:block;padding:12px 14px;margin-bottom:8px;background:#101a30;border:1px solid #1c2a46;border-radius:14px;color:#f2f5ff;text-decoration:none;font-size:14px}
 .dl span{display:block}
-.dl em{display:block;font-style:normal;color:#9a9aab;font-size:12px;margin-top:4px}
-.vacio{padding:24px;text-align:center;color:#9a9aab}
-#barra{position:fixed;left:0;right:0;bottom:0;background:#1a1a21;border-top:1px solid #2c2c38;padding:10px 12px;display:flex;align-items:center;justify-content:space-between}
-#barra button{background:#5b4bd8;border:0;color:#fff;padding:12px 14px;border-radius:12px;font-size:15px;font-weight:600}
+.dl em{display:block;font-style:normal;color:#8f9bb3;font-size:12px;margin-top:4px}
+.vacio{padding:24px;text-align:center;color:#8f9bb3}
+#barra{position:fixed;left:0;right:0;bottom:0;background:rgba(15,22,40,.95);border-top:1px solid rgba(120,140,200,.18);padding:10px 12px;display:flex;align-items:center;justify-content:space-between}
+#barra button{background:#7c5cff;border:0;color:#fff;padding:12px 14px;border-radius:14px;font-size:15px;font-weight:600}
 .form{padding:14px}
-.form input,.form select{width:100%;height:46px;margin-bottom:10px;background:#22222c;border:1px solid #2c2c38;color:#f2f2f5;border-radius:10px;padding:0 12px;font-size:16px}
-.form button{width:100%;background:#5b4bd8;border:0;color:#fff;padding:14px;border-radius:12px;font-size:16px;font-weight:600}
+.form input,.form select{width:100%;height:46px;margin-bottom:10px;background:#0f1a33;border:1px solid #253358;color:#f2f5ff;border-radius:12px;padding:0 12px;font-size:16px}
+.form button{width:100%;background:#7c5cff;border:0;color:#fff;padding:14px;border-radius:14px;font-size:16px;font-weight:600}
 @media (min-width:620px){.card{width:calc(25% - 12px)}}
 </style></head><body>
 <header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."><button id="btnLista">Mi lista</button><button id="btnPedido" onclick="verPedido()">Mi pedido</button></header>
+<div id="cats"></div>
 <main id="g"></main>
 <div id="barra"><span id="resumen">Mi lista vacía</span><button onclick="verCarrito()">Enviar pedido</button></div>
 <div id="lista"></div>
@@ -67,6 +71,17 @@ function verPedido(){
 if(!ultimoPedido){document.getElementById('btnPedido').style.display='none';}
 let lista=[];
 try{lista=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){lista=[]}
+let catSel='Todas';
+function pintaCats(){
+  const c=document.getElementById('cats');
+  const cats=[];
+  datos.forEach(x=>{const k=(x.categoria||'').trim();if(k&&cats.indexOf(k)<0)cats.push(k)});
+  cats.sort();
+  let h='<button class="chip'+(catSel==='Todas'?' on':'')+'" onclick="setCat('Todas')">Todas</button>';
+  cats.forEach(k=>{h+='<button class="chip'+(catSel===k?' on':'')+'" onclick="setCat(''+k.replace(/'/g,"")+'')">'+esc(k)+'</button>'});
+  c.innerHTML=h;
+}
+function setCat(k){catSel=k;pintaCats();pinta();}
 function guarda(){localStorage.setItem(KEY,JSON.stringify(lista));pintaBarra()}
 function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function enLista(id){return lista.indexOf(id)>=0}
@@ -78,7 +93,7 @@ function mas(id,ev){ev.stopPropagation();const i=lista.indexOf(id);if(i>=0)lista
 function pinta(){
   const f=document.getElementById('q').value.toLowerCase();
   const g=document.getElementById('g');
-  const l=datos.filter(x=>(x.titulo||'').toLowerCase().includes(f));
+  const l=datos.filter(x=>(x.titulo||'').toLowerCase().includes(f)&&(catSel==='Todas'||(x.categoria||'')===catSel));
   if(!l.length){g.innerHTML='<div class="empty">Sin resultados</div>';return}
   g.innerHTML=l.map(x=>{
     const meta=[x.anio||'',x.temporada?('T'+x.temporada):(x.genero||'')].filter(Boolean).join(' · ');
@@ -137,7 +152,7 @@ async function enviar(){
     }else{msj.textContent='No se pudo enviar el pedido.';}
   }catch(e){msj.textContent='Sin conexión con la PC.';}
 }
-fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pintaBarra();pinta()}).catch(()=>{
+fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pintaBarra();pintaCats();pinta()}).catch(()=>{
   document.getElementById('g').innerHTML='<div class="empty">No se pudo cargar el catálogo</div>';
 });
 document.getElementById('q').addEventListener('input',pinta);
@@ -372,14 +387,20 @@ fn responder_archivo(
     stream: &mut TcpStream,
     ruta: &Path,
     nombre: &str,
-    tipo: &str,
+    _tipo: &str,
 ) -> std::io::Result<()> {
     let meta = std::fs::metadata(ruta)?;
+    // application/octet-stream + attachment: Safari/iOS lo descarga en Archivos
+    // en lugar de intentar reproducirlo.
+    let ascii: String = nombre
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .collect();
     let cabecera = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        tipo,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{}\"; filename*=UTF-8''{}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         meta.len(),
-        nombre.replace('"', "_")
+        ascii.replace('"', "_"),
+        pct_encode(nombre)
     );
     stream.write_all(cabecera.as_bytes())?;
     let mut f = std::fs::File::open(ruta)?;
@@ -718,7 +739,7 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| it.titulo.clone());
                         html.push_str(&format!(
-                            r#"<a href="pedido_archivo/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
+                            r#"<a href="../pedido_archivo/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
                             p.id,
                             idx,
                             html_escape(&nombre),
@@ -731,7 +752,7 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                         ));
                         for (rel, titulo, peso) in listar_capitulos(&base.display().to_string()) {
                             html.push_str(&format!(
-                                r#"<a href="pedido_archivo/{}/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
+                                r#"<a href="../pedido_archivo/{}/{}/{}"><span>{}</span><em>{} MB</em></a>"#,
                                 p.id,
                                 idx,
                                 pct_encode(&rel),
