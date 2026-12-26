@@ -31,11 +31,19 @@ main{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:
 .t{padding:8px;font-size:13px;font-weight:600;line-height:1.25}
 .m{padding:0 8px 9px;font-size:11px;color:#9a9aab}
 .empty{padding:60px 20px;text-align:center;color:#9a9aab}
+#lista{display:none;position:fixed;inset:0;background:#121216;z-index:5;overflow:auto;padding:0 0 30px}
+.cab{position:sticky;top:0;background:#1a1a21;display:flex;justify-content:space-between;align-items:center;padding:14px 16px;font-size:16px}
+.cab button{background:#2b2b3a;border:0;color:#fff;padding:9px 14px;border-radius:10px;font-size:14px}
+.items{padding:14px;display:flex;flex-direction:column;gap:8px}
+.dl{display:flex;justify-content:space-between;gap:10px;padding:12px 14px;background:#1a1a21;border:1px solid #2c2c38;border-radius:12px;color:#f2f2f5;text-decoration:none;font-size:14px}
+.dl em{font-style:normal;color:#9a9aab;font-size:12px}
+.vacio{padding:30px;text-align:center;color:#9a9aab}
 </style></head><body>
 <header><h1>CATÁLOGO</h1><input id="q" placeholder="Buscar..."></header>
 <main id="g"></main>
 <script>
 let datos=[];
+function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function pinta(){
   const f=document.getElementById('q').value.toLowerCase();
   const g=document.getElementById('g');
@@ -44,8 +52,26 @@ function pinta(){
   g.innerHTML=lista.map(x=>{
     const meta=[x.anio||'',x.temporada?('T'+x.temporada):(x.genero||'')].filter(Boolean).join(' · ');
     const img=x.portada_url?('<img loading="lazy" src="'+x.portada_url+'">'):'<div class="ph">SIN PORTADA</div>';
-    return '<div class="card" onclick="alert(\''+String(x.titulo).replace(/'/g,"\\'")+'\')">'+img+'<div class="t">'+(x.titulo||'')+'</div><div class="m">'+meta+'</div></div>';
+    return '<div class="card" onclick="abrir('+Number(x.id)+')">'+img+'<div class="t">'+esc(x.titulo||'')+'</div><div class="m">'+esc(meta)+'</div></div>';
   }).join('');
+}
+function cerrar(){document.getElementById('lista').style.display='none'}
+async function abrir(id){
+  const caja=document.getElementById('lista');
+  caja.style.display='block';
+  caja.innerHTML='<div class="cab"><b>Cargando...</b><button onclick="cerrar()">Cerrar</button></div>';
+  try{
+    const r=await fetch('capitulos/'+id,{cache:'no-store'});
+    const j=await r.json();
+    if(!j.items||!j.items.length){caja.innerHTML='<div class="cab"><b>'+esc(j.titulo||'')+'</b><button onclick="cerrar()">Cerrar</button></div><div class="vacio">Sin archivos para descargar.</div>';return;}
+    let h='<div class="cab"><b>'+esc(j.titulo||'')+'</b><button onclick="cerrar()">Cerrar</button></div><div class="items">';
+    j.items.forEach(function(c){
+      const url='descargar/'+id+'/'+encodeURIComponent(c.rel);
+      h+='<a class="dl" href="'+url+'" download><span>'+esc(c.titulo)+'</span><em>'+Math.round((c.peso||0)/1048576)+' MB</em></a>';
+    });
+    h+='</div>';
+    caja.innerHTML=h;
+  }catch(e){caja.innerHTML='<div class="cab"><b>Error al cargar</b><button onclick="cerrar()">Cerrar</button></div>';}
 }
 fetch('catalogo.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{datos=j.items||[];pinta()}).catch(()=>{
   document.getElementById('g').innerHTML='<div class="empty">No se pudo cargar el catálogo</div>';
@@ -207,6 +233,71 @@ fn responder(stream: &mut TcpStream, estado: &str, tipo: &str, cuerpo: &[u8]) ->
     );
     stream.write_all(cabecera.as_bytes())?;
     stream.write_all(cuerpo)?;
+    stream.flush()
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(
+                std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""),
+                16,
+            ) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn tipo_archivo(nombre: &str) -> &'static str {
+    let low = nombre.to_lowercase();
+    if low.ends_with(".mp4") || low.ends_with(".m4v") {
+        "video/mp4"
+    } else if low.ends_with(".mkv") {
+        "video/x-matroska"
+    } else if low.ends_with(".webm") {
+        "video/webm"
+    } else if low.ends_with(".mov") {
+        "video/quicktime"
+    } else if low.ends_with(".avi") {
+        "video/x-msvideo"
+    } else if low.ends_with(".ts") {
+        "video/mp2t"
+    } else if low.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if low.ends_with(".jpg") || low.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if low.ends_with(".png") {
+        "image/png"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn responder_archivo(
+    stream: &mut TcpStream,
+    ruta: &Path,
+    nombre: &str,
+    tipo: &str,
+) -> std::io::Result<()> {
+    let meta = std::fs::metadata(ruta)?;
+    let cabecera = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        tipo,
+        meta.len(),
+        nombre.replace('"', "_")
+    );
+    stream.write_all(cabecera.as_bytes())?;
+    let mut f = std::fs::File::open(ruta)?;
+    std::io::copy(&mut f, stream)?;
     stream.flush()
 }
 
@@ -464,6 +555,34 @@ fn atender(mut stream: TcpStream, db_path: &str, token: &str, negocio: &str, bas
                 .to_string();
                 return responder(&mut stream, "200 OK", "application/json; charset=utf-8", cuerpo.as_bytes())
                     .map_err(Into::into);
+            }
+        }
+        return responder(&mut stream, "404 Not Found", "text/plain", b"no")
+            .map_err(Into::into);
+    }
+    if let Some(rest) = rel.strip_prefix("descargar/") {
+        if let Some((id_txt, rel_enc)) = rest.split_once('/') {
+            if let Ok(id) = id_txt.parse::<i64>() {
+                let db = Db::open(db_path)?;
+                if let Some(item) = db.media()?.into_iter().find(|m| m.id == id) {
+                    let base = PathBuf::from(normalizar_ruta(&item.ruta));
+                    let rel_dec = pct_decode(rel_enc);
+                    let archivo = base.join(rel_dec.trim_start_matches(['/', '\\']));
+                    let ok_base = std::fs::canonicalize(&base)
+                        .ok()
+                        .zip(std::fs::canonicalize(&archivo).ok())
+                        .map(|(b, a)| a.starts_with(&b))
+                        .unwrap_or(false);
+                    if ok_base && archivo.is_file() {
+                        let nombre = archivo
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "archivo".into());
+                        let tipo = tipo_archivo(&nombre);
+                        return responder_archivo(&mut stream, &archivo, &nombre, tipo)
+                            .map_err(Into::into);
+                    }
+                }
             }
         }
         return responder(&mut stream, "404 Not Found", "text/plain", b"no")

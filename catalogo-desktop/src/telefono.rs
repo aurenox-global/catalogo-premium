@@ -272,6 +272,26 @@ try {
       }
     }
 
+    if(-not $ok){
+      # iPhone: probar en las subcarpetas existentes de DCIM (100APPLE, etc.)
+      try {
+        $dcim = $almacen.GetFolder.Items() | Where-Object { $_.Name -ieq 'DCIM' -and $_.IsFolder } | Select-Object -First 1
+        if($dcim){
+          $subs = @($dcim.GetFolder.Items() | Where-Object { $_.IsFolder })
+          foreach($sd in $subs){
+            $cf = $sd.GetFolder
+            try { $cf.CopyHere($p, 20) } catch { $detalle = $_.Exception.Message }
+            for($i=0; $i -lt 24; $i++){
+              Start-Sleep -Milliseconds 400
+              $hay = $cf.Items() | Where-Object { $_.Name -eq $nombre } | Select-Object -First 1
+              if($hay){ $ok = $true; break }
+            }
+            if($ok){ break }
+          }
+        }
+      } catch { }
+    }
+
     if($ok){ Pon ("OK " + $nombre) } else {
       if($detalle){ Pon ("ERR " + $nombre + " :: " + $detalle) } else { Pon ("ERR " + $nombre) }
     }
