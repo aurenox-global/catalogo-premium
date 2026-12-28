@@ -671,21 +671,84 @@ pub fn leer_portapapeles() -> (Vec<PathBuf>, bool) {
 
 /// Expulsa (desmonta) una unidad extraible.
 #[cfg(target_os = "windows")]
+fn raiz_sigue_montada(letra: &str) -> bool {
+    let l = letra.trim_end_matches('\\');
+    let raiz = format!("{}\\\\", l);
+    let existe = std::path::Path::new(&raiz).exists();
+    if !existe {
+        return false;
+    }
+    unidades()
+        .iter()
+        .any(|u| u.letra.trim_end_matches('\\').eq_ignore_ascii_case(l))
+}
+
 pub fn expulsar(letra: &str) -> Result<(), String> {
     let limpio = letra.trim_end_matches('\\').to_string();
+    if let Some(l) = letra_de_raiz(&limpio) {
+        if es_unidad_sistema(&l) {
+            return Err("No se puede expulsar la unidad del sistema.".into());
+        }
+    }
     let ps = format!(
-        "$ErrorActionPreference='Stop'; $sh=New-Object -ComObject Shell.Application;          $d=$sh.Namespace(17).ParseName('{}');          if ($d) {{ $d.InvokeVerb('Eject'); Start-Sleep -Milliseconds 800 }}          else {{ throw 'unidad no encontrada' }}",
+        "$ErrorActionPreference='Stop'; $sh=New-Object -ComObject Shell.Application; $d=$sh.Namespace(17).ParseName('{}'); if ($d) {{ $d.InvokeVerb('Eject'); Start-Sleep -Milliseconds 1200 }} else {{ throw 'unidad no encontrada' }}",
         limpio
     );
     let salida = catalogo_core::proc::comando("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if salida.status.success() {
-        return Ok(());
+        .output();
+    if salida.map(|s| s.status.success()).unwrap_or(false) {
+        for _ in 0..10 {
+            if !raiz_sigue_montada(&limpio) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
     }
     // Alternativa: ioctl de expulsion
-    ioctl_expulsar(&limpio)
+    if ioctl_expulsar(&limpio).is_ok() {
+        for _ in 0..6 {
+            if !raiz_sigue_montada(&limpio) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    Err("La unidad está siendo usada por otro programa.".into())
+}
+
+/// Fuerza el desmontaje de la unidad aunque otro programa la esté usando
+/// y luego intenta expulsarla. Para memorias USB impide seguir usándola hasta
+/// volver a conectarla.
+pub fn expulsar_forzado(letra: &str) -> Result<(), String> {
+    let limpio = letra.trim_end_matches('\\').to_string();
+    let letra_sola = letra_de_raiz(&limpio).unwrap_or_else(|| limpio.clone());
+    let letra_sola = letra_sola.trim_end_matches(':').to_string();
+    if es_unidad_sistema(&format!("{}:\\", letra_sola)) {
+        return Err("No se puede expulsar la unidad del sistema.".into());
+    }
+    let ps = format!(
+        "$ErrorActionPreference='SilentlyContinue'; $l='{l}'; try {{ Dismount-Volume -DriveLetter $l -Force -ErrorAction Stop }} catch {{ try {{ mountvol ($l + ':') /P | Out-Null }} catch {{ }} }}; Start-Sleep -Milliseconds 500; $sh=New-Object -ComObject Shell.Application; $d=$sh.Namespace(17).ParseName($l + ':'); if ($d) {{ $d.InvokeVerb('Eject'); Start-Sleep -Milliseconds 900 }}",
+        l = letra_sola
+    );
+    let _ = catalogo_core::proc::comando("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        .output();
+    for _ in 0..12 {
+        if !raiz_sigue_montada(&limpio) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if ioctl_expulsar(&limpio).is_ok() {
+        for _ in 0..6 {
+            if !raiz_sigue_montada(&limpio) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    Err("No se pudo forzar la expulsión. Cierra los programas que usan la unidad e inténtalo de nuevo.".into())
 }
 
 #[cfg(target_os = "windows")]

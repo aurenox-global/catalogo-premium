@@ -66,7 +66,7 @@ fn categoria_canonica(s: &str) -> String {
 }
 
 fn misma_categoria(a: &str, b: &str) -> bool {
-    sin_acentos(a.trim()) == sin_acentos(b.trim())
+    sin_acentos(a.trim()).to_lowercase() == sin_acentos(b.trim()).to_lowercase()
 }
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -904,6 +904,16 @@ struct UpdateInfo {
     setup_url: String,
 }
 
+#[derive(Clone)]
+struct CopiaItemPlan {
+    origen: PathBuf,
+    destino: PathBuf,
+    nombre: String,
+    tam: u64,
+    /// 0 pendiente, 1 copiando, 2 hecho, 3 omitido/quitado, 4 error.
+    estado: u8,
+}
+
 struct CopiaEstado {
     activo: bool,
     hechos: u64,
@@ -920,6 +930,12 @@ struct CopiaEstado {
     pendientes: Vec<(PathBuf, PathBuf, u64)>,
     /// Nombres de los archivos ya copiados en este trabajo.
     copiados: Vec<(String, u64)>,
+    /// Lista de archivos del trabajo actual (para mostrar y quitar pendientes).
+    plan: Vec<CopiaItemPlan>,
+    /// Archivo que se está copiando ahora.
+    actual: String,
+    /// Puesta a true por el botón «Siguiente» para saltar el archivo actual.
+    saltar: bool,
 }
 
 #[derive(Clone)]
@@ -1125,10 +1141,17 @@ struct App {
     red_ex_msg: String,
     red_ex_cargando: bool,
     red_ex_rx: Option<std::sync::mpsc::Receiver<Result<Vec<red::EntradaRed>, String>>>,
+    unidades_ocultas: Vec<String>,
+    unidades_rapidas: Vec<String>,
+    unidades_protegidas: Vec<String>,
+    mostrar_unidades_ocultas: bool,
+    expulsar_error: Option<Unidad>,
+    ultimo_rev_letras: std::time::Instant,
     unidad_sel: Option<Unidad>,
     ex_ruta: std::path::PathBuf,
     ex_entradas: Vec<Entrada>,
     ex_sel: Option<std::path::PathBuf>,
+    ex_marcados: Vec<std::path::PathBuf>,
     ex_msg: String,
     ex_renombrar: Option<(std::path::PathBuf, String)>,
     ex_nueva: Option<String>,
@@ -1663,6 +1686,9 @@ impl App {
         let (red_tx, red_rx) = std::sync::mpsc::channel();
         red::iniciar_cliente(red_pares.clone(), red_tx);
         let red_compartir = db.as_ref().map(red::compartir).unwrap_or(true);
+        let unidades_ocultas_cfg = cfg_lista(&db, "unidades_ocultas");
+        let unidades_rapidas_cfg = cfg_lista(&db, "unidades_rapidas");
+        let unidades_protegidas_cfg = cfg_lista(&db, "unidades_protegidas");
         let unidades_mosaico = db
             .as_ref()
             .and_then(|d| d.get_config("unidades_vista").ok().flatten())
@@ -1821,10 +1847,17 @@ impl App {
             red_ex_msg: String::new(),
             red_ex_cargando: false,
             red_ex_rx: None,
+            unidades_ocultas: unidades_ocultas_cfg,
+            unidades_rapidas: unidades_rapidas_cfg,
+            unidades_protegidas: unidades_protegidas_cfg,
+            mostrar_unidades_ocultas: false,
+            expulsar_error: None,
+            ultimo_rev_letras: std::time::Instant::now(),
             unidad_sel: None,
             ex_ruta: std::path::PathBuf::new(),
             ex_entradas: Vec::new(),
             ex_sel: None,
+            ex_marcados: Vec::new(),
             ex_msg: String::new(),
             ex_renombrar: None,
             ex_nueva: None,
@@ -3300,6 +3333,11 @@ impl eframe::App for App {
             }
         }
 
+        if self.ultimo_rev_letras.elapsed().as_secs() >= 10 {
+            self.ultimo_rev_letras = std::time::Instant::now();
+            self.revisar_cambio_letras();
+        }
+
         if let Some(rx) = self.red_ex_rx.take() {
             match rx.try_recv() {
                 Ok(res) => {
@@ -3916,6 +3954,7 @@ impl eframe::App for App {
             ui.add_space(8.0);
             if let Some(cat) = cat_elegida {
                 self.categoria_filtro = cat;
+                self.vista.firma = 0;
                 self.solo_nuevos = false;
                 // Al cambiar de categoría se limpian género y año para que la
                 // categoría nueva no parezca vacía por un filtro anterior.
@@ -3989,6 +4028,32 @@ impl eframe::App for App {
                         .size(11.0)
                         .color(t_tenue()),
                 );
+                if !self.cola.is_empty() {
+                    ui.add_space(10.0);
+                    if boton_primario(
+                        ui,
+                        &format!("Copiar seleccionados ({})", self.cola.len()),
+                    )
+                    .on_hover_text("Elegir dispositivo y copiar los títulos seleccionados")
+                    .clicked()
+                    {
+                        self.pedido_sel = None;
+                        let activa = self
+                            .copia
+                            .as_ref()
+                            .map(|c| {
+                                let e = c.lock().unwrap();
+                                e.activo && !e.terminado
+                            })
+                            .unwrap_or(false);
+                        if !activa {
+                            self.copia = None;
+                            self.usb_destino = None;
+                            self.liberar = false;
+                        }
+                        self.mostrar_usb = true;
+                    }
+                }
             });
             if idx.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -4240,6 +4305,9 @@ impl eframe::App for App {
         }
         if self.reparar_unidad.is_some() || self.reparacion.is_some() {
             self.ventana_reparar(ctx);
+        }
+        if self.expulsar_error.is_some() {
+            self.ventana_expulsar_forzado(ctx);
         }
         if self.unidad_sel.is_some() {
             self.ventana_explorador(ctx);
@@ -5650,6 +5718,10 @@ impl App {
 
     fn tarjeta(&mut self, ui: &mut egui::Ui, item: &MediaItem, ancho: f32) {
         let p = paleta(tema_actual());
+        let en_cola = self
+            .cola
+            .iter()
+            .any(|c| c.id == item.id || c.ruta == item.ruta);
         let pad = 8.0f32;
         let alto_img = (ancho * 1.42).max(132.0);
         let ancho_carta = ancho;
@@ -5720,6 +5792,58 @@ impl App {
         }
         if !pintada {
             pintar_marcador(ui, zona_img, &item.titulo);
+        }
+        if en_cola {
+            ui.painter().rect_stroke(
+                marco.shrink(1.0),
+                17.0,
+                egui::Stroke::new(1.6, p.acento),
+                egui::StrokeKind::Inside,
+            );
+        }
+        {
+            let centro = egui::pos2(zona_img.left() + 24.0, zona_img.bottom() - 24.0);
+            let br = egui::Rect::from_center_size(centro, egui::vec2(32.0, 30.0));
+            let resp = ui
+                .interact(
+                    br,
+                    ui.id().with(("sel_carta", item.id)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text("Seleccionar para copiar");
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.painter().circle_filled(
+                centro,
+                14.0,
+                if en_cola {
+                    p.acento
+                } else {
+                    egui::Color32::from_black_alpha(165)
+                },
+            );
+            ui.painter().circle_stroke(
+                centro,
+                14.0,
+                egui::Stroke::new(1.3, if en_cola { egui::Color32::WHITE } else { p.borde }),
+            );
+            ui.painter().text(
+                centro,
+                egui::Align2::CENTER_CENTER,
+                if en_cola { "✓" } else { "+" },
+                egui::FontId::proportional(15.0),
+                egui::Color32::WHITE,
+            );
+            if resp.clicked() {
+                if en_cola {
+                    self.cola
+                        .retain(|c| c.id != item.id && c.ruta != item.ruta);
+                } else {
+                    self.cola.push(item.clone());
+                }
+                return;
+            }
         }
         if item.imagen.is_none() && ver_imagen {
             let activo = !self.portada_descargando.contains(&item.id);
@@ -7657,12 +7781,179 @@ capitulos={}
         self.ex_entradas = usb::listar_rapido(&ruta);
         self.ex_tamanos.clear();
         self.ex_sel = None;
+        self.ex_marcados.clear();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let lista = usb::tamanos(&ruta);
             let _ = tx.send(lista);
         });
         self.ex_rx = Some(rx);
+    }
+
+    fn revisar_cambio_letras(&mut self) {
+        let Some(db) = &self.db else { return };
+        let raices = match db.raices() {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let faltan: Vec<String> = raices
+            .iter()
+            .filter(|r| !Path::new(&r.ruta).exists())
+            .map(|r| r.ruta.clone())
+            .collect();
+        if faltan.is_empty() {
+            return;
+        }
+        let b = faltan[0].as_bytes();
+        if faltan.iter().any(|r| {
+            let b = r.as_bytes();
+            !(r.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        }) {
+            return;
+        }
+        let _ = b;
+        let discos = usb::unidades();
+        let mut viejas: Vec<String> = Vec::new();
+        for r in &faltan {
+            let old = r[..2].to_string();
+            if !viejas.iter().any(|x| x.eq_ignore_ascii_case(&old)) {
+                viejas.push(old);
+            }
+        }
+        let mut cambios: Vec<(String, String)> = Vec::new();
+        for old in &viejas {
+            let roots_old: Vec<&String> = faltan
+                .iter()
+                .filter(|r| r.len() >= 2 && r[..2].eq_ignore_ascii_case(old))
+                .collect();
+            let mut mejor: Option<(usize, String)> = None;
+            for u in &discos {
+                let letra = u
+                    .raiz
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_string();
+                if letra.len() != 2 || letra.eq_ignore_ascii_case(old) {
+                    continue;
+                }
+                let mut n = 0usize;
+                for r in &roots_old {
+                    let cand = format!("{}{}", letra, &r[2..]);
+                    if Path::new(&cand).exists() {
+                        n += 1;
+                    }
+                }
+                if n > 0 && mejor.as_ref().map(|m| n > m.0).unwrap_or(true) {
+                    mejor = Some((n, letra));
+                }
+            }
+            if let Some((_n, nueva)) = mejor {
+                cambios.push((old.clone(), nueva));
+            }
+        }
+        if cambios.is_empty() {
+            return;
+        }
+        let mut hechos: Vec<String> = Vec::new();
+        for (viejo, nuevo) in &cambios {
+            match db.remapa_prefijo_letra(viejo, nuevo) {
+                Ok(n) => {
+                    arranque::log(&format!(
+                        "catalogo: letra de disco {} -> {} ({} rutas actualizadas)",
+                        viejo, nuevo, n
+                    ));
+                    if n > 0 {
+                        hechos.push(format!("{} → {}", viejo, nuevo));
+                    }
+                }
+                Err(e) => {
+                    arranque::log(&format!(
+                        "catalogo: error cambiando letra {} -> {}: {}",
+                        viejo, nuevo, e
+                    ));
+                }
+            }
+        }
+        if !hechos.is_empty() {
+            self.recargar();
+            self.vista.firma = 0;
+            for (viejo, nuevo) in &cambios {
+                remapear_lista_prefijo(&mut self.unidades_ocultas, viejo, nuevo);
+                remapear_lista_prefijo(&mut self.unidades_rapidas, viejo, nuevo);
+                remapear_lista_prefijo(&mut self.unidades_protegidas, viejo, nuevo);
+            }
+            guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
+            guardar_lista_cfg(&self.db, "unidades_rapidas", &self.unidades_rapidas);
+            guardar_lista_cfg(&self.db, "unidades_protegidas", &self.unidades_protegidas);
+            self.unidades = usb::unidades();
+            let msg = format!(
+                "Cambio de letra del disco: {}. Catálogo actualizado.",
+                hechos.join(", ")
+            );
+            self.mostrar_aviso(&msg, "");
+            avisos::notificar_sistema("Catálogo Premium", &msg);
+        }
+    }
+
+    fn ventana_expulsar_forzado(&mut self, ctx: &egui::Context) {
+        let Some(u) = self.expulsar_error.clone() else {
+            return;
+        };
+        let p = paleta(tema_actual());
+        let mut cerrar = false;
+        let mut forzar = false;
+        let nombre = if u.etiqueta.trim().is_empty() {
+            u.letra.clone()
+        } else {
+            format!("{} ({})", u.etiqueta, u.letra)
+        };
+        egui::Window::new("Unidad en uso")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                ui.label(
+                    egui::RichText::new("La unidad está siendo usada")
+                        .size(14.0)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} está abierta por otro programa. Puedes cancelar o forzar la expulsión (se cerrará el acceso a la unidad).",
+                        nombre
+                    ))
+                    .size(11.0)
+                    .color(p.tenue),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "Cancelar").clicked() {
+                        cerrar = true;
+                    }
+                    if boton_primario(ui, "Forzar expulsión").clicked() {
+                        forzar = true;
+                    }
+                });
+            });
+        if forzar {
+            self.expulsar_error = None;
+            match usb::expulsar_forzado(&u.letra) {
+                Ok(_) => {
+                    self.ex_msg = format!("{} expulsada a la fuerza.", u.letra);
+                    self.unidad_sel = None;
+                }
+                Err(e) => self.ex_msg = e,
+            }
+            self.unidades = usb::unidades();
+        } else if cerrar {
+            self.expulsar_error = None;
+            self.ex_msg = "Expulsión cancelada.".into();
+        }
     }
 
     fn abrir_red_unidad(&mut self, pv: &red::PeerVista, u: &red::UnidadRed) {
@@ -7887,6 +8178,10 @@ capitulos={}
         let mut vista_cambio: Option<bool> = None;
         let mut copiar_clave = false;
         let mut aviso_red_click = false;
+        let mut ocultar_cambio: Option<(String, bool)> = None;
+        let mut rapida_cambio: Option<(String, bool)> = None;
+        let mut protegida_cambio: Option<(String, bool)> = None;
+        let mut ver_ocultas = self.mostrar_unidades_ocultas;
         if abierta && !self.tel_cargado {
             self.telefonos = telefono::listar();
             self.telefono_sel = if self.telefonos.is_empty() { None } else { Some(0) };
@@ -7914,9 +8209,18 @@ capitulos={}
                 let lista: Vec<Unidad> = self
                     .unidades
                     .iter()
-                    .filter(|u| u.total > 0)
+                    .filter(|u| {
+                        u.total > 0
+                            && (ver_ocultas
+                                || !en_lista_raiz(&self.unidades_ocultas, &u.raiz))
+                    })
                     .cloned()
                     .collect();
+                let n_ocultas = self
+                    .unidades
+                    .iter()
+                    .filter(|u| u.total > 0 && en_lista_raiz(&self.unidades_ocultas, &u.raiz))
+                    .count();
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(format!(
@@ -7927,6 +8231,27 @@ capitulos={}
                         .size(10.0)
                         .color(p.tenue),
                     );
+                    if n_ocultas > 0 {
+                        let mut v = ver_ocultas;
+                        if ui
+                            .checkbox(
+                                &mut v,
+                                egui::RichText::new(format!("Mostrar ocultas ({})", n_ocultas))
+                                    .size(9.5),
+                            )
+                            .changed()
+                        {
+                            ver_ocultas = v;
+                        }
+                    }
+                    if ui
+                        .small_button("📊 Estadísticas")
+                        .on_hover_text("Ver estadísticas de copias")
+                        .clicked()
+                    {
+                        self.recargar_estadisticas();
+                        self.mostrar_estadisticas = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .selectable_label(self.unidades_mosaico, "▦ Mosaico")
@@ -7976,6 +8301,9 @@ capitulos={}
                                             u,
                                             &self.estilo_barra,
                                             Some(celda),
+                                            en_lista_raiz(&self.unidades_ocultas, &u.raiz),
+                                            en_lista_raiz(&self.unidades_rapidas, &u.raiz),
+                                            en_lista_raiz(&self.unidades_protegidas, &u.raiz),
                                             &mut acc,
                                         );
                                         if (i + 1) % por_fila == 0 {
@@ -7992,6 +8320,15 @@ capitulos={}
                             if let Some(x) = acc.expulsar {
                                 expulsar = Some(x);
                             }
+                            if let Some(x) = acc.ocultar {
+                                ocultar_cambio = Some(x);
+                            }
+                            if let Some(x) = acc.rapida {
+                                rapida_cambio = Some(x);
+                            }
+                            if let Some(x) = acc.protegida {
+                                protegida_cambio = Some(x);
+                            }
                         } else {
                             let mut acc = UnidadAcciones::default();
                             for u in &lista {
@@ -8001,6 +8338,9 @@ capitulos={}
                                     u,
                                     &self.estilo_barra,
                                     None,
+                                    en_lista_raiz(&self.unidades_ocultas, &u.raiz),
+                                    en_lista_raiz(&self.unidades_rapidas, &u.raiz),
+                                    en_lista_raiz(&self.unidades_protegidas, &u.raiz),
                                     &mut acc,
                                 );
                                 ui.add_space(5.0);
@@ -8013,6 +8353,15 @@ capitulos={}
                             }
                             if let Some(x) = acc.expulsar {
                                 expulsar = Some(x);
+                            }
+                            if let Some(x) = acc.ocultar {
+                                ocultar_cambio = Some(x);
+                            }
+                            if let Some(x) = acc.rapida {
+                                rapida_cambio = Some(x);
+                            }
+                            if let Some(x) = acc.protegida {
+                                protegida_cambio = Some(x);
                             }
                         }
                         ui.add_space(8.0);
@@ -8467,6 +8816,34 @@ capitulos={}
                         });
                     });
             });
+        self.mostrar_unidades_ocultas = ver_ocultas;
+        if let Some((raiz, activo)) = ocultar_cambio {
+            set_en_lista(&mut self.unidades_ocultas, &raiz, activo);
+            guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
+            self.ex_msg = if activo {
+                "Unidad oculta de las listas de copia.".into()
+            } else {
+                "Unidad visible de nuevo.".into()
+            };
+        }
+        if let Some((raiz, activo)) = rapida_cambio {
+            set_en_lista(&mut self.unidades_rapidas, &raiz, activo);
+            guardar_lista_cfg(&self.db, "unidades_rapidas", &self.unidades_rapidas);
+            self.ex_msg = if activo {
+                "Copia rápida activada para esta unidad.".into()
+            } else {
+                "Copia rápida desactivada.".into()
+            };
+        }
+        if let Some((raiz, activo)) = protegida_cambio {
+            set_en_lista(&mut self.unidades_protegidas, &raiz, activo);
+            guardar_lista_cfg(&self.db, "unidades_protegidas", &self.unidades_protegidas);
+            self.ex_msg = if activo {
+                "Unidad protegida: no se expulsará por error.".into()
+            } else {
+                "Protección quitada de la unidad.".into()
+            };
+        }
         if let Some(m) = vista_cambio {
             self.unidades_mosaico = m;
             if let Some(db) = &self.db {
@@ -8556,12 +8933,34 @@ capitulos={}
             self.mostrar_telefonos = true;
         }
         if let Some(letra) = expulsar {
-            match usb::expulsar(&letra) {
-                Ok(_) => {
-                    self.ex_msg = format!("{} expulsada. Ya puedes retirarla.", letra);
-                    self.unidad_sel = None;
+            let unidad = self
+                .unidades
+                .iter()
+                .find(|u| u.letra == letra || u.raiz.to_string_lossy() == letra)
+                .cloned();
+            let protegida = unidad
+                .as_ref()
+                .map(|u| en_lista_raiz(&self.unidades_protegidas, &u.raiz))
+                .unwrap_or(false);
+            if protegida {
+                self.ex_msg = "Unidad protegida: no se expulsó.".into();
+            } else {
+                match usb::expulsar(&letra) {
+                    Ok(_) => {
+                        self.ex_msg = format!("{} expulsada. Ya puedes retirarla.", letra);
+                        self.unidad_sel = None;
+                    }
+                    Err(e) => {
+                        if e.contains("usando otro programa") {
+                            self.ex_msg = "La unidad está siendo usada por otro programa.".into();
+                            if let Some(u) = unidad {
+                                self.expulsar_error = Some(u);
+                            }
+                        } else {
+                            self.ex_msg = format!("No se pudo expulsar: {}", e);
+                        }
+                    }
                 }
-                Err(e) => self.ex_msg = format!("No se pudo expulsar: {}", e),
             }
             refrescar = true;
         }
@@ -9225,6 +9624,7 @@ capitulos={}
         let mut nueva: bool = false;
         let mut actualizar = false;
         let mut op: Option<OpEx> = None;
+        let mut copiar_accion: Option<bool> = None;
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
             && self.ex_sel.is_some()
         {
@@ -9285,6 +9685,37 @@ capitulos={}
                         .clicked()
                     {
                         self.ex_mosaico = true;
+                    }
+                    let total_ent = self.ex_entradas.len();
+                    let todos = total_ent > 0
+                        && self
+                            .ex_entradas
+                            .iter()
+                            .filter(|e| !e.es_dir)
+                            .all(|e| self.ex_marcados.contains(&e.ruta));
+                    if ui
+                        .button(if todos { "Desmarcar todo" } else { "Marcar todo" })
+                        .on_hover_text("Marca todos los archivos de esta carpeta para copiarlos juntos")
+                        .clicked()
+                    {
+                        if todos {
+                            self.ex_marcados.clear();
+                        } else {
+                            self.ex_marcados = self
+                                .ex_entradas
+                                .iter()
+                                .filter(|e| !e.es_dir)
+                                .map(|e| e.ruta.clone())
+                                .collect();
+                        }
+                    }
+                    if !self.ex_marcados.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!("{} marcados", self.ex_marcados.len()))
+                                .size(10.0)
+                                .color(p.acento)
+                                .strong(),
+                        );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -9353,7 +9784,7 @@ capitulos={}
                                             .corner_radius(12.0)
                                             .inner_margin(egui::Margin::same(8))
                                             .show(ui, |ui| {
-                                                ui.set_min_size(egui::vec2(celda, 92.0));
+                                                ui.set_min_size(egui::vec2(celda, 104.0));
                                                 ui.set_max_width(celda);
                                                 ui.vertical_centered(|ui| {
                                                     let (ir, _) = ui.allocate_exact_size(
@@ -9393,7 +9824,50 @@ capitulos={}
                                             ui.id().with(("mos", e.nombre.clone())),
                                             egui::Sense::click(),
                                         );
-                                        if resp.clicked() || resp.secondary_clicked() {
+                                        let cb = egui::Rect::from_min_size(
+                                            marco.rect.min + egui::vec2(7.0, 7.0),
+                                            egui::vec2(17.0, 17.0),
+                                        );
+                                        let marcado = self.ex_marcados.contains(&e.ruta);
+                                        ui.painter().rect_filled(
+                                            cb,
+                                            4.0,
+                                            if marcado {
+                                                p.acento
+                                            } else {
+                                                egui::Color32::from_black_alpha(160)
+                                            },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            cb,
+                                            4.0,
+                                            egui::Stroke::new(1.0, p.borde),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        if marcado {
+                                            ui.painter().text(
+                                                cb.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "✓",
+                                                egui::FontId::proportional(11.0),
+                                                egui::Color32::WHITE,
+                                            );
+                                        }
+                                        if resp.clicked() {
+                                            let en_cb = resp
+                                                .interact_pointer_pos()
+                                                .map(|q| cb.expand(5.0).contains(q))
+                                                .unwrap_or(false);
+                                            if en_cb {
+                                                if marcado {
+                                                    self.ex_marcados.retain(|x| x != &e.ruta);
+                                                } else {
+                                                    self.ex_marcados.push(e.ruta.clone());
+                                                }
+                                            } else {
+                                                self.ex_sel = Some(e.ruta.clone());
+                                            }
+                                        } else if resp.secondary_clicked() {
                                             self.ex_sel = Some(e.ruta.clone());
                                         }
                                         if resp.double_clicked() && e.es_dir {
@@ -9418,12 +9892,43 @@ capitulos={}
                         }
                         for e in &filas {
                             let sel = self.ex_sel.as_ref() == Some(&e.ruta);
+                            let mut cb_rect: Option<egui::Rect> = None;
                             let marco = egui::Frame::NONE
                                 .fill(if sel { p.borde } else { egui::Color32::TRANSPARENT })
                                 .corner_radius(10.0)
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        let marcado = self.ex_marcados.contains(&e.ruta);
+                                        let (rcb, _) = ui.allocate_exact_size(
+                                            egui::vec2(17.0, 17.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        cb_rect = Some(rcb);
+                                        ui.painter().rect_filled(
+                                            rcb,
+                                            4.0,
+                                            if marcado {
+                                                p.acento
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            rcb,
+                                            4.0,
+                                            egui::Stroke::new(1.0, p.borde),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        if marcado {
+                                            ui.painter().text(
+                                                rcb.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "✓",
+                                                egui::FontId::proportional(11.0),
+                                                egui::Color32::WHITE,
+                                            );
+                                        }
                                         let (ir, _) = ui.allocate_exact_size(
                                             egui::vec2(18.0, 15.0),
                                             egui::Sense::hover(),
@@ -9470,7 +9975,22 @@ capitulos={}
                                 ui.id().with(("fila", e.nombre.clone())),
                                 egui::Sense::click(),
                             );
-                            if resp.clicked() || resp.secondary_clicked() {
+                            if resp.clicked() {
+                                let en_cb = resp
+                                    .interact_pointer_pos()
+                                    .zip(cb_rect)
+                                    .map(|(q, r)| r.expand(5.0).contains(q))
+                                    .unwrap_or(false);
+                                if en_cb {
+                                    if self.ex_marcados.contains(&e.ruta) {
+                                        self.ex_marcados.retain(|x| x != &e.ruta);
+                                    } else {
+                                        self.ex_marcados.push(e.ruta.clone());
+                                    }
+                                } else {
+                                    self.ex_sel = Some(e.ruta.clone());
+                                }
+                            } else if resp.secondary_clicked() {
                                 self.ex_sel = Some(e.ruta.clone());
                             }
                             if resp.double_clicked() && e.es_dir {
@@ -9482,7 +10002,26 @@ capitulos={}
                     });
                 ui.separator();
                 let sel = self.ex_sel.clone();
+                let n_marcados = self.ex_marcados.len();
                 ui.horizontal_wrapped(|ui| {
+                    if n_marcados > 0 {
+                        ui.label(
+                            egui::RichText::new(format!("{} marcados", n_marcados))
+                                .size(10.5)
+                                .strong()
+                                .color(p.acento),
+                        );
+                        if ui.button("Copiar marcados a…").clicked() {
+                            copiar_accion = Some(false);
+                        }
+                        if ui.button("Mover marcados a…").clicked() {
+                            copiar_accion = Some(true);
+                        }
+                        if ui.button("Quitar marcas").clicked() {
+                            self.ex_marcados.clear();
+                        }
+                        ui.separator();
+                    }
                     if let Some(ruta) = sel.clone() {
                         if ui.button("Abrir").clicked() {
                             if ruta.is_dir() {
@@ -9496,30 +10035,18 @@ capitulos={}
                                 .unwrap_or_default();
                             self.ex_renombrar = Some((ruta.clone(), nombre));
                         }
-                        if ui.button("Copiar a…").clicked() {
-                            if let Some(destino) = rfd::FileDialog::new().pick_folder() {
-                                match usb::transferir(&ruta, &destino, false) {
-                                    Ok(_) => self.ex_msg = "Copiado.".into(),
-                                    Err(e) => self.ex_msg = format!("Error: {}", e),
-                                }
-                                actualizar = true;
-                            }
+                        if n_marcados == 0 && ui.button("Copiar a…").clicked() {
+                            copiar_accion = Some(false);
                         }
-                        if ui.button("Mover a…").clicked() {
-                            if let Some(destino) = rfd::FileDialog::new().pick_folder() {
-                                match usb::transferir(&ruta, &destino, true) {
-                                    Ok(_) => self.ex_msg = "Movido.".into(),
-                                    Err(e) => self.ex_msg = format!("Error: {}", e),
-                                }
-                                actualizar = true;
-                            }
+                        if n_marcados == 0 && ui.button("Mover a…").clicked() {
+                            copiar_accion = Some(true);
                         }
                         if ui.button("🗑 Borrar").clicked() {
                             borrar = Some(ruta.clone());
                         }
-                    } else {
+                    } else if n_marcados == 0 {
                         ui.label(
-                            egui::RichText::new("Selecciona un elemento para actuar sobre él.")
+                            egui::RichText::new("Selecciona o marca archivos para actuar sobre ellos.")
                                 .size(10.0)
                                 .color(p.tenue),
                         );
@@ -9553,6 +10080,34 @@ capitulos={}
                 let _ = r_libre;
             });
 
+        if let Some(mover) = copiar_accion {
+            if let Some(destino) = rfd::FileDialog::new().pick_folder() {
+                let rutas: Vec<PathBuf> = if !self.ex_marcados.is_empty() {
+                    self.ex_marcados.clone()
+                } else {
+                    self.ex_sel.clone().into_iter().collect()
+                };
+                let trabajos = trabajos_a_carpeta(&rutas, &destino);
+                if trabajos.is_empty() {
+                    self.ex_msg = "No hay nada que copiar.".into();
+                } else {
+                    let etiqueta = self
+                        .unidad_sel
+                        .as_ref()
+                        .map(|u| {
+                            if u.etiqueta.is_empty() {
+                                u.letra.clone()
+                            } else {
+                                format!("{} ({})", u.etiqueta, u.letra)
+                            }
+                        })
+                        .unwrap_or_else(|| "USB".to_string());
+                    let pg = self.precios.por_gb;
+                    empezar_copia_lista(self, trabajos, mover, etiqueta, pg);
+                    self.ex_marcados.clear();
+                }
+            }
+        }
         if let Some(destino) = ir_a {
             self.abrir_carpeta_ex(destino);
         }
@@ -9741,13 +10296,9 @@ capitulos={}
                 OpEx::CopiarA | OpEx::MoverA => {
                     if let Some(destino) = rfd::FileDialog::new().pick_folder() {
                         let mover = accion == OpEx::MoverA;
-                        let nombre = ruta
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let final_ruta = destino.join(&nombre);
-                        if final_ruta.exists() {
-                            self.ex_msg = "Ya existe ese nombre en el destino.".into();
+                        let trabajos = trabajos_a_carpeta(&[ruta.clone()], &destino);
+                        if trabajos.is_empty() {
+                            self.ex_msg = "No hay nada que copiar.".into();
                         } else {
                             let etiqueta = self
                                 .unidad_sel
@@ -9756,18 +10307,12 @@ capitulos={}
                                     if u.etiqueta.is_empty() {
                                         u.letra.clone()
                                     } else {
-                                        u.etiqueta.clone()
+                                        format!("{} ({})", u.etiqueta, u.letra)
                                     }
                                 })
                                 .unwrap_or_else(|| "USB".to_string());
                             let pg = self.precios.por_gb;
-                            empezar_copia_lista(
-                                self,
-                                vec![(ruta, final_ruta)],
-                                mover,
-                                etiqueta,
-                                pg,
-                            );
+                            empezar_copia_lista(self, trabajos, mover, etiqueta, pg);
                         }
                     }
                 }
@@ -12792,11 +13337,17 @@ capitulos={}
                             .as_ref()
                             .map(|x| x == &d.raiz)
                             .unwrap_or(false);
-                        let etiqueta = format!(
-                            "{}  ({})",
-                            d.raiz.display(),
-                            fmt_bytes(d.libre)
-                        );
+                        if en_lista_raiz(&self.unidades_ocultas, &d.raiz) {
+                            continue;
+                        }
+                        let letra_txt = d.raiz.display().to_string();
+                        let letra_txt = letra_txt.trim_end_matches(['\\', '/']);
+                        let nombre_u = if d.etiqueta.trim().is_empty() {
+                            letra_txt.to_string()
+                        } else {
+                            format!("{} ({})", d.etiqueta.trim(), letra_txt)
+                        };
+                        let etiqueta = format!("{}  —  {}", nombre_u, fmt_bytes(d.libre));
                         if boton_opcion(ui, &etiqueta, elegido) {
                             self.caps_destino = Some(d.raiz.clone());
                         }
@@ -13214,6 +13765,8 @@ capitulos={}
         let mut buscar_tel = false;
         let mut abrir_tel: Option<String> = None;
         let mut copiar_tel: Option<usize> = None;
+        let mut ocultar_destino: Option<(String, bool)> = None;
+        let mut rapida_destino: Option<(String, bool)> = None;
         let mut ventana = egui::Window::new("Copiar a USB")
             .title_bar(false)
             .resizable(true)
@@ -13307,6 +13860,8 @@ capitulos={}
                         importe_estado,
                         pendientes,
                         copiados,
+                        plan,
+                        actual,
                     ) = {
                         let e = estado.lock().unwrap();
                         (
@@ -13322,6 +13877,8 @@ capitulos={}
                             e.importe,
                             e.pendientes.clone(),
                             e.copiados.clone(),
+                            e.plan.clone(),
+                            e.actual.clone(),
                         )
                     };
                     if activo || terminado {
@@ -13391,6 +13948,14 @@ capitulos={}
                                 )
                             }
                         ));
+                        if !actual.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("Copiando: {}", actual))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(pal.texto),
+                            );
+                        }
                         ui.label(&mensaje);
                         let importe_vivo = match self.precios.modo {
                             Modo::Categoria => {
@@ -13450,6 +14015,16 @@ capitulos={}
                                     let mut e = estado.lock().unwrap();
                                     e.pausado = !e.pausado;
                                 }
+                                if !plan.is_empty()
+                                    && ui
+                                        .button("⏭ Siguiente")
+                                        .on_hover_text("Saltar este archivo y pasar al siguiente")
+                                        .clicked()
+                                {
+                                    let mut e = estado.lock().unwrap();
+                                    e.saltar = true;
+                                    e.pausado = false;
+                                }
                                 if ui.button("⛔ Cancelar").clicked() {
                                     let mut e = estado.lock().unwrap();
                                     e.cancelado = true;
@@ -13464,6 +14039,79 @@ capitulos={}
                                 }
                             }
                         });
+                        if !plan.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Archivos a copiar ({})",
+                                    plan.iter().filter(|x| x.estado != 3).count()
+                                ))
+                                .size(10.5)
+                                .strong()
+                                .color(pal.texto),
+                            );
+                            let mut quitar_idx: Option<usize> = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("copia_plan")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    for (i, it) in plan.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            let (ic, col) = match it.estado {
+                                                1 => ("⏳", pal.acento),
+                                                2 => ("✓", pal.verde),
+                                                3 => ("⛔", pal.tenue),
+                                                4 => ("⚠", pal.aviso),
+                                                _ => ("•", pal.tenue),
+                                            };
+                                            ui.label(egui::RichText::new(ic).size(11.0).color(col));
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&it.nombre)
+                                                        .size(10.5)
+                                                        .color(if it.estado == 3 {
+                                                            pal.tenue
+                                                        } else {
+                                                            pal.texto
+                                                        }),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(fmt_bytes(it.tam))
+                                                            .size(9.5)
+                                                            .color(pal.tenue),
+                                                    );
+                                                    if it.estado == 0 && activo {
+                                                        if ui
+                                                            .small_button("✖")
+                                                            .on_hover_text("Quitar de la lista")
+                                                            .clicked()
+                                                        {
+                                                            quitar_idx = Some(i);
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                            if let Some(i) = quitar_idx {
+                                if let Ok(mut e) = estado.lock() {
+                                    if let Some(it) = e.plan.get_mut(i) {
+                                        if it.estado == 0 {
+                                            let tam = it.tam;
+                                            it.estado = 3;
+                                            e.total = e.total.saturating_sub(tam);
+                                        }
+                                    }
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
                         if !copiados.is_empty() {
                             ui.add_space(4.0);
                             ui.collapsing(format!("Copiados ({})", copiados.len()), |ui| {
@@ -13815,29 +14463,61 @@ capitulos={}
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for d in &unidades {
-                            if d.total == 0 {
+                            if d.total == 0
+                                || en_lista_raiz(&self.unidades_ocultas, &d.raiz)
+                            {
                                 continue;
                             }
+                            let letra_txt = d.raiz.display().to_string();
+                            let letra_txt = letra_txt.trim_end_matches(['\\', '/']);
+                            let nombre_u = if d.etiqueta.trim().is_empty() {
+                                letra_txt.to_string()
+                            } else {
+                                format!("{} ({})", d.etiqueta.trim(), letra_txt)
+                            };
                             let etiqueta = format!(
-                                "{}  —  {}  libre de {}",
-                                d.raiz.display(),
+                                "{}  —  {} libre de {}",
+                                nombre_u,
                                 fmt_bytes(d.libre),
                                 fmt_bytes(d.total)
                             );
-                            let ancho_btn = ui.available_width();
-                            if boton_base(
-                                ui,
-                                &etiqueta,
-                                BtnClase::Secundario,
-                                ancho_btn,
-                                28.0,
-                                10.0,
-                                8.0,
-                            )
-                            .clicked()
-                            {
-                                elegido = Some((d.raiz.clone(), d.libre));
-                            }
+                            let oc = en_lista_raiz(&self.unidades_ocultas, &d.raiz);
+                            let ra = en_lista_raiz(&self.unidades_rapidas, &d.raiz);
+                            ui.horizontal(|ui| {
+                                let ancho_btn = (ui.available_width() - 76.0).max(120.0);
+                                if boton_base(
+                                    ui,
+                                    &etiqueta,
+                                    BtnClase::Secundario,
+                                    ancho_btn,
+                                    28.0,
+                                    10.0,
+                                    8.0,
+                                )
+                                .clicked()
+                                {
+                                    elegido = Some((d.raiz.clone(), d.libre));
+                                }
+                                if boton_base(ui, "👁", BtnClase::Secundario, 28.0, 28.0, 11.0, 4.0)
+                                    .on_hover_text("Ocultar esta unidad de las listas")
+                                    .clicked()
+                                {
+                                    ocultar_destino =
+                                        Some((d.raiz.to_string_lossy().to_string(), !oc));
+                                }
+                                let clase = if ra {
+                                    BtnClase::Primario
+                                } else {
+                                    BtnClase::Secundario
+                                };
+                                if boton_base(ui, "⚡", clase, 28.0, 28.0, 11.0, 4.0)
+                                    .on_hover_text("Copia rápida: prioridad alta para esta unidad")
+                                    .clicked()
+                                {
+                                    rapida_destino =
+                                        Some((d.raiz.to_string_lossy().to_string(), !ra));
+                                }
+                            });
                             ui.add_space(2.0);
                         }
                         let con_red: Vec<&red::PeerVista> = vista_red
@@ -13943,6 +14623,24 @@ capitulos={}
                     }
                 }
             });
+        if let Some((raiz, activo)) = ocultar_destino {
+            set_en_lista(&mut self.unidades_ocultas, &raiz, activo);
+            guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
+            self.estado = if activo {
+                "Unidad oculta de las listas de copia.".into()
+            } else {
+                "Unidad visible de nuevo.".into()
+            };
+        }
+        if let Some((raiz, activo)) = rapida_destino {
+            set_en_lista(&mut self.unidades_rapidas, &raiz, activo);
+            guardar_lista_cfg(&self.db, "unidades_rapidas", &self.unidades_rapidas);
+            self.estado = if activo {
+                "Copia rápida activada para esta unidad.".into()
+            } else {
+                "Copia rápida desactivada.".into()
+            };
+        }
         self.mostrar_usb = abierta;
         if !abierta {
             self.usb_colocado = false;
@@ -16665,6 +17363,9 @@ struct UnidadAcciones {
     abrir: Option<Unidad>,
     expulsar: Option<String>,
     reparar: Option<Unidad>,
+    ocultar: Option<(String, bool)>,
+    rapida: Option<(String, bool)>,
+    protegida: Option<(String, bool)>,
 }
 
 fn datos_unidad_ui(u: &Unidad) -> (u32, bool, &'static str) {
@@ -16698,6 +17399,9 @@ fn tarjeta_unidad_ui(
     u: &Unidad,
     estilo: &str,
     ancho: Option<f32>,
+    oculta: bool,
+    rapida: bool,
+    protegida: bool,
     acc: &mut UnidadAcciones,
 ) {
     let (tipo, es_sistema, tipo_txt) = datos_unidad_ui(u);
@@ -16832,6 +17536,32 @@ fn tarjeta_unidad_ui(
                     .on_disabled_hover_text(
                         "Windows trata esta unidad como disco fijo: no se puede expulsar desde aquí.",
                     );
+                }
+            });
+            ui.add_space(3.0);
+            let raiz_txt = u.raiz.to_string_lossy().to_string();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let c_ojo = if oculta { BtnClase::Primario } else { BtnClase::Secundario };
+                if boton_base(ui, "👁 Ojo", c_ojo, 0.0, 22.0, 9.0, 5.0)
+                    .on_hover_text("Ocultar o mostrar esta unidad en las listas de copia")
+                    .clicked()
+                {
+                    acc.ocultar = Some((raiz_txt.clone(), !oculta));
+                }
+                let c_rayo = if rapida { BtnClase::Primario } else { BtnClase::Secundario };
+                if boton_base(ui, "⚡ Rápido", c_rayo, 0.0, 22.0, 9.0, 5.0)
+                    .on_hover_text("Prioridad alta de copia para este dispositivo")
+                    .clicked()
+                {
+                    acc.rapida = Some((raiz_txt.clone(), !rapida));
+                }
+                let c_prot = if protegida { BtnClase::Primario } else { BtnClase::Secundario };
+                if boton_base(ui, "🔒 Proteger", c_prot, 0.0, 22.0, 9.0, 5.0)
+                    .on_hover_text("Protegida: no se expulsará por error")
+                    .clicked()
+                {
+                    acc.protegida = Some((raiz_txt.clone(), !protegida));
                 }
             });
             });
@@ -17041,6 +17771,9 @@ fn empezar_copia_red(
         importe,
         pendientes: Vec::new(),
         copiados: Vec::new(),
+        plan: Vec::new(),
+        actual: String::new(),
+        saltar: false,
     }));
     let estado_hilo = estado.clone();
     let conocido = tipo == "conocido";
@@ -17327,6 +18060,34 @@ fn etiqueta_usb(destino: &Path) -> String {
     destino.display().to_string()
 }
 
+fn expandir_a_plan(origen: &Path, destino: &Path, out: &mut Vec<CopiaItemPlan>) {
+    if origen.is_dir() {
+        let mut vacia = true;
+        if let Ok(rd) = std::fs::read_dir(origen) {
+            for e in rd.flatten() {
+                vacia = false;
+                expandir_a_plan(&e.path(), &destino.join(e.file_name()), out);
+            }
+        }
+        if vacia {
+            let _ = std::fs::create_dir_all(destino);
+        }
+    } else if origen.is_file() {
+        let nombre = origen
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let tam = std::fs::metadata(origen).map(|m| m.len()).unwrap_or(0);
+        out.push(CopiaItemPlan {
+            origen: origen.to_path_buf(),
+            destino: destino.to_path_buf(),
+            nombre,
+            tam,
+            estado: 0,
+        });
+    }
+}
+
 fn empezar_copia_lista(
     app: &mut App,
     trabajos: Vec<(std::path::PathBuf, std::path::PathBuf)>,
@@ -17345,16 +18106,14 @@ fn empezar_copia_lista(
             return;
         }
     }
-    let total: u64 = trabajos
-        .iter()
-        .map(|(o, _)| {
-            if o.is_dir() {
-                tam_dir(o)
-            } else {
-                std::fs::metadata(o).map(|m| m.len()).unwrap_or(0)
-            }
-        })
-        .sum();
+    let mut plan: Vec<CopiaItemPlan> = Vec::new();
+    for (o, d) in &trabajos {
+        expandir_a_plan(o, d, &mut plan);
+    }
+    if plan.is_empty() {
+        return;
+    }
+    let total: u64 = plan.iter().map(|p| p.tam).sum();
     let detalles: Vec<(String, i64)> = trabajos
         .iter()
         .map(|(o, _)| {
@@ -17388,6 +18147,10 @@ fn empezar_copia_lista(
         })
         .unwrap_or_default();
     let raiz_log = PathBuf::from(&destino_txt);
+    let rapida = trabajos
+        .first()
+        .map(|(_, d)| es_unidad_rapida(d, &app.unidades_rapidas))
+        .unwrap_or(false);
     let estado = Arc::new(Mutex::new(CopiaEstado {
         activo: true,
         hechos: 0,
@@ -17402,6 +18165,9 @@ fn empezar_copia_lista(
         importe: (total as f64 / 1_000_000_000.0) * precio_gb.max(0.0),
         pendientes: Vec::new(),
         copiados: Vec::new(),
+        plan,
+        actual: String::new(),
+        saltar: false,
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -17413,17 +18179,69 @@ fn empezar_copia_lista(
     let conocido_disp = disp.as_ref().map(|d| d.conocido).unwrap_or(false);
     let _ = &info_disp;
     std::thread::spawn(move || {
-        for (origen, destino) in trabajos {
+        if rapida {
+            subir_prioridad_hilo();
+        }
+        let n = estado_hilo.lock().map(|s| s.plan.len()).unwrap_or(0);
+        'cola: for idx in 0..n {
+            let (origen, destino) = {
+                let mut s = match estado_hilo.lock() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                if s.cancelado {
+                    break 'cola;
+                }
+                let omitido = s.plan.get(idx).map(|p| p.estado == 3).unwrap_or(true);
+                if omitido {
+                    continue;
+                }
+                if let Some(p) = s.plan.get_mut(idx) {
+                    p.estado = 1;
+                    s.actual = p.nombre.clone();
+                    s.saltar = false;
+                }
+                let p = &s.plan[idx];
+                (p.origen.clone(), p.destino.clone())
+            };
             if let Some(padre) = destino.parent() {
                 let _ = std::fs::create_dir_all(padre);
             }
-            if origen.is_dir() {
-                copiar_dir(&origen, &destino, &estado_hilo);
-            } else if let Err(e) = copiar_archivo(&origen, &destino, &estado_hilo) {
-                if e.kind() == std::io::ErrorKind::Other {
-                    break;
+            match copiar_archivo(&origen, &destino, &estado_hilo) {
+                Ok(_) => {
+                    let mut s = match estado_hilo.lock() {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
+                    if let Some(p) = s.plan.get_mut(idx) {
+                        p.estado = 2;
+                    }
+                    if mover {
+                        let _ = std::fs::remove_file(&origen);
+                    }
                 }
-                if let Ok(mut s) = estado_hilo.lock() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    let mut s = match estado_hilo.lock() {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
+                    if let Some(p) = s.plan.get_mut(idx) {
+                        p.estado = 3;
+                        let tam = p.tam;
+                        s.total = s.total.saturating_sub(tam);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Other => {
+                    break 'cola;
+                }
+                Err(_) => {
+                    let mut s = match estado_hilo.lock() {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
+                    if let Some(p) = s.plan.get_mut(idx) {
+                        p.estado = 4;
+                    }
                     s.errores += 1;
                     if s.pendientes.len() < 800 {
                         let tam = std::fs::metadata(&origen).map(|m| m.len()).unwrap_or(0);
@@ -17431,16 +18249,10 @@ fn empezar_copia_lista(
                     }
                 }
             }
-            if mover {
-                let _ = if origen.is_dir() {
-                    std::fs::remove_dir_all(&origen)
-                } else {
-                    std::fs::remove_file(&origen)
-                };
-            }
         }
         let (hechos, cancelado, total, errores) = {
             let mut s = estado_hilo.lock().unwrap();
+            s.actual.clear();
             s.activo = false;
             s.terminado = true;
             s.duracion = s.inicio.elapsed().as_secs_f64();
@@ -17524,6 +18336,9 @@ fn reanudar_copia_pendientes(app: &mut App, pendientes: Vec<(PathBuf, PathBuf, u
         importe: 0.0,
         pendientes: Vec::new(),
         copiados: Vec::new(),
+        plan: Vec::new(),
+        actual: String::new(),
+        saltar: false,
     }));
     let estado_hilo = estado.clone();
     std::thread::spawn(move || {
@@ -17612,6 +18427,9 @@ fn empezar_copia(
         importe,
         pendientes: Vec::new(),
         copiados: Vec::new(),
+        plan: Vec::new(),
+        actual: String::new(),
+        saltar: false,
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);
@@ -17654,7 +18472,11 @@ fn empezar_copia(
             (i.titulo.clone(), peso)
         })
         .collect();
+    let rapida = es_unidad_rapida(&destino, &app.unidades_rapidas);
     std::thread::spawn(move || {
+        if rapida {
+            subir_prioridad_hilo();
+        }
         let raiz = destino.join("Catalogo");
         let _ = std::fs::create_dir_all(&raiz);
         let fecha_hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -18452,15 +19274,18 @@ unsafe extern "system" fn progreso_copia_nativa(
     let datos = &*(data as *const DatosCopiaNativa);
     let estado = &*datos.estado;
     loop {
-        let (pausado, cancelado) = match estado.lock() {
+        let (pausado, cancelado, saltar) = match estado.lock() {
             Ok(mut s) => {
                 s.hechos = datos.base + transferido.max(0) as u64;
-                (s.pausado, s.cancelado)
+                (s.pausado, s.cancelado, s.saltar)
             }
             Err(_) => return 2,
         };
         if cancelado {
             return 2; // PROGRESS_CANCEL
+        }
+        if saltar {
+            return 1; // PROGRESS_STOP
         }
         if pausado {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -18534,6 +19359,15 @@ fn copiar_nativo_windows(
     if ok == 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() == Some(1235) {
+            let saltar = estado.lock().map(|s| s.saltar).unwrap_or(false);
+            if saltar {
+                if let Ok(mut s) = estado.lock() {
+                    s.saltar = false;
+                    s.hechos = base;
+                }
+                let _ = std::fs::remove_file(destino);
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "saltado"));
+            }
             return Err(std::io::Error::new(std::io::ErrorKind::Other, "cancelado"));
         }
         return Err(e);
@@ -18567,6 +19401,7 @@ fn copiar_archivo(
 ) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let total = std::fs::metadata(origen)?.len();
+    let base_hechos = estado.lock().map(|s| s.hechos).unwrap_or(0);
     let existente = std::fs::metadata(destino).ok().map(|m| m.len()).unwrap_or(0);
     if existente == total && total > 0 {
         if let Ok(mut s) = estado.lock() {
@@ -18598,9 +19433,15 @@ fn copiar_archivo(
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         loop {
-            let (pausado, cancelado) = {
+            let (pausado, cancelado, saltar) = {
                 match estado.lock() {
-                    Ok(s) => (s.pausado, s.cancelado),
+                    Ok(mut s) => {
+                        if s.saltar {
+                            s.saltar = false;
+                            s.hechos = base_hechos;
+                        }
+                        (s.pausado, s.cancelado, s.saltar)
+                    }
                     Err(_) => return Ok(()),
                 }
             };
@@ -18608,6 +19449,14 @@ fn copiar_archivo(
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Other,
                     "cancelado",
+                ));
+            }
+            if saltar {
+                drop(salida);
+                let _ = std::fs::remove_file(destino);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "saltado",
                 ));
             }
             if pausado {
@@ -19002,6 +19851,9 @@ fn iniciar_copia_actualizaciones(
         importe: 0.0,
         pendientes: Vec::new(),
         copiados: Vec::new(),
+        plan: Vec::new(),
+        actual: String::new(),
+        saltar: false,
     }));
     let estado_hilo = estado.clone();
     let destino_cl = destino.clone();
@@ -19435,6 +20287,91 @@ fn puerto_de_evento(ev: &equipo::Evento) -> String {
 
 /// Baja la prioridad del hilo actual para que la interfaz siga respondiendo
 /// en equipos de pocos núcleos.
+fn cfg_lista(db: &Option<Db>, clave: &str) -> Vec<String> {
+    db.as_ref()
+        .and_then(|d| d.get_config(clave).ok().flatten())
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn raiz_norm(s: &str) -> String {
+    s.trim().trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+fn en_lista_raiz(lista: &[String], raiz: &Path) -> bool {
+    let r = raiz_norm(&raiz.to_string_lossy());
+    lista.iter().any(|x| raiz_norm(x) == r)
+}
+
+fn set_en_lista(lista: &mut Vec<String>, raiz: &str, activo: bool) {
+    let rn = raiz_norm(raiz);
+    lista.retain(|x| raiz_norm(x) != rn);
+    if activo {
+        lista.push(raiz.to_string());
+    }
+}
+
+fn remapear_lista_prefijo(lista: &mut Vec<String>, viejo: &str, nuevo: &str) {
+    let nuevo = nuevo.to_uppercase();
+    for x in lista.iter_mut() {
+        if x.len() >= 2 && x[..2].eq_ignore_ascii_case(viejo) {
+            let resto = x[2..].to_string();
+            *x = format!("{}{}", nuevo, resto);
+        }
+    }
+}
+
+fn guardar_lista_cfg(db: &Option<Db>, clave: &str, lista: &[String]) {
+    if let Some(db) = db {
+        if let Ok(t) = serde_json::to_string(lista) {
+            let _ = db.set_config(clave, &t);
+        }
+    }
+}
+
+/// true si el destino cuelga de una unidad marcada como «rápida».
+fn es_unidad_rapida(destino: &Path, lista: &[String]) -> bool {
+    let d = raiz_norm(&destino.to_string_lossy());
+    lista.iter().any(|x| {
+        let r = raiz_norm(x);
+        if r.is_empty() {
+            return false;
+        }
+        d == r
+            || d.starts_with(&format!("{}\\\\", r))
+            || d.starts_with(&format!("{}/", r))
+    })
+}
+
+/// Copia una lista de rutas a una carpeta destino conservando sus nombres.
+fn trabajos_a_carpeta(rutas: &[PathBuf], destino: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut out = Vec::new();
+    for r in rutas {
+        if let Some(nombre) = r.file_name() {
+            let d = destino.join(nombre);
+            if d != *r {
+                out.push((r.clone(), d));
+            }
+        }
+    }
+    out
+}
+
+fn subir_prioridad_hilo() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(hilo: isize, prioridad: i32) -> i32;
+        }
+        unsafe {
+            // THREAD_PRIORITY_HIGHEST
+            SetThreadPriority(GetCurrentThread(), 2);
+        }
+    }
+}
+
 fn bajar_prioridad_hilo() {
     #[cfg(windows)]
     {

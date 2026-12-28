@@ -32,8 +32,8 @@ android {
         applicationId = "com.yoanpc.catalogo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 158
-        versionName = "0.3.147"
+        versionCode = 159
+        versionName = "0.3.148"
     }
 
     buildFeatures {

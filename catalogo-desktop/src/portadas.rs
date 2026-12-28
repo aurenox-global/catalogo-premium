@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// Ancho al que se guardan las miniaturas. Las tarjetas nunca miden más.
-const ANCHO_MINI: u32 = 240;
-const ANCHO_MINI_LIGERO: u32 = 180;
+const ANCHO_MINI: u32 = 280;
+const ANCHO_MINI_LIGERO: u32 = 220;
 const LIMITE: usize = 260;
 const LIMITE_LIGERO: usize = 140;
 
@@ -19,7 +19,9 @@ const LIMITE_LIGERO: usize = 140;
 /// el póster grande en cada pasada y mantiene el uso de disco acotado.
 const CACHE_DISCO_LIMITE: u64 = 96 * 1024 * 1024;
 const CACHE_DISCO_OBJETIVO: u64 = 80 * 1024 * 1024;
-const CALIDAD_JPEG: u8 = 80;
+const CALIDAD_JPEG: u8 = 86;
+/// Cambia cuando mejora la calidad de las miniaturas para regenerar la caché.
+const CACHE_VERSION: u64 = 2;
 
 /// Equipos de bajos recursos: pocos núcleos o build de 32 bits.
 /// Reducimos hilos, tamaño de portadas y memoria de la caché.
@@ -323,6 +325,7 @@ fn clave_disco(ruta: &str, clave: &str) -> Option<u64> {
     for b in clave.bytes() {
         mezcla(b as u64);
     }
+    mezcla(CACHE_VERSION);
     mezcla(mtime);
     mezcla(meta.len());
     mezcla(meta.is_dir() as u64);
@@ -459,7 +462,7 @@ fn miniatura(ruta: &str) -> Option<egui::ColorImage> {
     let peque = if nw == w && nh == h {
         img
     } else {
-        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::CatmullRom)
     };
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [nw as usize, nh as usize],

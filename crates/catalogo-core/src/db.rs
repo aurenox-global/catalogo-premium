@@ -609,6 +609,30 @@ impl Db {
         Ok(())
     }
 
+    /// Reemplaza el prefijo de unidad (p. ej. "D:" -> "L:") en todas las
+    /// rutas guardadas: raíces, títulos, portadas, pedidos y exclusiones.
+    pub fn remapa_prefijo_letra(&self, viejo: &str, nuevo: &str) -> Result<usize> {
+        let vl = viejo.to_lowercase();
+        let nl = nuevo.to_uppercase();
+        let n = viejo.chars().count();
+        let mut total = 0usize;
+        for (tabla, col, upsert) in [
+            ("raices", "ruta", true),
+            ("media", "ruta", true),
+            ("media", "imagen", false),
+            ("pedido_items", "ruta", false),
+            ("excluidas", "ruta", true),
+        ] {
+            let orden = if upsert { " OR REPLACE" } else { "" };
+            let consulta = format!(
+                "UPDATE{} {} SET {}=?1 || substr({}, ?2) WHERE {} IS NOT NULL AND lower(substr({},1,?3))=?4",
+                orden, tabla, col, col, col, col
+            );
+            total += self.conn.execute(&consulta, params![nl, (n + 1) as i64, n as i64, vl])?;
+        }
+        Ok(total)
+    }
+
     /// Marca un título como finalizado o en transmisión.
     pub fn set_finalizada(&self, id: i64, finalizada: bool) -> Result<()> {
         self.conn.execute(

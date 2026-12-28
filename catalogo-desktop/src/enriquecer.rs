@@ -252,8 +252,9 @@ pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
                         break;
                     }
                     if let Some(img) = r["i"]["imageUrl"].as_str() {
-                        if url_http(img) && !out.iter().any(|x| x == img) {
-                            out.push(img.to_string());
+                        let img = asegurar_https(img);
+                        if url_http(&img) && !out.iter().any(|x| x == &img) {
+                            out.push(img);
                         }
                     }
                 }
@@ -272,10 +273,15 @@ pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
 
 /// Descarga una portada candidata a la carpeta temporal y devuelve la ruta.
 pub fn descargar_candidata(url: &str, indice: usize) -> Option<String> {
+    if !url.starts_with("https://") {
+        return None;
+    }
     let bytes = http(url)?;
     if bytes.len() < 800 || bytes.len() > 12_000_000 {
         return None;
     }
+    // Verifica que lo descargado sea una imagen real antes de ofrecerla.
+    image::load_from_memory(&bytes).ok()?;
     let ext = if bytes.len() > 12 && &bytes[..4] == b"\x89PNG" {
         "png"
     } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
@@ -347,8 +353,9 @@ fn ddg_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
     let v: Value = serde_json::from_str(&json).ok()?;
     for r in v["results"].as_array()? {
         if let Some(u) = r["image"].as_str() {
-            if url_http(u) {
-                return Some(u.to_string());
+            let u = asegurar_https(u);
+            if url_http(&u) {
+                return Some(u);
             }
         }
     }
@@ -371,14 +378,14 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
             let fin = sub
                 .find(|c: char| c == '&' || c == '"' || c == '\\' || c == ' ')
                 .unwrap_or(sub.len());
-            let u = &sub[..fin];
-            if url_http(u)
+            let u = asegurar_https(&sub[..fin]);
+            if url_http(&u)
                 && (u.contains(".jpg")
                     || u.contains(".jpeg")
                     || u.contains(".png")
                     || u.contains(".webp"))
             {
-                return Some(u.to_string());
+                return Some(u);
             }
         }
         desde = i + 4;
@@ -568,7 +575,15 @@ fn jikan(titulo: &str, anio: Option<i32>) -> Option<(String, Option<String>)> {
 }
 
 fn url_http(u: &str) -> bool {
-    u.starts_with("http://") || u.starts_with("https://")
+    u.starts_with("https://")
+}
+
+fn asegurar_https(u: &str) -> String {
+    if let Some(r) = u.strip_prefix("http://") {
+        format!("https://{}", r)
+    } else {
+        u.to_string()
+    }
 }
 
 fn enc(texto: &str) -> String {

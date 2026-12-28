@@ -36,6 +36,41 @@ pub fn enviar(visual: impl Into<String>, voz: impl Into<String>) {
     }
 }
 
+/// Muestra un globo breve en el área de notificación (junto al reloj).
+pub fn notificar_sistema(titulo: &str, texto: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let titulo = titulo.replace('\'', "''");
+        let texto = texto.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(5000,'{}','{}',[System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 5; $n.Dispose()",
+            titulo, texto
+        );
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.status();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (titulo, texto);
+    }
+}
+
 /// Habla un texto con la voz de Windows sin bloquear la interfaz.
 pub fn hablar(texto: &str) {
     let texto = texto.trim();
