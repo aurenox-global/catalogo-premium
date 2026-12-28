@@ -16464,6 +16464,7 @@ fn tarjeta_unidad_ui(
             } else {
                 ui.set_width(ui.available_width());
             }
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                 ui.painter()
@@ -16577,6 +16578,7 @@ fn tarjeta_unidad_ui(
                     );
                 }
             });
+            });
         });
 }
 
@@ -16606,6 +16608,7 @@ fn tarjeta_unidad_red_ui(
             } else {
                 ui.set_width(ui.available_width());
             }
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                 ui.painter()
@@ -16666,6 +16669,7 @@ fn tarjeta_unidad_red_ui(
                             .color(p.tenue),
                     );
                 });
+            });
             });
         });
 }
