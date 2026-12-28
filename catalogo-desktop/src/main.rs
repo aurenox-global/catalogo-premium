@@ -13,6 +13,7 @@ mod monitor;
 mod portadas;
 mod precios;
 mod publicar;
+mod red;
 mod telefono;
 mod tray;
 mod trial_guard;
@@ -1107,6 +1108,16 @@ struct App {
     reparacion: Option<ReparacionEstado>,
     unidades: Vec<Unidad>,
     unidades_ts: std::time::Instant,
+    unidades_mosaico: bool,
+    red_vista: Vec<red::PeerVista>,
+    red_unidades_rx: Option<std::sync::mpsc::Receiver<Vec<red::PeerVista>>>,
+    red_pares: Arc<Mutex<Vec<red::ParRed>>>,
+    red_clave_local: String,
+    red_compartir: bool,
+    red_editando: Option<(String, String, u16)>,
+    red_clave_in: String,
+    red_ip_in: String,
+    red_aviso: String,
     unidad_sel: Option<Unidad>,
     ex_ruta: std::path::PathBuf,
     ex_entradas: Vec<Entrada>,
@@ -1635,6 +1646,21 @@ impl App {
             t_arranque.elapsed().as_millis(),
             if url_movil.is_empty() { "no" } else { "sí" }
         ));
+        {
+            let puerto_red = red::iniciar_servidor(ruta_db().display().to_string());
+            arranque::log(&format!("red: unidades compartidas en puerto {}", puerto_red));
+        }
+        let red_clave_local = db.as_ref().map(red::clave_local).unwrap_or_default();
+        let red_pares_vec = db.as_ref().map(red::leer_pares).unwrap_or_default();
+        let red_pares = Arc::new(Mutex::new(red_pares_vec));
+        let (red_tx, red_rx) = std::sync::mpsc::channel();
+        red::iniciar_cliente(red_pares.clone(), red_tx);
+        let red_compartir = db.as_ref().map(red::compartir).unwrap_or(true);
+        let unidades_mosaico = db
+            .as_ref()
+            .and_then(|d| d.get_config("unidades_vista").ok().flatten())
+            .map(|v| v.trim() == "mosaico")
+            .unwrap_or(false);
 
         App {
             db,
@@ -1771,6 +1797,16 @@ impl App {
                 Vec::new()
             },
             unidades_ts: std::time::Instant::now(),
+            unidades_mosaico,
+            red_vista: Vec::new(),
+            red_unidades_rx: Some(red_rx),
+            red_pares,
+            red_clave_local,
+            red_compartir,
+            red_editando: None,
+            red_clave_in: String::new(),
+            red_ip_in: String::new(),
+            red_aviso: String::new(),
             unidad_sel: None,
             ex_ruta: std::path::PathBuf::new(),
             ex_entradas: Vec::new(),
@@ -2386,7 +2422,10 @@ impl eframe::App for App {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        if (self.mostrar_cola || self.mostrar_capitulos || self.mostrar_unidades)
+        if (self.mostrar_cola
+            || self.mostrar_capitulos
+            || self.mostrar_unidades
+            || self.mostrar_usb)
             && (self.unidades.is_empty() || self.unidades_ts.elapsed().as_secs_f32() >= 5.0)
         {
             self.unidades = usb::unidades();
@@ -3223,6 +3262,27 @@ impl eframe::App for App {
                     self.telefono_rx = None;
                     self.telefono_desde = None;
                 }
+            }
+        }
+
+        if let Some(rx) = self.red_unidades_rx.take() {
+            loop {
+                match rx.try_recv() {
+                    Ok(vista) => {
+                        self.red_vista = vista;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.red_unidades_rx = Some(rx);
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.red_unidades_rx = None;
+                        break;
+                    }
+                }
+            }
+            if self.mostrar_unidades || self.mostrar_usb {
+                ctx.request_repaint_after(std::time::Duration::from_millis(1200));
             }
         }
 
@@ -7573,11 +7633,18 @@ capitulos={}
         let mut abrir_tel: Option<String> = None;
         let mut copiar_tel: Option<usize> = None;
         let mut buscar_tel = false;
+        let mut guardar_par: Option<(String, String, u16, String)> = None;
+        let mut quitar_par: Option<(String, String)> = None;
+        let mut compartir_cambio: Option<bool> = None;
+        let mut vista_cambio: Option<bool> = None;
+        let mut copiar_clave = false;
+        let mut aviso_red_click = false;
         if abierta && !self.tel_cargado {
             self.telefonos = telefono::listar();
             self.telefono_sel = if self.telefonos.is_empty() { None } else { Some(0) };
             self.tel_cargado = true;
         }
+        let vista_red = self.red_vista.clone();
         egui::Window::new("Dispositivos USB")
             .title_bar(false)
             .resizable(true)
@@ -7595,309 +7662,623 @@ capitulos={}
                 ) {
                     abierta = false;
                 }
-                ui.add_space(10.0);
-                let lista = self.unidades.clone();
-                if lista.is_empty() {
-                    panel_suave(&p, p.panel2, p.borde).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new("No se detectaron unidades.")
-                                .size(11.5)
-                                .color(p.tenue),
-                        );
+                ui.add_space(6.0);
+                let lista: Vec<Unidad> = self
+                    .unidades
+                    .iter()
+                    .filter(|u| u.total > 0)
+                    .cloned()
+                    .collect();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} unidad(es) en este equipo · {} PC en la red",
+                            lista.len(),
+                            vista_red.iter().filter(|v| v.conectado).count()
+                        ))
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .selectable_label(self.unidades_mosaico, "▦ Mosaico")
+                            .clicked()
+                        {
+                            vista_cambio = Some(true);
+                        }
+                        if ui
+                            .selectable_label(!self.unidades_mosaico, "☰ Lista")
+                            .clicked()
+                        {
+                            vista_cambio = Some(false);
+                        }
                     });
-                }
-                for u in &lista {
-                    let usado = u.total.saturating_sub(u.libre);
-                    let frac = if u.total > 0 {
-                        usado as f32 / u.total as f32
-                    } else {
-                        0.0
-                    };
-                        let tipo = usb::tipo_unidad(&u.letra);
-                        let es_sistema = std::env::current_exe()
-                            .ok()
-                            .and_then(|exe| {
-                                exe.components().next().map(|c| {
-                                    c.as_os_str()
-                                        .to_string_lossy()
-                                        .trim_end_matches('\\')
-                                        .to_uppercase()
-                                })
-                            })
-                            .map(|r| {
-                                r == u.letra.trim_end_matches('\\').to_uppercase()
-                            })
-                            .unwrap_or(false)
-                            || usb::es_unidad_sistema(&u.letra);
-                        let puede_expulsar = tipo == 2 && !es_sistema;
-                        let puede_reparar = !es_sistema && (tipo == 2 || tipo == 3);
-                        let tipo_txt = match tipo {
-                            2 => "extraíble",
-                            3 => "disco fijo",
-                            4 => "red",
-                            5 => "óptico",
-                            _ => "unidad",
-                        };
-                    egui::Frame::NONE
-                        .fill(p.panel2)
-                        .corner_radius(16.0)
-                        .stroke(egui::Stroke::new(1.0, p.borde))
-                        .inner_margin(egui::Margin::symmetric(14, 12))
-                        .show(ui, |ui| {
+                });
+                ui.add_space(4.0);
+                let alto_scroll = (ctx.screen_rect().height() - 230.0).clamp(240.0, 640.0);
+                let mosaico = self.unidades_mosaico;
+                egui::ScrollArea::vertical()
+                    .id_salt("unidades_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if lista.is_empty() {
+                            panel_suave(&p, p.panel2, p.borde).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new("No se detectaron unidades.")
+                                        .size(11.0)
+                                        .color(p.tenue),
+                                );
+                            });
+                        } else if mosaico {
+                            let ancho = ui.available_width().max(200.0);
+                            let celda = 240.0;
+                            let por_fila =
+                                ((ancho + 8.0) / (celda + 8.0)).floor().max(1.0) as usize;
+                            let mut acc = UnidadAcciones::default();
+                            egui::Grid::new("unidades_mosaico_grid")
+                                .num_columns(por_fila)
+                                .spacing([8.0, 8.0])
+                                .show(ui, |ui| {
+                                    for (i, u) in lista.iter().enumerate() {
+                                        tarjeta_unidad_ui(
+                                            ui,
+                                            &p,
+                                            u,
+                                            &self.estilo_barra,
+                                            Some(celda),
+                                            &mut acc,
+                                        );
+                                        if (i + 1) % por_fila == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            if let Some(u) = acc.abrir {
+                                abrir = Some(u);
+                            }
+                            if let Some(u) = acc.reparar {
+                                reparar = Some(u);
+                            }
+                            if let Some(x) = acc.expulsar {
+                                expulsar = Some(x);
+                            }
+                        } else {
+                            let mut acc = UnidadAcciones::default();
+                            for u in &lista {
+                                tarjeta_unidad_ui(
+                                    ui,
+                                    &p,
+                                    u,
+                                    &self.estilo_barra,
+                                    None,
+                                    &mut acc,
+                                );
+                                ui.add_space(5.0);
+                            }
+                            if let Some(u) = acc.abrir {
+                                abrir = Some(u);
+                            }
+                            if let Some(u) = acc.reparar {
+                                reparar = Some(u);
+                            }
+                            if let Some(x) = acc.expulsar {
+                                expulsar = Some(x);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        panel_suave(&p, p.panel, p.borde).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let (ir, _) = ui.allocate_exact_size(
-                                    egui::vec2(42.0, 42.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(
-                                    ir,
-                                    12.0,
-                                    mezcla(p.panel, p.acento, 0.14),
-                                );
-                                let interior = egui::Rect::from_center_size(
-                                    ir.center(),
-                                    egui::vec2(24.0, 24.0),
-                                );
-                                pintar_disco(ui.painter(), interior, u.extraible);
-                                ui.add_space(8.0);
-                                ui.vertical(|ui| {
-                                    ui.add_space(1.0);
-                                    ui.label(
-                                        egui::RichText::new(if u.etiqueta.is_empty() {
-                                            "Unidad".to_string()
-                                        } else {
-                                            u.etiqueta.clone()
-                                        })
-                                        .size(15.0)
+                                ui.label(
+                                    egui::RichText::new("Unidades en la red")
+                                        .size(12.0)
                                         .strong()
                                         .color(p.texto),
-                                    );
+                                );
+                                if self.red_unidades_rx.is_some() {
+                                    spinner_ui(ui);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if boton_sec_sized(ui, 86.0, 26.0, "↻ Buscar").clicked() {
+                                            aviso_red_click = true;
+                                        }
+                                    },
+                                );
+                            });
+                            let mut compartir = self.red_compartir;
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut compartir,
+                                        egui::RichText::new("Compartir mis unidades").size(10.5),
+                                    )
+                                    .changed()
+                                {
+                                    compartir_cambio = Some(compartir);
+                                }
+                                if !self.red_clave_local.is_empty() {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "{}  ·  {}",
-                                            u.letra, tipo_txt
+                                            "Clave: {}",
+                                            self.red_clave_local
                                         ))
                                         .size(10.5)
-                                        .color(p.tenue),
+                                        .strong()
+                                        .color(p.aviso),
                                     );
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let etiqueta = if es_sistema {
-                                            "Sistema"
-                                        } else if u.extraible {
-                                            "Extraíble"
-                                        } else {
-                                            "Interno"
-                                        };
-                                        let col = if es_sistema { p.aviso } else { p.acento };
-                                        egui::Frame::NONE
-                                            .fill(mezcla(p.panel2, col, 0.16))
-                                            .corner_radius(999.0)
-                                            .stroke(egui::Stroke::new(
-                                                1.0,
-                                                mezcla(p.borde, col, 0.45),
-                                            ))
-                                            .inner_margin(egui::Margin::symmetric(9, 3))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(etiqueta)
-                                                        .size(10.0)
-                                                        .strong()
-                                                        .color(col),
-                                                );
-                                            });
-                                    },
-                                );
-                            });
-                            ui.add_space(10.0);
-                            barra_por_estilo(ui, &p, frac, &self.estilo_barra, 12.0);
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} libres de {}",
-                                        fmt_bytes(u.libre),
-                                        fmt_bytes(u.total)
-                                    ))
-                                    .size(10.5)
-                                    .color(p.tenue),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{:.0}% usado",
-                                                frac * 100.0
-                                            ))
-                                            .size(10.5)
-                                            .color(p.tenue),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if boton_primario_w(ui, 92.0, "Abrir").clicked() {
-                                    abrir = Some(u.clone());
-                                }
-                                ui.add_space(4.0);
-                                if puede_reparar {
-                                    if boton_sec_w(ui, 100.0, "Reparar")
-                                        .on_hover_text(
-                                            "Reparar memoria: quita la protección de escritura y revisa errores y sectores dañados",
-                                        )
-                                        .clicked()
-                                    {
-                                        reparar = Some(u.clone());
+                                    if boton_fantasma_peq(ui, "Copiar").clicked() {
+                                        copiar_clave = true;
                                     }
-                                } else {
-                                    ui.add_enabled_ui(false, |ui| {
-                                        boton_sec_w(ui, 100.0, "Reparar");
-                                    })
-                                    .response
-                                    .on_disabled_hover_text(
-                                        "No disponible para el disco del sistema, redes u ópticos.",
-                                    );
-                                }
-                                ui.add_space(4.0);
-                                if puede_expulsar {
-                                    if boton_sec_w(ui, 100.0, "Expulsar").clicked() {
-                                        expulsar = Some(u.letra.clone());
-                                    }
-                                } else {
-                                    ui.add_enabled_ui(false, |ui| {
-                                        boton_sec_w(ui, 100.0, "Expulsar");
-                                    })
-                                    .response
-                                    .on_disabled_hover_text(
-                                        "Windows trata esta unidad como disco fijo: no se puede expulsar desde aquí.",
-                                    );
                                 }
                             });
-                        });
-                    ui.add_space(8.0);
-                }
-                if !self.ex_msg.is_empty() {
-                    ui.add_space(2.0);
-                    panel_suave(&p, p.panel2, p.borde).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new(&self.ex_msg)
-                                .size(10.5)
+                            ui.label(
+                                egui::RichText::new(
+                                    "Abre Catálogo Premium en la otra PC de la misma red y escribe aquí su clave para ver sus discos.",
+                                )
+                                .size(9.0)
                                 .color(p.tenue),
-                        );
-                    });
-                }
-                ui.add_space(10.0);
-                panel_suave(&p, p.panel, p.borde).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Teléfonos conectados")
-                                .size(12.5)
-                                .strong()
-                                .color(p.texto),
-                        );
-                        if self.telefono_rx.is_some() {
-                            spinner_ui(ui);
-                        }
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if boton_sec_sized(ui, 104.0, 30.0, "🔄 Buscar")
-                                    .on_hover_text("Buscar teléfonos conectados")
-                                    .clicked()
-                                {
-                                    buscar_tel = true;
-                                }
-                            },
-                        );
-                    });
-                    ui.add_space(4.0);
-                    if self.telefonos.is_empty() {
-                        ui.label(
-                            egui::RichText::new(
-                                "Ninguno. Conéctalo por USB y activa «Transferir archivos».",
-                            )
-                            .size(10.5)
-                            .color(p.tenue),
-                        );
-                    } else {
-                        let lista_tel = self.telefonos.clone();
-                        for (i, t) in lista_tel.iter().enumerate() {
-                            egui::Frame::NONE
-                                .fill(p.panel2)
-                                .corner_radius(12.0)
-                                .stroke(egui::Stroke::new(1.0, p.borde))
-                                .inner_margin(egui::Margin::symmetric(12, 9))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("📱").size(16.0));
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(&t.nombre)
-                                                    .size(13.5)
-                                                    .strong()
-                                                    .color(p.texto),
-                                            );
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Si una PC no aparece, permite Catálogo Premium en el Firewall de Windows (o pulsa Reparar Wi-Fi en Ajustes > Móvil y QR).",
+                                )
+                                .size(9.0)
+                                .color(p.tenue),
+                            );
+                            ui.add_space(4.0);
+                            if vista_red.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("Buscando PCs en la red…")
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                );
+                            }
+                            let mut editando_pintado = false;
+                            for pv in &vista_red {
+                                if !pv.tiene_clave {
+                                    let editando = self
+                                        .red_editando
+                                        .as_ref()
+                                        .map(|e| e.1 == pv.ip)
+                                        .unwrap_or(false);
+                                    if editando {
+                                        editando_pintado = true;
+                                        ui.horizontal(|ui| {
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "{} · por USB",
-                                                    t.tipo.etiqueta()
+                                                    "Clave de {}:",
+                                                    pv.nombre
                                                 ))
                                                 .size(10.0)
-                                                .color(p.tenue),
+                                                .color(p.texto),
                                             );
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(
-                                                egui::Align::Center,
-                                            ),
-                                            |ui| {
-                                                if boton_base(
-                                                    ui,
-                                                    "Abrir",
-                                                    BtnClase::Primario,
-                                                    76.0,
-                                                    30.0,
-                                                    12.0,
-                                                    10.0,
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.red_clave_in,
                                                 )
+                                                .desired_width(86.0)
+                                                .font(egui::FontId::proportional(11.0)),
+                                            );
+                                            if boton_sec_sized(ui, 66.0, 26.0, "Conectar")
                                                 .clicked()
-                                                {
-                                                    abrir_tel = Some(t.clave.clone());
-                                                }
-                                                ui.add_space(4.0);
-                                                if t.tipo.puede_copiar()
-                                                    && boton_sec_sized(
-                                                        ui,
-                                                        82.0,
-                                                        30.0,
-                                                        "Copiar",
+                                            {
+                                                let nombre = self
+                                                    .red_editando
+                                                    .as_ref()
+                                                    .map(|e| e.0.clone())
+                                                    .unwrap_or_else(|| pv.nombre.clone());
+                                                let ip = self
+                                                    .red_editando
+                                                    .as_ref()
+                                                    .map(|e| e.1.clone())
+                                                    .unwrap_or_else(|| pv.ip.clone());
+                                                let puerto = self
+                                                    .red_editando
+                                                    .as_ref()
+                                                    .map(|e| e.2)
+                                                    .unwrap_or(pv.puerto);
+                                                guardar_par = Some((
+                                                    nombre,
+                                                    ip,
+                                                    puerto,
+                                                    self.red_clave_in.trim().to_string(),
+                                                ));
+                                            }
+                                            if boton_fantasma_peq(ui, "Cancelar").clicked() {
+                                                self.red_editando = None;
+                                                self.red_clave_in.clear();
+                                            }
+                                        });
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "🖥 {} · {}",
+                                                    pv.nombre, pv.ip
+                                                ))
+                                                .size(11.0)
+                                                .color(p.texto),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(
+                                                    egui::Align::Center,
+                                                ),
+                                                |ui| {
+                                                    if boton_sec_sized(
+                                                        ui, 84.0, 26.0, "Conectar",
                                                     )
                                                     .clicked()
-                                                {
-                                                    copiar_tel = Some(i);
+                                                    {
+                                                        self.red_editando = Some((
+                                                            pv.nombre.clone(),
+                                                            pv.ip.clone(),
+                                                            pv.puerto,
+                                                        ));
+                                                        self.red_clave_in.clear();
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                } else if pv.conectado {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "🖥 {}",
+                                                pv.nombre
+                                            ))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(p.texto),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!("· {}", pv.ip))
+                                                .size(9.0)
+                                                .color(p.tenue),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if boton_fantasma_peq(ui, "Quitar").clicked() {
+                                                    quitar_par = Some((
+                                                        pv.ip.clone(),
+                                                        pv.nombre.clone(),
+                                                    ));
                                                 }
                                             },
                                         );
                                     });
-                                });
-                            ui.add_space(6.0);
+                                    if pv.unidades.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("Sin unidades visibles.")
+                                                .size(9.5)
+                                                .color(p.tenue),
+                                        );
+                                    } else if mosaico {
+                                        let ancho = ui.available_width().max(200.0);
+                                        let celda = 240.0;
+                                        let por_fila = ((ancho + 8.0) / (celda + 8.0))
+                                            .floor()
+                                            .max(1.0)
+                                            as usize;
+                                        egui::Grid::new(format!("red_unidades_{}", pv.ip))
+                                            .num_columns(por_fila)
+                                            .spacing([8.0, 8.0])
+                                            .show(ui, |ui| {
+                                                for (i, un) in pv.unidades.iter().enumerate() {
+                                                    tarjeta_unidad_red_ui(
+                                                        ui,
+                                                        &p,
+                                                        &pv.nombre,
+                                                        un,
+                                                        &self.estilo_barra,
+                                                        Some(celda),
+                                                    );
+                                                    if (i + 1) % por_fila == 0 {
+                                                        ui.end_row();
+                                                    }
+                                                }
+                                            });
+                                    } else {
+                                        for un in &pv.unidades {
+                                            tarjeta_unidad_red_ui(
+                                                ui,
+                                                &p,
+                                                &pv.nombre,
+                                                un,
+                                                &self.estilo_barra,
+                                                None,
+                                            );
+                                            ui.add_space(4.0);
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "🖥 {} · {}",
+                                                pv.nombre, pv.ip
+                                            ))
+                                            .size(11.0)
+                                            .color(p.texto),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(if pv.error.is_empty() {
+                                                "Sin respuesta".to_string()
+                                            } else {
+                                                pv.error.clone()
+                                            })
+                                            .size(9.5)
+                                            .color(p.aviso),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if boton_fantasma_peq(ui, "Quitar").clicked() {
+                                                    quitar_par = Some((
+                                                        pv.ip.clone(),
+                                                        pv.nombre.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                            }
+                            if !editando_pintado {
+                                if let Some((nombre, ip, puerto)) =
+                                    self.red_editando.clone()
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Clave de {} ({}):",
+                                                nombre, ip
+                                            ))
+                                            .size(10.0)
+                                            .color(p.texto),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.red_clave_in)
+                                                .desired_width(86.0)
+                                                .font(egui::FontId::proportional(11.0)),
+                                        );
+                                        if boton_sec_sized(ui, 66.0, 26.0, "Conectar").clicked() {
+                                            guardar_par = Some((
+                                                nombre,
+                                                ip,
+                                                puerto,
+                                                self.red_clave_in.trim().to_string(),
+                                            ));
+                                        }
+                                        if boton_fantasma_peq(ui, "Cancelar").clicked() {
+                                            self.red_editando = None;
+                                            self.red_clave_in.clear();
+                                        }
+                                    });
+                                }
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Agregar por IP:")
+                                        .size(9.5)
+                                        .color(p.tenue),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.red_ip_in)
+                                        .desired_width(110.0)
+                                        .hint_text("192.168.1.50")
+                                        .font(egui::FontId::proportional(11.0)),
+                                );
+                                if boton_sec_sized(ui, 68.0, 26.0, "Agregar").clicked() {
+                                    let ip = self.red_ip_in.trim().to_string();
+                                    if !ip.is_empty() {
+                                        self.red_editando =
+                                            Some(("PC".to_string(), ip, red::PUERTO_RED));
+                                        self.red_clave_in.clear();
+                                        self.red_ip_in.clear();
+                                    }
+                                }
+                            });
+                            if !self.red_aviso.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(&self.red_aviso)
+                                        .size(9.5)
+                                        .color(p.tenue),
+                                );
+                            }
+                        });
+                        if !self.ex_msg.is_empty() {
+                            ui.add_space(4.0);
+                            panel_suave(&p, p.panel2, p.borde).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new(&self.ex_msg)
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                );
+                            });
                         }
-                    }
-                    ui.add_space(6.0);
-                    if boton_sec(ui, "⟳ Actualizar lista").clicked() {
-                        refrescar = true;
-                    }
-                });
+                        ui.add_space(8.0);
+                        panel_suave(&p, p.panel, p.borde).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Teléfonos conectados")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.texto),
+                                );
+                                if self.telefono_rx.is_some() {
+                                    spinner_ui(ui);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if boton_sec_sized(ui, 104.0, 26.0, "🔄 Buscar")
+                                            .on_hover_text("Buscar teléfonos conectados")
+                                            .clicked()
+                                        {
+                                            buscar_tel = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+                            if self.telefonos.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Ninguno. Conéctalo por USB y activa «Transferir archivos».",
+                                    )
+                                    .size(10.0)
+                                    .color(p.tenue),
+                                );
+                            } else {
+                                let lista_tel = self.telefonos.clone();
+                                for (i, t) in lista_tel.iter().enumerate() {
+                                    egui::Frame::NONE
+                                        .fill(p.panel2)
+                                        .corner_radius(10.0)
+                                        .stroke(egui::Stroke::new(1.0, p.borde))
+                                        .inner_margin(egui::Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new("📱").size(13.0));
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&t.nombre)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(p.texto),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{} · por USB",
+                                                            t.tipo.etiqueta()
+                                                        ))
+                                                        .size(9.5)
+                                                        .color(p.tenue),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if boton_base(
+                                                            ui,
+                                                            "Abrir",
+                                                            BtnClase::Primario,
+                                                            62.0,
+                                                            26.0,
+                                                            10.0,
+                                                            8.0,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            abrir_tel = Some(t.clave.clone());
+                                                        }
+                                                        ui.add_space(3.0);
+                                                        if t.tipo.puede_copiar()
+                                                            && boton_base(
+                                                                ui,
+                                                                "Copiar",
+                                                                BtnClase::Secundario,
+                                                                68.0,
+                                                                26.0,
+                                                                10.0,
+                                                                8.0,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            copiar_tel = Some(i);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.add_space(4.0);
+                                }
+                            }
+                            ui.add_space(4.0);
+                            if boton_sec(ui, "⟳ Actualizar lista").clicked() {
+                                refrescar = true;
+                            }
+                        });
+                    });
             });
+        if let Some(m) = vista_cambio {
+            self.unidades_mosaico = m;
+            if let Some(db) = &self.db {
+                let _ = db.set_config("unidades_vista", if m { "mosaico" } else { "lista" });
+            }
+        }
+        if aviso_red_click {
+            self.red_aviso = "Buscando PCs en la red…".into();
+        }
+        if let Some(c) = compartir_cambio {
+            self.red_compartir = c;
+            if let Some(db) = &self.db {
+                let _ = db.set_config("red_compartir", if c { "1" } else { "0" });
+            }
+            self.red_aviso = if c {
+                "Tus unidades ya se comparten en la red.".into()
+            } else {
+                "Tus unidades ya no se comparten.".into()
+            };
+        }
+        if copiar_clave {
+            ctx.copy_text(self.red_clave_local.clone());
+            self.red_aviso = "Clave copiada al portapapeles.".into();
+        }
+        if let Some((nombre, ip, puerto, clave)) = guardar_par {
+            if !clave.is_empty() {
+                let mut pares = self
+                    .red_pares
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_default();
+                pares.retain(|p| p.ip != ip && !(p.nombre == nombre && p.ip.is_empty()));
+                pares.push(red::ParRed {
+                    nombre,
+                    ip,
+                    puerto,
+                    clave,
+                });
+                if let Ok(mut guard) = self.red_pares.lock() {
+                    *guard = pares.clone();
+                }
+                if let Some(db) = &self.db {
+                    red::guardar_pares(db, &pares);
+                }
+                self.red_editando = None;
+                self.red_clave_in.clear();
+                self.red_aviso = "Conectando con la PC…".into();
+            }
+        }
+        if let Some((ip, nombre)) = quitar_par {
+            let mut pares = self
+                .red_pares
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_default();
+            pares.retain(|p| p.ip != ip && p.nombre != nombre);
+            if let Ok(mut guard) = self.red_pares.lock() {
+                *guard = pares.clone();
+            }
+            if let Some(db) = &self.db {
+                red::guardar_pares(db, &pares);
+            }
+            self.red_vista
+                .retain(|v| !(v.ip == ip && v.nombre == nombre));
+        }
         if buscar_tel && self.telefono_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -7910,7 +8291,6 @@ capitulos={}
             self.tel_nombre = clave;
             self.tel_ruta.clear();
             let mut items = telefono::listar_dir(&self.tel_nombre, &[]);
-            // Si la raíz solo tiene el almacenamiento, entrar directamente.
             if items.len() == 1 && items[0].carpeta {
                 self.tel_ruta = vec![items[0].nombre.clone()];
                 items = telefono::listar_dir(&self.tel_nombre, &self.tel_ruta);
@@ -7952,7 +8332,6 @@ capitulos={}
         }
         self.mostrar_unidades = abierta;
     }
-
 
     fn iniciar_reparacion(&mut self, u: &Unidad) {
         let Some(letra) = usb::letra_de_raiz(&u.letra) else {
@@ -13169,21 +13548,125 @@ capitulos={}
                         }
                     }
                 });
-                ui.label("Elige la unidad USB:");
+                ui.label("Elige el destino para copiar:");
                 let mut elegido: Option<(PathBuf, u64)> = None;
+                let mut elegido_red: Option<(red::PeerVista, red::UnidadRed)> = None;
                 let unidades = self.unidades.clone();
-                for d in &unidades {
-                    if d.total == 0 {
-                        continue;
-                    }
-                    let etiqueta = format!(
-                        "{}  —  {}  libre de {}",
-                        d.raiz.display(),
-                        fmt_bytes(d.libre),
-                        fmt_bytes(d.total)
-                    );
-                    if ui.button(etiqueta).clicked() {
-                        elegido = Some((d.raiz.clone(), d.libre));
+                let vista_red = self.red_vista.clone();
+                egui::ScrollArea::vertical()
+                    .id_salt("usb_lista_destinos")
+                    .max_height(200.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for d in &unidades {
+                            if d.total == 0 {
+                                continue;
+                            }
+                            let etiqueta = format!(
+                                "{}  —  {}  libre de {}",
+                                d.raiz.display(),
+                                fmt_bytes(d.libre),
+                                fmt_bytes(d.total)
+                            );
+                            let ancho_btn = ui.available_width();
+                            if boton_base(
+                                ui,
+                                &etiqueta,
+                                BtnClase::Secundario,
+                                ancho_btn,
+                                28.0,
+                                10.0,
+                                8.0,
+                            )
+                            .clicked()
+                            {
+                                elegido = Some((d.raiz.clone(), d.libre));
+                            }
+                            ui.add_space(2.0);
+                        }
+                        let con_red: Vec<&red::PeerVista> = vista_red
+                            .iter()
+                            .filter(|p| p.conectado && !p.unidades.is_empty())
+                            .collect();
+                        if con_red.is_empty() {
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Para usar discos de otra PC: abre Dispositivos USB y conecta su clave.",
+                                )
+                                .size(9.0)
+                                .color(paleta(tema_actual()).tenue),
+                            );
+                        }
+                        if !con_red.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new("En otras PCs de la red:")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(paleta(tema_actual()).tenue),
+                            );
+                            for pv in con_red {
+                                for ru in &pv.unidades {
+                                    if ru.total == 0 {
+                                        continue;
+                                    }
+                                    let nom_u = if ru.etiqueta.trim().is_empty() {
+                                        ru.raiz.trim_end_matches(['\\', '/']).to_string()
+                                    } else {
+                                        ru.etiqueta.clone()
+                                    };
+                                    let etiqueta = format!(
+                                        "🖥 {} · {} ({})  —  {} libre de {}",
+                                        pv.nombre,
+                                        nom_u,
+                                        ru.raiz.trim_end_matches(['\\', '/']),
+                                        fmt_bytes(ru.libre),
+                                        fmt_bytes(ru.total)
+                                    );
+                                    let ancho_btn = ui.available_width();
+                                    if boton_base(
+                                        ui,
+                                        &etiqueta,
+                                        BtnClase::Secundario,
+                                        ancho_btn,
+                                        28.0,
+                                        10.0,
+                                        8.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        elegido_red = Some((pv.clone(), ru.clone()));
+                                    }
+                                    ui.add_space(2.0);
+                                }
+                            }
+                        }
+                    });
+                if let Some((pv, ru)) = elegido_red {
+                    if ru.libre >= total_real {
+                        let importe = if self.pedido_sel.is_none() && !self.cola.is_empty() {
+                            self.precio_lista()
+                        } else {
+                            self.importe_pedido(&pedido)
+                        };
+                        let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
+                        let importe = (importe - dsc).max(0.0);
+                        empezar_copia_red(
+                            self,
+                            &pedido,
+                            pv,
+                            ru,
+                            if self.copia_conocido { "conocido" } else { "red" },
+                            importe,
+                        );
+                    } else {
+                        self.estado = format!(
+                            "La unidad en {} no tiene espacio: {} libres y se necesitan {}.",
+                            pv.nombre,
+                            fmt_bytes(ru.libre),
+                            fmt_bytes(total_real)
+                        );
                     }
                 }
                 if let Some((destino, libre)) = elegido {
@@ -15836,24 +16319,10 @@ fn dias_licencia() -> Option<i64> {
     None
 }
 
-/// Abre el puerto del servidor móvil en el firewall una sola vez.
-/// Pide confirmación de administrador solo si la regla no existe.
+/// Abre los puertos del servidor móvil y del servicio de unidades en red.
+/// Pide confirmación de administrador solo si alguna regla no existe.
 #[cfg(target_os = "windows")]
 fn preparar_firewall() {
-    let ok = catalogo_core::proc::comando("netsh")
-        .args([
-            "advfirewall",
-            "firewall",
-            "show",
-            "rule",
-            "name=Catalogo Premium (movil)",
-        ])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if ok {
-        return;
-    }
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
@@ -15870,18 +16339,41 @@ fn preparar_firewall() {
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
     }
-    let params = "advfirewall firewall add rule name=\"Catalogo Premium (movil)\" dir=in action=allow protocol=TCP localport=8765-8774 profile=any enable=yes";
-    unsafe {
-        ShellExecuteW(
-            0,
-            wide("runas").as_ptr(),
-            wide("netsh.exe").as_ptr(),
-            wide(params).as_ptr(),
-            std::ptr::null(),
-            0,
-        );
+    let existe = |nombre: &str| -> bool {
+        let mut cmd = catalogo_core::proc::comando("netsh");
+        cmd.args(["advfirewall", "firewall", "show", "rule"])
+            .arg(format!("name={}", nombre));
+        cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    };
+    let mut creadas = 0;
+    for (nombre, params) in [
+        (
+            "Catalogo Premium (movil)",
+            "advfirewall firewall add rule name=\"Catalogo Premium (movil)\" dir=in action=allow protocol=TCP localport=8765-8774 profile=any enable=yes",
+        ),
+        (
+            "Catalogo Premium (red)",
+            "advfirewall firewall add rule name=\"Catalogo Premium (red)\" dir=in action=allow protocol=UDP localport=8766 profile=any enable=yes",
+        ),
+    ] {
+        if existe(nombre) {
+            continue;
+        }
+        unsafe {
+            ShellExecuteW(
+                0,
+                wide("runas").as_ptr(),
+                wide("netsh.exe").as_ptr(),
+                wide(params).as_ptr(),
+                std::ptr::null(),
+                0,
+            );
+        }
+        creadas += 1;
     }
-    arranque::log("red: regla de firewall creada (o solicitada al usuario)");
+    if creadas > 0 {
+        arranque::log("red: regla de firewall creada (o solicitada al usuario)");
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -15910,6 +16402,605 @@ fn ahora() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[derive(Default)]
+struct UnidadAcciones {
+    abrir: Option<Unidad>,
+    expulsar: Option<String>,
+    reparar: Option<Unidad>,
+}
+
+fn datos_unidad_ui(u: &Unidad) -> (u32, bool, &'static str) {
+    let tipo = usb::tipo_unidad(&u.letra);
+    let es_sistema = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.components().next().map(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .trim_end_matches('\\')
+                    .to_uppercase()
+            })
+        })
+        .map(|r| r == u.letra.trim_end_matches('\\').to_uppercase())
+        .unwrap_or(false)
+        || usb::es_unidad_sistema(&u.letra);
+    let tipo_txt = match tipo {
+        2 => "extraíble",
+        3 => "disco fijo",
+        4 => "red",
+        5 => "óptico",
+        _ => "unidad",
+    };
+    (tipo, es_sistema, tipo_txt)
+}
+
+fn tarjeta_unidad_ui(
+    ui: &mut egui::Ui,
+    p: &Paleta,
+    u: &Unidad,
+    estilo: &str,
+    ancho: Option<f32>,
+    acc: &mut UnidadAcciones,
+) {
+    let (tipo, es_sistema, tipo_txt) = datos_unidad_ui(u);
+    let usado = u.total.saturating_sub(u.libre);
+    let frac = if u.total > 0 {
+        usado as f32 / u.total as f32
+    } else {
+        0.0
+    };
+    let puede_expulsar = tipo == 2 && !es_sistema;
+    let puede_reparar = !es_sistema && (tipo == 2 || tipo == 3);
+    egui::Frame::NONE
+        .fill(p.panel2)
+        .corner_radius(12.0)
+        .stroke(egui::Stroke::new(1.0, p.borde))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            if let Some(w) = ancho {
+                ui.set_width(w);
+            } else {
+                ui.set_width(ui.available_width());
+            }
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(ir, 8.0, mezcla(p.panel, p.acento, 0.14));
+                let interior = egui::Rect::from_center_size(ir.center(), egui::vec2(16.0, 16.0));
+                pintar_disco(ui.painter(), interior, u.extraible);
+                ui.add_space(5.0);
+                ui.vertical(|ui| {
+                    ui.add_space(0.0);
+                    ui.label(
+                        egui::RichText::new(if u.etiqueta.is_empty() {
+                            "Unidad".to_string()
+                        } else {
+                            u.etiqueta.clone()
+                        })
+                        .size(11.5)
+                        .strong()
+                        .color(p.texto),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{} · {}", u.letra, tipo_txt))
+                            .size(9.0)
+                            .color(p.tenue),
+                    );
+                });
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let etiqueta = if es_sistema {
+                            "Sistema"
+                        } else if u.extraible {
+                            "Extraíble"
+                        } else {
+                            "Interno"
+                        };
+                        let col = if es_sistema { p.aviso } else { p.acento };
+                        egui::Frame::NONE
+                            .fill(mezcla(p.panel2, col, 0.16))
+                            .corner_radius(999.0)
+                            .stroke(egui::Stroke::new(1.0, mezcla(p.borde, col, 0.45)))
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(etiqueta)
+                                        .size(8.5)
+                                        .strong()
+                                        .color(col),
+                                );
+                            });
+                    },
+                );
+            });
+            ui.add_space(5.0);
+            barra_por_estilo(ui, p, frac, estilo, 7.0);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} libres de {}",
+                        fmt_bytes(u.libre),
+                        fmt_bytes(u.total)
+                    ))
+                    .size(9.0)
+                    .color(p.tenue),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}% usado", frac * 100.0))
+                            .size(9.0)
+                            .color(p.tenue),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if boton_base(ui, "Abrir", BtnClase::Primario, 58.0, 24.0, 10.0, 8.0).clicked() {
+                    acc.abrir = Some(u.clone());
+                }
+                if puede_reparar {
+                    if boton_base(ui, "Reparar", BtnClase::Secundario, 70.0, 24.0, 10.0, 8.0)
+                        .on_hover_text(
+                            "Reparar memoria: quita la protección de escritura y revisa errores y sectores dañados",
+                        )
+                        .clicked()
+                    {
+                        acc.reparar = Some(u.clone());
+                    }
+                } else {
+                    ui.add_enabled_ui(false, |ui| {
+                        boton_base(ui, "Reparar", BtnClase::Secundario, 70.0, 24.0, 10.0, 8.0);
+                    })
+                    .response
+                    .on_disabled_hover_text(
+                        "No disponible para el disco del sistema, redes u ópticos.",
+                    );
+                }
+                if puede_expulsar {
+                    if boton_base(ui, "Expulsar", BtnClase::Secundario, 70.0, 24.0, 10.0, 8.0)
+                        .clicked()
+                    {
+                        acc.expulsar = Some(u.letra.clone());
+                    }
+                } else {
+                    ui.add_enabled_ui(false, |ui| {
+                        boton_base(ui, "Expulsar", BtnClase::Secundario, 70.0, 24.0, 10.0, 8.0);
+                    })
+                    .response
+                    .on_disabled_hover_text(
+                        "Windows trata esta unidad como disco fijo: no se puede expulsar desde aquí.",
+                    );
+                }
+            });
+        });
+}
+
+fn tarjeta_unidad_red_ui(
+    ui: &mut egui::Ui,
+    p: &Paleta,
+    pc: &str,
+    u: &red::UnidadRed,
+    estilo: &str,
+    ancho: Option<f32>,
+) {
+    let usado = u.total.saturating_sub(u.libre);
+    let frac = if u.total > 0 {
+        usado as f32 / u.total as f32
+    } else {
+        0.0
+    };
+    let letra = u.raiz.trim_end_matches(['\\', '/']).to_string();
+    egui::Frame::NONE
+        .fill(p.panel2)
+        .corner_radius(12.0)
+        .stroke(egui::Stroke::new(1.0, p.borde))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            if let Some(w) = ancho {
+                ui.set_width(w);
+            } else {
+                ui.set_width(ui.available_width());
+            }
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(ir, 8.0, mezcla(p.panel, p.acento, 0.14));
+                let interior = egui::Rect::from_center_size(ir.center(), egui::vec2(16.0, 16.0));
+                pintar_disco(ui.painter(), interior, u.extraible);
+                ui.add_space(5.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(if u.etiqueta.is_empty() {
+                            letra.clone()
+                        } else {
+                            u.etiqueta.clone()
+                        })
+                        .size(11.5)
+                        .strong()
+                        .color(p.texto),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{} · en {}", letra, pc))
+                            .size(9.0)
+                            .color(p.tenue),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::NONE
+                        .fill(mezcla(p.panel2, p.verde, 0.16))
+                        .corner_radius(999.0)
+                        .stroke(egui::Stroke::new(1.0, mezcla(p.borde, p.verde, 0.45)))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("Red")
+                                    .size(8.5)
+                                    .strong()
+                                    .color(p.verde),
+                            );
+                        });
+                });
+            });
+            ui.add_space(5.0);
+            barra_por_estilo(ui, p, frac, estilo, 7.0);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} libres de {}",
+                        fmt_bytes(u.libre),
+                        fmt_bytes(u.total)
+                    ))
+                    .size(9.0)
+                    .color(p.tenue),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}% usado", frac * 100.0))
+                            .size(9.0)
+                            .color(p.tenue),
+                    );
+                });
+            });
+        });
+}
+
+fn dir_remoto_base(raiz: &str, estructura: &str, categoria: &str, fecha: &str) -> String {
+    match estructura {
+        "categoria" => {
+            let c = limpiar_nombre(categoria.trim());
+            if c.is_empty() {
+                raiz.to_string()
+            } else {
+                format!("{}/{}", raiz, c)
+            }
+        }
+        "fecha" => format!("{}/{}", raiz, fecha),
+        _ => raiz.to_string(),
+    }
+}
+
+/// Sube una carpeta local a la carpeta remota. Devuelve true si se canceló.
+fn subir_dir_red(
+    peer: &red::PeerVista,
+    origen: &Path,
+    dir_remoto: &str,
+    estado: &Arc<Mutex<CopiaEstado>>,
+) -> bool {
+    let Ok(rd) = std::fs::read_dir(origen) else {
+        return false;
+    };
+    for e in rd.flatten() {
+        if estado.lock().map(|s| s.cancelado).unwrap_or(true) {
+            return true;
+        }
+        let p = e.path();
+        let nombre = limpiar_nombre(&e.file_name().to_string_lossy());
+        let remoto = format!("{}/{}", dir_remoto, nombre);
+        if p.is_dir() {
+            if subir_dir_red(peer, &p, &remoto, estado) {
+                return true;
+            }
+        } else {
+            match red::subir_archivo(
+                &peer.ip,
+                peer.puerto,
+                &peer.clave,
+                &remoto,
+                &p,
+                Some(estado),
+            ) {
+                Ok(_) => {}
+                Err(err) => {
+                    if err == "cancelado" {
+                        return true;
+                    }
+                    if let Ok(mut s) = estado.lock() {
+                        s.errores += 1;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn empezar_copia_red(
+    app: &mut App,
+    pedido: &Pedido,
+    peer: red::PeerVista,
+    unidad: red::UnidadRed,
+    tipo: &'static str,
+    importe: f64,
+) {
+    if let Some(c) = &app.copia {
+        if let Ok(e) = c.lock() {
+            if e.activo && !e.terminado {
+                return;
+            }
+        }
+    }
+    let total: u64 = pedido
+        .items
+        .iter()
+        .map(|i| {
+            let p = Path::new(&i.ruta);
+            if p.is_file() {
+                std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+            } else {
+                tam_dir(p)
+            }
+        })
+        .sum();
+    let estado = Arc::new(Mutex::new(CopiaEstado {
+        activo: true,
+        hechos: 0,
+        total,
+        mensaje: "Copiando por la red...".into(),
+        terminado: false,
+        pausado: false,
+        cancelado: false,
+        inicio: std::time::Instant::now(),
+        duracion: 0.0,
+        errores: 0,
+        importe,
+        pendientes: Vec::new(),
+        copiados: Vec::new(),
+    }));
+    let estado_hilo = estado.clone();
+    let conocido = tipo == "conocido";
+    let nombre_pc = peer.nombre.clone();
+    let raiz_remota = format!(
+        "{}/Catalogo",
+        unidad.raiz.trim_end_matches(['\\', '/']).replace('\\', "/")
+    );
+    let etiqueta_u = if unidad.etiqueta.trim().is_empty() {
+        unidad.raiz.trim_end_matches(['\\', '/']).to_string()
+    } else {
+        unidad.etiqueta.trim().to_string()
+    };
+    let usb_label = format!("{} · {}", nombre_pc, etiqueta_u);
+    let aviso_destino = format!(
+        "{} ({})",
+        nombre_pc,
+        unidad.raiz.trim_end_matches(['\\', '/'])
+    );
+    let items: Vec<(PedidoItem, String)> = pedido
+        .items
+        .iter()
+        .map(|i| {
+            let cat = app
+                .items
+                .iter()
+                .find(|m| m.id == i.media_id)
+                .map(|m| m.categoria.clone())
+                .unwrap_or_default();
+            (i.clone(), cat)
+        })
+        .collect();
+    let articulos = pedido.items.len();
+    let pedido_id = pedido.id;
+    let estructura = app.copia_estructura.clone();
+    let solo_archivos = app.copia_solo_archivos;
+    let negocio_factura = app.negocio.clone();
+    let pago_tarjeta_factura = app.pago_tarjeta.clone();
+    let pago_confirmacion_factura = app.pago_confirmacion.clone();
+    let detalle: Vec<(String, i64)> = pedido
+        .items
+        .iter()
+        .map(|i| {
+            let r = normalizar_ruta(&i.ruta);
+            let p = Path::new(&r);
+            let peso = if p.is_file() {
+                std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0)
+            } else {
+                tam_dir(p) as i64
+            };
+            (i.titulo.clone(), peso)
+        })
+        .collect();
+    std::thread::spawn(move || {
+        let fecha_hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
+        'items: for (it, categoria_item) in items {
+            {
+                if estado_hilo.lock().map(|s| s.cancelado).unwrap_or(true) {
+                    break 'items;
+                }
+            }
+            let dir_base = dir_remoto_base(
+                &raiz_remota,
+                estructura.as_str(),
+                &categoria_item,
+                &fecha_hoy,
+            );
+            let origen = normalizar_ruta(&it.ruta);
+            let fuente = Path::new(&origen);
+            if fuente.is_file() {
+                let nombre = fuente
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| limpiar_nombre(&it.titulo));
+                let grupo = fuente
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let base = if grupo.trim().is_empty() {
+                    dir_base.clone()
+                } else {
+                    format!("{}/{}", dir_base, limpiar_nombre(grupo.trim()))
+                };
+                let remoto = format!("{}/{}", base, limpiar_nombre(&nombre));
+                match red::subir_archivo(
+                    &peer.ip,
+                    peer.puerto,
+                    &peer.clave,
+                    &remoto,
+                    fuente,
+                    Some(&estado_hilo),
+                ) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        if e == "cancelado" {
+                            break 'items;
+                        }
+                        if let Ok(mut s) = estado_hilo.lock() {
+                            s.errores += 1;
+                        }
+                    }
+                }
+            } else if solo_archivos {
+                if subir_dir_red(&peer, fuente, &dir_base, &estado_hilo) {
+                    break 'items;
+                }
+            } else {
+                let dest = format!("{}/{}", dir_base, limpiar_nombre(&it.titulo));
+                if subir_dir_red(&peer, fuente, &dest, &estado_hilo) {
+                    break 'items;
+                }
+            }
+        }
+        let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock()
+        {
+            s.activo = false;
+            s.terminado = true;
+            s.duracion = s.inicio.elapsed().as_secs_f64();
+            if !s.cancelado {
+                s.hechos = s.total;
+            }
+            s.mensaje = if s.cancelado {
+                "Copia cancelada.".to_string()
+            } else if s.errores > 0 {
+                format!(
+                    "Copia terminada con {} error(es) en {}",
+                    s.errores, usb_label
+                )
+            } else {
+                format!("Copia terminada en {}", usb_label)
+            };
+            (s.hechos, s.cancelado, s.errores)
+        } else {
+            (0, false, 0)
+        };
+        if !cancelado_final && hechos_final > 0 {
+            if let Ok(db) = Db::open(&ruta_db().display().to_string()) {
+                let fecha = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                let pid = if pedido_id > 0 { Some(pedido_id) } else { None };
+                let _ = db.registrar_copia_disp(
+                    fecha,
+                    &usb_label,
+                    hechos_final as i64,
+                    articulos as i64,
+                    pid,
+                    tipo,
+                    importe,
+                    &detalle,
+                    None,
+                    conocido,
+                );
+                if let Some(p) = pid {
+                    let _ = db.marcar_pedido(p, "copiado");
+                }
+                let tmp = std::env::temp_dir().join(format!(
+                    "catalogo_red_{}_{}",
+                    std::process::id(),
+                    pedido_id
+                ));
+                let _ = std::fs::create_dir_all(&tmp);
+                registrar_copia_usb(
+                    &tmp,
+                    &usb_label,
+                    &detalle,
+                    hechos_final,
+                    importe,
+                    conocido,
+                );
+                guardar_factura_usb(
+                    &tmp,
+                    &negocio_factura,
+                    &usb_label,
+                    &detalle,
+                    hechos_final,
+                    importe,
+                    conocido,
+                    &pago_tarjeta_factura,
+                    &pago_confirmacion_factura,
+                );
+                if let Ok(rd) = std::fs::read_dir(&tmp) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_file() {
+                            let n = limpiar_nombre(&e.file_name().to_string_lossy());
+                            let remoto = format!("{}/{}", raiz_remota, n);
+                            let _ = red::subir_archivo(
+                                &peer.ip,
+                                peer.puerto,
+                                &peer.clave,
+                                &remoto,
+                                &p,
+                                None,
+                            );
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&tmp);
+                bitacora::registrar(
+                    "copia",
+                    &format!(
+                        "{} · {} artículo(s) · {} · {}{}",
+                        usb_label,
+                        articulos,
+                        format!("{:.1} MB", hechos_final as f64 / 1_000_000.0),
+                        precios::dinero(importe),
+                        if conocido { " · conocido" } else { "" }
+                    ),
+                );
+                if !conocido {
+                    let texto = if errores_final > 0 {
+                        format!(
+                            "Copia terminada con {} error(es) en {}",
+                            errores_final, aviso_destino
+                        )
+                    } else {
+                        format!("Copia terminada en {}", aviso_destino)
+                    };
+                    avisos::enviar(texto.clone(), texto);
+                }
+            }
+        }
+    });
+    app.copia = Some(estado);
+    app.pago_con.clear();
+    app.liberar = false;
 }
 
 fn etiqueta_usb(destino: &Path) -> String {
@@ -18489,7 +19580,7 @@ fn reparar_red() {
         fn wide(s: &str) -> Vec<u16> {
             OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
         }
-        let ps = "$ErrorActionPreference='SilentlyContinue'; $n='Catalogo Premium (movil)'; if (-not (Get-NetFirewallRule -DisplayName $n)) { New-NetFirewallRule -DisplayName $n -Direction Inbound -Protocol TCP -LocalPort 8765-8774 -Action Allow -Profile Any | Out-Null }; Set-NetFirewallRule -DisplayName $n -Enabled True -Profile Any -Action Allow -ErrorAction SilentlyContinue; Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory -eq 'Public') { try { Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop } catch {} } }";
+        let ps = "$ErrorActionPreference='SilentlyContinue'; $n='Catalogo Premium (movil)'; if (-not (Get-NetFirewallRule -DisplayName $n)) { New-NetFirewallRule -DisplayName $n -Direction Inbound -Protocol TCP -LocalPort 8765-8774 -Action Allow -Profile Any | Out-Null }; Set-NetFirewallRule -DisplayName $n -Enabled True -Profile Any -Action Allow -ErrorAction SilentlyContinue; $n2='Catalogo Premium (red)'; if (-not (Get-NetFirewallRule -DisplayName $n2)) { New-NetFirewallRule -DisplayName $n2 -Direction Inbound -Protocol UDP -LocalPort 8766 -Action Allow -Profile Any | Out-Null }; Set-NetFirewallRule -DisplayName $n2 -Enabled True -Profile Any -Action Allow -ErrorAction SilentlyContinue; Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory -eq 'Public') { try { Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop } catch {} } }";
         let params = format!(
             "-NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
             ps
