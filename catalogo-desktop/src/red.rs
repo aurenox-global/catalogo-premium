@@ -41,6 +41,13 @@ pub struct ParRed {
     pub clave: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EntradaRed {
+    pub nombre: String,
+    pub es_dir: bool,
+    pub tam: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Anuncio {
     pub nombre: String,
@@ -275,6 +282,49 @@ fn atender_red(mut stream: TcpStream, db_path: &str) -> std::io::Result<()> {
         );
     }
 
+    if metodo == "GET" && ruta == "/listar" {
+        let Some(ruta_pet) = param_query(consulta, "ruta") else {
+            return responder_json(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"ok": false, "error": "falta ruta"}),
+            );
+        };
+        let Some(dir) = ruta_lectura_valida(&ruta_pet) else {
+            return responder_json(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"ok": false, "error": "ruta no permitida"}),
+            );
+        };
+        let mut entradas: Vec<EntradaRed> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let nombre = e.file_name().to_string_lossy().to_string();
+                let es_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                let tam = if es_dir {
+                    0
+                } else {
+                    e.metadata().map(|m| m.len()).unwrap_or(0)
+                };
+                entradas.push(EntradaRed { nombre, es_dir, tam });
+                if entradas.len() >= 2000 {
+                    break;
+                }
+            }
+        }
+        entradas.sort_by(|a, b| {
+            b.es_dir
+                .cmp(&a.es_dir)
+                .then_with(|| a.nombre.to_lowercase().cmp(&b.nombre.to_lowercase()))
+        });
+        return responder_json(
+            &mut stream,
+            "200 OK",
+            &json!({"ok": true, "ruta": ruta_pet, "entradas": entradas}),
+        );
+    }
+
     if metodo == "POST" && ruta == "/subir" {
         let Some(ruta_pet) = param_query(consulta, "ruta") else {
             return responder_json(
@@ -428,6 +478,42 @@ fn ruta_destino_valida(ruta: &str) -> Option<PathBuf> {
     let mut p = PathBuf::from(&raiz_win);
     for c in resto {
         if c.is_empty() || c == "." || c == ".." || c.contains(':') || c.contains('\\') {
+            return None;
+        }
+        p.push(c);
+    }
+    Some(p)
+}
+
+/// Valida una ruta de solo lectura como `D:` o `D:/Series/Anime`.
+fn ruta_lectura_valida(ruta: &str) -> Option<PathBuf> {
+    if ruta.is_empty() || ruta.contains('\\') || ruta.contains('\0') {
+        return None;
+    }
+    let mut partes = ruta.split('/');
+    let raiz = partes.next()?;
+    let letra = raiz.strip_suffix(':')?;
+    if letra.len() != 1 {
+        return None;
+    }
+    let car = letra.chars().next()?;
+    if !car.is_ascii_alphabetic() {
+        return None;
+    }
+    let raiz_win = format!("{}:\\", car.to_ascii_uppercase());
+    let existe = crate::usb::unidades().iter().any(|u| {
+        let r = u.raiz.to_string_lossy().to_uppercase();
+        r.starts_with(&raiz_win.to_uppercase())
+    });
+    if !existe {
+        return None;
+    }
+    let mut p = PathBuf::from(&raiz_win);
+    for c in partes {
+        if c.is_empty() {
+            continue;
+        }
+        if c == "." || c == ".." || c.contains(':') || c.contains('\\') {
             return None;
         }
         p.push(c);
@@ -596,6 +682,46 @@ pub fn listar_unidades(ip: &str, puerto: u16, clave: &str) -> Result<Vec<UnidadR
         .unwrap_or_else(|| json!([]));
     serde_json::from_value::<Vec<UnidadRed>>(unidades)
         .map_err(|_| "Lista de unidades no válida".to_string())
+}
+
+pub fn listar_dir(
+    ip: &str,
+    puerto: u16,
+    clave: &str,
+    ruta_remota: &str,
+) -> Result<Vec<EntradaRed>, String> {
+    let mut s = conectar(ip, puerto)?;
+    let peticion = format!(
+        "GET /listar?ruta={} HTTP/1.1\r\nHost: {}:{}\r\nX-Clave: {}\r\nConnection: close\r\n\r\n",
+        pct_encode(ruta_remota),
+        ip.trim(),
+        puerto,
+        clave.trim()
+    );
+    s.write_all(peticion.as_bytes())
+        .map_err(|_| format!("No se pudo hablar con {}", ip.trim()))?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp)
+        .map_err(|_| format!("No respondió {}", ip.trim()))?;
+    let estado = resp
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("");
+    if estado == "403" || estado == "401" {
+        return Err("Clave incorrecta o PC sin compartir".to_string());
+    }
+    if estado != "200" {
+        return Err(format!(
+            "La PC respondió {}",
+            if estado.is_empty() { "?" } else { estado }
+        ));
+    }
+    let cuerpo = resp.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+    let v: Value = serde_json::from_str(cuerpo).map_err(|_| "Respuesta no válida".to_string())?;
+    let entradas = v.get("entradas").cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value::<Vec<EntradaRed>>(entradas)
+        .map_err(|_| "Lista de archivos no válida".to_string())
 }
 
 /// Envía un archivo a la otra PC. Si `estado` viene, actualiza el progreso

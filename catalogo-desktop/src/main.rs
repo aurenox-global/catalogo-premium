@@ -1118,6 +1118,13 @@ struct App {
     red_clave_in: String,
     red_ip_in: String,
     red_aviso: String,
+    red_ex_peer: Option<red::PeerVista>,
+    red_ex_unidad: Option<red::UnidadRed>,
+    red_ex_comp: Vec<String>,
+    red_ex_entradas: Vec<red::EntradaRed>,
+    red_ex_msg: String,
+    red_ex_cargando: bool,
+    red_ex_rx: Option<std::sync::mpsc::Receiver<Result<Vec<red::EntradaRed>, String>>>,
     unidad_sel: Option<Unidad>,
     ex_ruta: std::path::PathBuf,
     ex_entradas: Vec<Entrada>,
@@ -1807,6 +1814,13 @@ impl App {
             red_clave_in: String::new(),
             red_ip_in: String::new(),
             red_aviso: String::new(),
+            red_ex_peer: None,
+            red_ex_unidad: None,
+            red_ex_comp: Vec::new(),
+            red_ex_entradas: Vec::new(),
+            red_ex_msg: String::new(),
+            red_ex_cargando: false,
+            red_ex_rx: None,
             unidad_sel: None,
             ex_ruta: std::path::PathBuf::new(),
             ex_entradas: Vec::new(),
@@ -3286,6 +3300,32 @@ impl eframe::App for App {
             }
         }
 
+        if let Some(rx) = self.red_ex_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.red_ex_cargando = false;
+                    match res {
+                        Ok(lista) => {
+                            self.red_ex_entradas = lista;
+                            self.red_ex_msg.clear();
+                        }
+                        Err(e) => {
+                            self.red_ex_entradas.clear();
+                            self.red_ex_msg = e;
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.red_ex_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.red_ex_cargando = false;
+                    self.red_ex_msg = "No se pudo leer la carpeta.".into();
+                }
+            }
+        }
+
         if self.licencia_chequeo.elapsed().as_secs() >= 300 {
             self.licencia_chequeo = std::time::Instant::now();
             let motivo_integridad = guardia::diagnostico();
@@ -4194,6 +4234,9 @@ impl eframe::App for App {
         }
         if self.mostrar_unidades {
             self.ventana_unidades(ctx);
+        }
+        if self.red_ex_peer.is_some() {
+            self.ventana_red_explorador(ctx);
         }
         if self.reparar_unidad.is_some() || self.reparacion.is_some() {
             self.ventana_reparar(ctx);
@@ -7622,11 +7665,216 @@ capitulos={}
         self.ex_rx = Some(rx);
     }
 
+    fn abrir_red_unidad(&mut self, pv: &red::PeerVista, u: &red::UnidadRed) {
+        self.red_ex_peer = Some(pv.clone());
+        self.red_ex_unidad = Some(u.clone());
+        self.red_ex_comp.clear();
+        self.red_ex_entradas.clear();
+        self.red_ex_msg.clear();
+        self.cargar_red_dir();
+        self.mostrar_unidades = false;
+    }
+
+    fn cargar_red_dir(&mut self) {
+        let (Some(pv), Some(u)) = (self.red_ex_peer.clone(), self.red_ex_unidad.clone()) else {
+            return;
+        };
+        let base = u.raiz.trim_end_matches(['\\', '/']).to_string();
+        let ruta = if self.red_ex_comp.is_empty() {
+            base
+        } else {
+            format!("{}/{}", base, self.red_ex_comp.join("/"))
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = red::listar_dir(&pv.ip, pv.puerto, &pv.clave, &ruta);
+            let _ = tx.send(res);
+        });
+        self.red_ex_rx = Some(rx);
+        self.red_ex_cargando = true;
+        self.red_ex_msg.clear();
+    }
+
+    fn ventana_red_explorador(&mut self, ctx: &egui::Context) {
+        let Some(pv) = self.red_ex_peer.clone() else {
+            return;
+        };
+        let Some(u) = self.red_ex_unidad.clone() else {
+            return;
+        };
+        velo_modal(ctx);
+        let p = paleta(tema_actual());
+        let mut abierta = true;
+        let mut subir = false;
+        let mut entrar: Option<String> = None;
+        let mut refrescar = false;
+        let etiqueta = if u.etiqueta.trim().is_empty() {
+            u.raiz.trim_end_matches(['\\', '/']).to_string()
+        } else {
+            u.etiqueta.clone()
+        };
+        let ruta_txt = {
+            let base = u.raiz.trim_end_matches(['\\', '/']);
+            if self.red_ex_comp.is_empty() {
+                format!("{}\\", base)
+            } else {
+                format!("{}\\{}", base, self.red_ex_comp.join("\\"))
+            }
+        };
+        egui::Window::new("Explorador en red")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(560.0)
+            .min_width(480.0)
+            .default_pos(egui::pos2(140.0, 110.0))
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                if cabecera_dialogo(
+                    ui,
+                    &p,
+                    &format!("{} · {}", pv.nombre, etiqueta),
+                    "Explorando las unidades compartidas por la otra PC",
+                    IconoDialogo::Usb,
+                ) {
+                    abierta = false;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.red_ex_comp.is_empty(), egui::Button::new("⬆ Subir"))
+                        .clicked()
+                    {
+                        subir = true;
+                    }
+                    if boton_sec_sized(ui, 34.0, 26.0, "⟳")
+                        .on_hover_text("Actualizar")
+                        .clicked()
+                    {
+                        refrescar = true;
+                    }
+                    if self.red_ex_cargando {
+                        spinner_ui(ui);
+                    }
+                });
+                ui.label(egui::RichText::new(&ruta_txt).size(10.0).color(p.tenue));
+                ui.separator();
+                let alto_scroll = (ctx.screen_rect().height() - 260.0).clamp(220.0, 1000.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("red_explorador_scroll")
+                    .max_height(alto_scroll)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if !self.red_ex_msg.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&self.red_ex_msg)
+                                    .size(11.0)
+                                    .color(p.aviso),
+                            );
+                        }
+                        if self.red_ex_entradas.is_empty()
+                            && !self.red_ex_cargando
+                            && self.red_ex_msg.is_empty()
+                        {
+                            ui.label(
+                                egui::RichText::new("Carpeta vacía.")
+                                    .size(11.0)
+                                    .color(p.tenue),
+                            );
+                        }
+                        let entradas = self.red_ex_entradas.clone();
+                        for e in &entradas {
+                            if e.es_dir {
+                                let et = format!("📁 {}", e.nombre);
+                                let w = ui.available_width();
+                                if boton_base(
+                                    ui,
+                                    &et,
+                                    BtnClase::Secundario,
+                                    w,
+                                    30.0,
+                                    11.5,
+                                    10.0,
+                                )
+                                .clicked()
+                                {
+                                    entrar = Some(e.nombre.clone());
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(
+                                        egui::vec2(18.0, 15.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let ext = e
+                                        .nombre
+                                        .rsplit('.')
+                                        .next()
+                                        .filter(|x| e.nombre.contains('.'))
+                                        .unwrap_or("");
+                                    pintar_archivo(ui.painter(), ir, ext);
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(&e.nombre)
+                                            .size(11.5)
+                                            .color(p.texto),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(fmt_bytes(e.tam))
+                                                    .size(10.0)
+                                                    .color(p.tenue),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if boton_sec(ui, "Cerrar").clicked() {
+                        abierta = false;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("En {}", pv.nombre))
+                                .size(9.5)
+                                .color(p.tenue),
+                        );
+                    });
+                });
+            });
+        if subir {
+            self.red_ex_comp.pop();
+            self.cargar_red_dir();
+        }
+        if let Some(nombre) = entrar {
+            self.red_ex_comp.push(nombre);
+            self.cargar_red_dir();
+        }
+        if refrescar {
+            self.cargar_red_dir();
+        }
+        if !abierta {
+            self.red_ex_peer = None;
+            self.red_ex_unidad = None;
+            self.red_ex_comp.clear();
+            self.red_ex_entradas.clear();
+            self.red_ex_msg.clear();
+            self.red_ex_cargando = false;
+            self.red_ex_rx = None;
+        }
+    }
+
     fn ventana_unidades(&mut self, ctx: &egui::Context) {
         velo_modal(ctx);
         let p = paleta(tema_actual());
         let mut abierta = self.mostrar_unidades;
         let mut abrir: Option<Unidad> = None;
+        let mut abrir_red: Option<(red::PeerVista, red::UnidadRed)> = None;
         let mut expulsar: Option<String> = None;
         let mut reparar: Option<Unidad> = None;
         let mut refrescar = false;
@@ -7695,7 +7943,7 @@ capitulos={}
                     });
                 });
                 ui.add_space(4.0);
-                let alto_scroll = (ctx.screen_rect().height() - 230.0).clamp(240.0, 640.0);
+                let alto_scroll = (ctx.screen_rect().height() - 230.0).clamp(240.0, 1000.0);
                 let mosaico = self.unidades_mosaico;
                 egui::ScrollArea::vertical()
                     .id_salt("unidades_scroll")
@@ -7970,14 +8218,17 @@ capitulos={}
                                             .spacing([8.0, 8.0])
                                             .show(ui, |ui| {
                                                 for (i, un) in pv.unidades.iter().enumerate() {
-                                                    tarjeta_unidad_red_ui(
+                                                    if tarjeta_unidad_red_ui(
                                                         ui,
                                                         &p,
                                                         &pv.nombre,
                                                         un,
                                                         &self.estilo_barra,
                                                         Some(celda),
-                                                    );
+                                                    ) {
+                                                        abrir_red =
+                                                            Some((pv.clone(), un.clone()));
+                                                    }
                                                     if (i + 1) % por_fila == 0 {
                                                         ui.end_row();
                                                     }
@@ -7985,14 +8236,16 @@ capitulos={}
                                             });
                                     } else {
                                         for un in &pv.unidades {
-                                            tarjeta_unidad_red_ui(
+                                            if tarjeta_unidad_red_ui(
                                                 ui,
                                                 &p,
                                                 &pv.nombre,
                                                 un,
                                                 &self.estilo_barra,
                                                 None,
-                                            );
+                                            ) {
+                                                abrir_red = Some((pv.clone(), un.clone()));
+                                            }
                                             ui.add_space(4.0);
                                         }
                                     }
@@ -8331,6 +8584,9 @@ capitulos={}
             self.tel_cargado = false;
         }
         self.mostrar_unidades = abierta;
+        if let Some((pv, u)) = abrir_red {
+            self.abrir_red_unidad(&pv, &u);
+        }
     }
 
     fn iniciar_reparacion(&mut self, u: &Unidad) {
@@ -16589,7 +16845,8 @@ fn tarjeta_unidad_red_ui(
     u: &red::UnidadRed,
     estilo: &str,
     ancho: Option<f32>,
-) {
+) -> bool {
+    let mut abrir_click = false;
     let usado = u.total.saturating_sub(u.libre);
     let frac = if u.total > 0 {
         usado as f32 / u.total as f32
@@ -16670,8 +16927,16 @@ fn tarjeta_unidad_red_ui(
                     );
                 });
             });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if boton_base(ui, "Abrir", BtnClase::Primario, 58.0, 24.0, 10.0, 8.0).clicked() {
+                    abrir_click = true;
+                }
+            });
             });
         });
+    abrir_click
 }
 
 fn dir_remoto_base(raiz: &str, estructura: &str, categoria: &str, fecha: &str) -> String {
