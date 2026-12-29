@@ -1177,6 +1177,7 @@ struct App {
     unidades_rapidas: Vec<String>,
     unidades_protegidas: Vec<String>,
     mostrar_unidades_ocultas: bool,
+    mostrar_discos_ocultos: bool,
     expulsar_error: Option<Unidad>,
     ultimo_rev_letras: std::time::Instant,
     unidad_sel: Option<Unidad>,
@@ -1892,6 +1893,7 @@ impl App {
             unidades_rapidas: unidades_rapidas_cfg,
             unidades_protegidas: unidades_protegidas_cfg,
             mostrar_unidades_ocultas: false,
+            mostrar_discos_ocultos: false,
             expulsar_error: None,
             ultimo_rev_letras: std::time::Instant::now(),
             unidad_sel: None,
@@ -4328,6 +4330,9 @@ impl eframe::App for App {
         }
         if self.mostrar_usb {
             self.ventana_usb(ctx);
+        }
+        if self.mostrar_discos_ocultos {
+            self.ventana_discos_ocultos(ctx);
         }
         if self.mostrar_telefonos {
             self.ventana_telefonos(ctx);
@@ -14293,6 +14298,140 @@ capitulos={}
         }
     }
 
+    fn ventana_discos_ocultos(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_discos_ocultos;
+        let mut mostrar: Option<String> = None;
+        let mut mostrar_todos = false;
+        let unidades = self.unidades.clone();
+        let ocultas = self.unidades_ocultas.clone();
+        egui::Window::new("Discos ocultos")
+            .title_bar(false)
+            .resizable(true)
+            .default_width(430.0)
+            .min_width(360.0)
+            .default_pos(egui::pos2(360.0, 210.0))
+            .frame(tarjeta_flotante())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Discos ocultos")
+                            .size(15.0)
+                            .strong()
+                            .color(p.texto),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icono_cerrar(ui).on_hover_text("Cerrar").clicked() {
+                            abierta = false;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Elige el disco que quieres volver a mostrar en las listas de copia.",
+                    )
+                    .size(10.5)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                let mut filas: Vec<(String, String, String)> = Vec::new();
+                for u in &unidades {
+                    if u.total > 0 && en_lista_raiz(&ocultas, &u.raiz) {
+                        let letra_txt = u.raiz.display().to_string();
+                        let letra_txt = letra_txt.trim_end_matches(['\\', '/']);
+                        let nombre = if u.etiqueta.trim().is_empty() {
+                            letra_txt.to_string()
+                        } else {
+                            format!("{} ({})", u.etiqueta.trim(), letra_txt)
+                        };
+                        filas.push((
+                            u.raiz.to_string_lossy().to_string(),
+                            nombre,
+                            format!("{} libre de {}", fmt_bytes(u.libre), fmt_bytes(u.total)),
+                        ));
+                    }
+                }
+                for raiz in &ocultas {
+                    let existe = filas.iter().any(|(r, _, _)| {
+                        Path::new(r).to_string_lossy().eq_ignore_ascii_case(raiz)
+                    });
+                    if !existe {
+                        let letra_txt = raiz.trim_end_matches(['\\', '/']);
+                        filas.push((
+                            raiz.clone(),
+                            letra_txt.to_string(),
+                            "no conectado ahora mismo".to_string(),
+                        ));
+                    }
+                }
+                if filas.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No hay discos ocultos.")
+                            .size(11.0)
+                            .color(p.tenue),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("discos_ocultos_lista")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for (raiz, nombre, detalle) in &filas {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(nombre)
+                                                .size(12.0)
+                                                .color(p.texto),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(detalle)
+                                                .size(9.5)
+                                                .color(p.tenue),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if boton_sec(ui, "👁 Mostrar").clicked() {
+                                                mostrar = Some(raiz.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(2.0);
+                            }
+                        });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if !filas.is_empty() && boton_sec(ui, "Mostrar todos").clicked() {
+                        mostrar_todos = true;
+                    }
+                    if ui.button("Cerrar").clicked() {
+                        abierta = false;
+                    }
+                });
+            });
+        self.mostrar_discos_ocultos = abierta;
+        if let Some(raiz) = mostrar {
+            set_en_lista(&mut self.unidades_ocultas, &raiz, false);
+            guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
+            self.estado = format!(
+                "Disco {} visible de nuevo.",
+                raiz.trim_end_matches(['\\', '/'])
+            );
+            if self.unidades_ocultas.is_empty() {
+                self.mostrar_discos_ocultos = false;
+            }
+        }
+        if mostrar_todos {
+            self.unidades_ocultas.clear();
+            guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
+            self.estado = "Todos los discos visibles de nuevo.".into();
+            self.mostrar_discos_ocultos = false;
+        }
+    }
+
     fn ventana_usb(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_usb;
         // Detectar teléfonos al abrir la ventana (sin bloquear).
@@ -15118,6 +15257,20 @@ capitulos={}
                     }
                 });
                 ui.label("Elige el destino para copiar:");
+                if !self.unidades_ocultas.is_empty() {
+                    let n_ocultas = self.unidades_ocultas.len();
+                    ui.horizontal(|ui| {
+                        if boton_sec(
+                            ui,
+                            &format!("👁 Mostrar discos ocultos ({})", n_ocultas),
+                        )
+                        .on_hover_text("Abre una ventana para elegir qué disco oculto quieres volver a mostrar")
+                        .clicked()
+                        {
+                            self.mostrar_discos_ocultos = true;
+                        }
+                    });
+                }
                 let mut elegido: Option<(PathBuf, u64)> = None;
                 let mut elegido_red: Option<(red::PeerVista, red::UnidadRed)> = None;
                 let unidades = self.unidades.clone();
@@ -15391,6 +15544,7 @@ capitulos={}
         if !abierta {
             self.usb_colocado = false;
             self.copia_revision = None;
+            self.mostrar_discos_ocultos = false;
         }
         if buscar_tel && self.telefono_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
