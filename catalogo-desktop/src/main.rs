@@ -1323,6 +1323,7 @@ struct App {
     renombrar: Option<Renombrar>,
     ren_error: String,
     tmdb_key: String,
+    tmdb_key_nueva: String,
     meta_wake: Option<std::sync::mpsc::Sender<()>>,
     mostrar_dispositivos: bool,
     dispositivos: Vec<Dispositivo>,
@@ -2061,6 +2062,7 @@ impl App {
             renombrar: None,
             ren_error: String::new(),
             tmdb_key,
+            tmdb_key_nueva: String::new(),
             meta_wake: Some(meta_wake),
             mostrar_dispositivos: false,
             dispositivos: Vec::new(),
@@ -16089,38 +16091,85 @@ capitulos={}
                                     .color(p.tenue),
                                 );
                                 ui.add_space(6.0);
-                                let resp_tmdb = campo_texto(
-                                    ui,
-                                    &mut self.tmdb_key,
-                                    360.0,
-                                    "Pega aquí tu clave de TMDB",
+                                let tiene_clave = !self.tmdb_key.trim().is_empty();
+                                if tiene_clave {
+                                    ui.label(
+                                        egui::RichText::new("✅ Clave TMDB configurada (oculta)")
+                                            .size(11.0)
+                                            .color(p.verde),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("Sin clave TMDB configurada")
+                                            .size(11.0)
+                                            .color(p.tenue),
+                                    );
+                                }
+                                ui.add_space(4.0);
+                                let resp_tmdb = ui.add(
+                                    egui::TextEdit::singleline(&mut self.tmdb_key_nueva)
+                                        .password(true)
+                                        .hint_text(if tiene_clave {
+                                            "Escribe una clave nueva para reemplazar la actual"
+                                        } else {
+                                            "Pega aquí tu clave de TMDB"
+                                        })
+                                        .desired_width(360.0),
                                 );
-                                if resp_tmdb.lost_focus() {
+                                if resp_tmdb.lost_focus()
+                                    && !self.tmdb_key_nueva.trim().is_empty()
+                                {
+                                    self.tmdb_key = self.tmdb_key_nueva.trim().to_string();
+                                    self.tmdb_key_nueva.clear();
                                     if let Some(db) = &self.db {
                                         let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
-                                        self.estado = "Clave de TMDB guardada.".into();
                                     }
+                                    self.tmdb_msg = "Clave de TMDB guardada.".into();
+                                    self.estado = "Clave de TMDB guardada.".into();
                                 }
                                 ui.horizontal(|ui| {
-                                    if boton_sec(ui, "🔑 Probar clave TMDB").clicked() {
+                                    let nueva = self.tmdb_key_nueva.trim().to_string();
+                                    if ui
+                                        .add_enabled(
+                                            !nueva.is_empty(),
+                                            egui::Button::new("💾 Guardar clave"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.tmdb_key = nueva;
+                                        self.tmdb_key_nueva.clear();
                                         if let Some(db) = &self.db {
                                             let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
                                         }
+                                        self.tmdb_msg = "Clave de TMDB guardada.".into();
+                                        self.estado = "Clave de TMDB guardada.".into();
+                                    }
+                                    if tiene_clave && boton_sec(ui, "🗑 Borrar clave").clicked() {
+                                        self.tmdb_key.clear();
+                                        self.tmdb_key_nueva.clear();
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("tmdb_key", "");
+                                        }
+                                        self.tmdb_msg = "Clave de TMDB eliminada.".into();
+                                        self.estado = "Clave de TMDB eliminada.".into();
+                                    }
+                                    if boton_sec(ui, "🔑 Probar clave TMDB").clicked() {
                                         self.tmdb_msg =
                                             match enriquecer::probar_tmdb(&self.tmdb_key) {
                                                 Ok(m) => m,
                                                 Err(e) => e,
                                             };
                                     }
-                                    if !self.tmdb_msg.is_empty() {
-                                        let bien = self.tmdb_msg.starts_with("TMDB responde");
-                                        ui.label(
-                                            egui::RichText::new(&self.tmdb_msg)
-                                                .size(10.0)
-                                                .color(if bien { p.verde } else { p.aviso }),
-                                        );
-                                    }
                                 });
+                                if !self.tmdb_msg.is_empty() {
+                                    let bien = self.tmdb_msg.starts_with("TMDB responde")
+                                        || self.tmdb_msg.starts_with("Clave de TMDB guardada");
+                                    ui.label(
+                                        egui::RichText::new(&self.tmdb_msg)
+                                            .size(10.0)
+                                            .color(if bien { p.verde } else { p.aviso }),
+                                    );
+                                }
                                 ui.add_space(6.0);
                                 if boton_sec(ui, "Reparar portadas y reseñas")
                                     .on_hover_text(
