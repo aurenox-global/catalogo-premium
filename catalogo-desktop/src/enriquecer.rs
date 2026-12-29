@@ -255,12 +255,16 @@ fn consulta_portada(titulo: &str, anio: Option<i32>) -> String {
 /// que usa su web). Devuelve la imagen del primer resultado que coincide.
 /// Lista de posibles portadas desde IMDb (varias) y Bing como respaldo.
 pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
+    let titulo = limpiar_titulo(titulo);
     let mut out: Vec<String> = Vec::new();
+    if titulo.is_empty() {
+        return out;
+    }
     let url = format!(
         "https://v3.sg.media-imdb.com/suggestion/x/{}.json?includeVideos=0",
-        enc(titulo)
+        enc(&titulo)
     );
-    let base_b = titulo_base(titulo);
+    let base_b = titulo_base(&titulo);
     if let Some(texto) = leer(&url) {
         if let Ok(v) = serde_json::from_str::<Value>(&texto) {
             if let Some(lista) = v["d"].as_array() {
@@ -272,7 +276,7 @@ pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
                     if nombre.is_empty() {
                         continue;
                     }
-                    let mismo = parecido(titulo, nombre) || titulo_base(nombre) == base_b;
+                    let mismo = parecido(&titulo, nombre) || titulo_base(nombre) == base_b;
                     if !mismo {
                         continue;
                     }
@@ -296,13 +300,138 @@ pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
         }
     }
     if out.len() < 2 {
-        if let Some(u) = bing_portada(titulo, anio) {
+        if let Some(u) = bing_portada(&titulo, anio) {
             if !out.iter().any(|x| x == &u) {
                 out.push(u);
             }
         }
     }
     out
+}
+
+/// Descarga una imagen desde una URL concreta a la carpeta temporal (para el
+/// botón "Usar URL" del diálogo de portadas).
+pub fn descargar_url_portada(url: &str) -> Option<String> {
+    let u = url.trim();
+    if !u.starts_with("https://") && !u.starts_with("http://") {
+        return None;
+    }
+    let u = asegurar_https(u);
+    descargar_candidata(&u, 99)
+}
+
+/// Sugerencias de pósters desde TMDB (requiere clave). Devuelve URLs de imagen.
+pub fn candidatos_tmdb(
+    key: &str,
+    titulo: &str,
+    anio: Option<i32>,
+    es_pelicula: bool,
+) -> Vec<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let titulo = limpiar_titulo(titulo);
+    if titulo.is_empty() {
+        return Vec::new();
+    }
+    let (tipo, campo_titulo, campo_original, campo_fecha) = if es_pelicula {
+        ("movie", "title", "original_title", "release_date")
+    } else {
+        ("tv", "name", "original_name", "first_air_date")
+    };
+    let url = format!(
+        "https://api.themoviedb.org/3/search/{}?api_key={}&query={}&language=es-ES&include_adult=false&page=1",
+        tipo,
+        enc(key),
+        enc(&titulo)
+    );
+    let Some(texto) = leer(&url) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<Value>(&texto) else { return Vec::new() };
+    let Some(results) = v["results"].as_array() else { return Vec::new() };
+    let base_b = titulo_base(&titulo);
+    let mut out: Vec<String> = Vec::new();
+    for r in results {
+        let nombre = r[campo_titulo].as_str().unwrap_or("");
+        let orig = r[campo_original].as_str().unwrap_or("");
+        let coincide = parecido(&titulo, nombre)
+            || (!orig.is_empty() && parecido(&titulo, orig))
+            || titulo_base(nombre) == base_b
+            || titulo_base(orig) == base_b
+            || comparte_token(&titulo, nombre, orig);
+        if !coincide {
+            continue;
+        }
+        if let Some(a) = anio {
+            if a > 0 {
+                if let Some(y) = r[campo_fecha]
+                    .as_str()
+                    .and_then(|f| f.get(0..4))
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    if (a - y).abs() > 1 && titulo_base(nombre) != base_b {
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(p) = r["poster_path"].as_str() {
+            let u = format!("https://image.tmdb.org/t/p/w780{}", p);
+            if !out.iter().any(|x| x == &u) {
+                out.push(u);
+            }
+        }
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
+/// Lista combinada para el diálogo "Cambiar portada": TMDB primero, luego
+/// IMDb/Bing. `es_pelicula` decide si se busca como película o como serie.
+pub fn candidatos_portada_busqueda(
+    titulo: &str,
+    anio: Option<i32>,
+    es_pelicula: bool,
+    tmdb_key: &str,
+) -> Vec<String> {
+    let mut out = candidatos_tmdb(tmdb_key, titulo, anio, es_pelicula);
+    for u in candidatos_portada(titulo, anio) {
+        if !out.iter().any(|x| x == &u) {
+            out.push(u);
+        }
+    }
+    out
+}
+
+/// Comprueba que una clave de TMDB funcione de verdad.
+pub fn probar_tmdb(key: &str) -> Result<String, String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Escribe una clave de TMDB.".into());
+    }
+    let url = format!(
+        "https://api.themoviedb.org/3/configuration?api_key={}",
+        enc(key)
+    );
+    let Some(txt) = leer(&url) else {
+        return Err("Sin conexión con TMDB.".into());
+    };
+    if txt.contains("images") && txt.contains("change_keys") {
+        return Ok("TMDB responde correctamente. La clave funciona.".into());
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+        if let Some(msg) = v["status_message"].as_str() {
+            return Err(format!("TMDB rechazó la clave: {}", msg));
+        }
+    }
+    Err("Respuesta inesperada de TMDB.".into())
+}
+
+/// Versión pública de limpiar_titulo para la interfaz.
+pub fn titulo_limpio(t: &str) -> String {
+    limpiar_titulo(t)
 }
 
 /// Descarga una portada candidata a la carpeta temporal y devuelve la ruta.
@@ -522,18 +651,21 @@ fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option
         let orig = r[campo_original].as_str().unwrap_or("");
         let base_n = titulo_base(nombre);
         let base_o = titulo_base(orig);
+        let anio_r = r[campo_fecha]
+            .as_str()
+            .and_then(|f| f.get(0..4))
+            .and_then(|s| s.parse::<i32>().ok());
         let mut pts;
         if !base_b.is_empty() && (base_b == base_n || base_b == base_o) {
             pts = 5;
         } else if parecido(titulo, nombre) || (!orig.is_empty() && parecido(titulo, orig)) {
             pts = 1;
+        } else if anio.is_some() && anio == anio_r && comparte_token(titulo, nombre, orig) {
+            // Títulos traducidos (p. ej. "365 DNI" -> "365 días") con el mismo año.
+            pts = 2;
         } else {
             continue;
         }
-        let anio_r = r[campo_fecha]
-            .as_str()
-            .and_then(|f| f.get(0..4))
-            .and_then(|s| s.parse::<i32>().ok());
         if let (Some(a), Some(b)) = (anio, anio_r) {
             if a == b {
                 pts += 3;
@@ -1006,8 +1138,30 @@ fn recortar(texto: &mut String, max: usize) {
     *texto = limpio;
 }
 
+/// Quita los corchetes y todo lo que llevan dentro ("[HD]", "[1,21 Gb]",
+/// "[Ciencia Ficcion]"...). Si un corchete queda abierto, corta desde ahí.
+fn quitar_corchetes(s: &str) -> String {
+    let mut out = String::new();
+    let mut nivel = 0i32;
+    for c in s.chars() {
+        match c {
+            '[' | '【' => nivel += 1,
+            ']' | '】' => {
+                if nivel > 0 {
+                    nivel -= 1;
+                }
+                out.push(' ');
+            }
+            _ if nivel == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn limpiar_titulo(t: &str) -> String {
-    let mut s = t.trim().to_string();
+    let mut s = quitar_corchetes(&t.replace('_', " "));
+    s = s.trim().to_string();
     if let Some(p) = s.find('(') {
         if s[p..].contains(')') {
             s = s[..p].trim().to_string();
@@ -1047,13 +1201,31 @@ fn limpiar_titulo(t: &str) -> String {
     }
     let out = partes
         .join(" ")
-        .trim_matches(|c: char| c == '-' || c == '.' || c == ' ')
+        .trim_matches(|c: char| {
+            matches!(c, '-' | '.' | ' ' | '[' | ']' | '|' | '(' | ')' | ':' | ';')
+        })
         .to_string();
     if out.is_empty() {
-        t.trim().to_string()
+        let base = quitar_corchetes(&t.replace('_', " "));
+        base.trim()
+            .trim_matches(|c: char| matches!(c, '-' | '.' | ' ' | '[' | ']' | '|'))
+            .to_string()
     } else {
         out
     }
+}
+
+/// true si dos títulos comparten alguna palabra significativa (o número).
+fn comparte_token(buscado: &str, nombre: &str, original: &str) -> bool {
+    let nb = normalizar(buscado);
+    let tokens: Vec<&str> = nb.split_whitespace().filter(|w| w.len() >= 3).collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let otros = normalizar(&format!("{} {}", nombre, original));
+    tokens
+        .iter()
+        .any(|t| otros.split_whitespace().any(|x| x == *t))
 }
 
 /// true para prefijos de orden que a veces traen las carpetas:

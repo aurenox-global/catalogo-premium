@@ -1215,6 +1215,10 @@ struct App {
     portadas_cargando: bool,
     portadas_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     portadas_msg: String,
+    portadas_busqueda: String,
+    portadas_es_pelicula: bool,
+    portadas_url: String,
+    tmdb_msg: String,
     mostrar_actualizador: bool,
     upd_disco: String,
     upd_destino: String,
@@ -1931,6 +1935,10 @@ impl App {
             portadas_cargando: false,
             portadas_rx: None,
             portadas_msg: String::new(),
+            portadas_busqueda: String::new(),
+            portadas_es_pelicula: true,
+            portadas_url: String::new(),
+            tmdb_msg: String::new(),
             mostrar_actualizador: false,
             upd_disco,
             upd_destino,
@@ -5108,6 +5116,10 @@ impl App {
                         .clicked()
                     {
                         self.portadas_item = Some(item.id);
+                        self.portadas_busqueda = enriquecer::titulo_limpio(&item.titulo);
+                        self.portadas_es_pelicula = item.categoria.eq_ignore_ascii_case("Peliculas")
+                            || item.categoria.eq_ignore_ascii_case("Documentales");
+                        self.portadas_url.clear();
                         self.portadas_cands.clear();
                         self.portadas_msg.clear();
                         self.mostrar_portadas = true;
@@ -12714,7 +12726,7 @@ capitulos={}
                     self.portadas_cargando = false;
                     self.portadas_cands = lista;
                     if self.portadas_cands.is_empty() {
-                        self.portadas_msg = "No se encontraron portadas en internet.".into();
+                        self.portadas_msg = "No se encontraron portadas. Cambia el texto de búsqueda o el tipo (Película/Serie), o pega una URL de imagen.".into();
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.portadas_rx = Some(rx),
@@ -12732,6 +12744,7 @@ capitulos={}
         };
         let mut elegido: Option<PathBuf> = None;
         let mut buscar = false;
+        let mut buscar_url = false;
         egui::Window::new("Cambiar portada")
             .open(&mut abierta)
             .collapsible(false)
@@ -12750,6 +12763,25 @@ capitulos={}
                         .size(10.5)
                         .color(p.tenue),
                 );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Buscar como:").size(10.5).color(p.tenue));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.portadas_busqueda)
+                            .desired_width(280.0)
+                            .hint_text("Título para buscar"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Tipo:").size(10.5).color(p.tenue));
+                    ui.selectable_value(&mut self.portadas_es_pelicula, true, "Película");
+                    ui.selectable_value(&mut self.portadas_es_pelicula, false, "Serie / Novela");
+                    if !self.tmdb_key.trim().is_empty() {
+                        ui.label(egui::RichText::new("· TMDB activado").size(9.5).color(p.verde));
+                    } else {
+                        ui.label(egui::RichText::new("· sin clave TMDB").size(9.5).color(p.tenue));
+                    }
+                });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if boton_sec(ui, "📁 Del equipo…").clicked() {
@@ -12773,6 +12805,22 @@ capitulos={}
                         .clicked()
                     {
                         buscar = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.portadas_url)
+                            .desired_width(300.0)
+                            .hint_text("…o pega la URL de una imagen (https://…)"),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.portadas_cargando && !self.portadas_url.trim().is_empty(),
+                            egui::Button::new("Usar URL"),
+                        )
+                        .clicked()
+                    {
+                        buscar_url = true;
                     }
                 });
                 if !self.portadas_msg.is_empty() {
@@ -12816,18 +12864,37 @@ capitulos={}
         if buscar {
             self.portadas_cargando = true;
             self.portadas_msg.clear();
-            let titulo = item.titulo.clone();
+            let mut titulo = self.portadas_busqueda.trim().to_string();
+            if titulo.is_empty() {
+                titulo = enriquecer::titulo_limpio(&item.titulo);
+            }
             let anio = item.anio;
+            let es_peli = self.portadas_es_pelicula;
+            let key = self.tmdb_key.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             self.portadas_rx = Some(rx);
             std::thread::spawn(move || {
-                let urls = enriquecer::candidatos_portada(&titulo, anio);
+                let urls =
+                    enriquecer::candidatos_portada_busqueda(&titulo, anio, es_peli, &key);
                 let mut rutas = Vec::new();
-                for (i, u) in urls.iter().enumerate() {
+                for (i, u) in urls.iter().take(14).enumerate() {
                     if let Some(r) = enriquecer::descargar_candidata(u, i) {
                         rutas.push(r);
                     }
                 }
+                let _ = tx.send(rutas);
+            });
+        }
+        if buscar_url {
+            self.portadas_cargando = true;
+            self.portadas_msg.clear();
+            let url = self.portadas_url.trim().to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.portadas_rx = Some(rx);
+            std::thread::spawn(move || {
+                let rutas: Vec<String> = enriquecer::descargar_url_portada(&url)
+                    .into_iter()
+                    .collect();
                 let _ = tx.send(rutas);
             });
         }
@@ -16034,6 +16101,26 @@ capitulos={}
                                         self.estado = "Clave de TMDB guardada.".into();
                                     }
                                 }
+                                ui.horizontal(|ui| {
+                                    if boton_sec(ui, "🔑 Probar clave TMDB").clicked() {
+                                        if let Some(db) = &self.db {
+                                            let _ = db.set_config("tmdb_key", self.tmdb_key.trim());
+                                        }
+                                        self.tmdb_msg =
+                                            match enriquecer::probar_tmdb(&self.tmdb_key) {
+                                                Ok(m) => m,
+                                                Err(e) => e,
+                                            };
+                                    }
+                                    if !self.tmdb_msg.is_empty() {
+                                        let bien = self.tmdb_msg.starts_with("TMDB responde");
+                                        ui.label(
+                                            egui::RichText::new(&self.tmdb_msg)
+                                                .size(10.0)
+                                                .color(if bien { p.verde } else { p.aviso }),
+                                        );
+                                    }
+                                });
                                 ui.add_space(6.0);
                                 if boton_sec(ui, "Reparar portadas y reseñas")
                                     .on_hover_text(
