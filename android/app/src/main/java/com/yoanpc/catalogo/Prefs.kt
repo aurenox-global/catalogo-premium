@@ -29,4 +29,14 @@ class Prefs(ctx: Context) {
     var capacidadGb: Int
         get() = p.getInt("capacidad_gb", 0)
         set(v) = p.edit().putInt("capacidad_gb", v).apply()
+
+    /** Acento del tema Glass: azul, dorado o rojo. */
+    var acento: String
+        get() = p.getString("acento", "azul") ?: "azul"
+        set(v) = p.edit().putString("acento", v.trim()).apply()
+
+    /** Títulos abiertos como "id:visitas,id:visitas" para Continuar viendo. */
+    var vistos: String
+        get() = p.getString("vistos", "") ?: ""
+        set(v) = p.edit().putString("vistos", v).apply()
 }

@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
@@ -120,13 +122,34 @@ private object Paleta {
     var rojo = Color(0xFFFF7B7B)
     var texto = Color(0xFFF2F2F5)
     var tenue = Color(0xFF9A9AAB)
+    var sobreAcento = Color.White
+    var fondoTope = Color(0xFF0A1124)
+    var fondoBase = Color(0xFF04050A)
 
-    fun aplicar(tema: String) {
+    fun aplicar(tema: String, acentoNombre: String = "azul") {
+        sobreAcento = Color.White
+        fondoTope = Color(0xFF0A1124); fondoBase = Color(0xFF04050A)
         when (tema) {
             "glass" -> {
-                fondo = Color(0xFF04050A); panel = Color(0xFF0B0D16); panel2 = Color(0xFF111522)
-                borde = Color(0xFF1E2433); morado = Color(0xFF4F7CFF); verde = Color(0xFF35D6A4)
                 rojo = Color(0xFFFF7B7B); texto = Color(0xFFF4F6FB); tenue = Color(0xFF9AA3B5)
+                verde = Color(0xFF35D6A4)
+                when (acentoNombre) {
+                    "dorado" -> {
+                        fondo = Color(0xFF050504); fondoTope = Color(0xFF12100A); fondoBase = Color(0xFF040403)
+                        panel = Color(0xFF12110D); panel2 = Color(0xFF1B1913); borde = Color(0xFF2C281B)
+                        morado = Color(0xFFE8C36A); sobreAcento = Color(0xFF17130A)
+                    }
+                    "rojo" -> {
+                        fondo = Color(0xFF070304); fondoTope = Color(0xFF2C0D12); fondoBase = Color(0xFF070304)
+                        panel = Color(0xFF150A0C); panel2 = Color(0xFF1F1013); borde = Color(0xFF301B1E)
+                        morado = Color(0xFFE5322D); sobreAcento = Color.White
+                    }
+                    else -> {
+                        fondo = Color(0xFF04050A); fondoTope = Color(0xFF0A1124); fondoBase = Color(0xFF04050A)
+                        panel = Color(0xFF0B0D16); panel2 = Color(0xFF111522); borde = Color(0xFF1E2433)
+                        morado = Color(0xFF4F7CFF); sobreAcento = Color.White
+                    }
+                }
             }
             "cinema" -> {
                 fondo = Color(0xFF070709); panel = Color(0xFF121216); panel2 = Color(0xFF1A1A20)
@@ -156,6 +179,7 @@ private val Verde: Color get() = Paleta.verde
 private val Rojo: Color get() = Paleta.rojo
 private val Texto: Color get() = Paleta.texto
 private val Tenue: Color get() = Paleta.tenue
+private val SobreAcento: Color get() = Paleta.sobreAcento
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,7 +188,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { Prefs(applicationContext) }
             var tema by remember { mutableStateOf(prefs.tema.ifBlank { "glass" }) }
-            Paleta.aplicar(tema)
+            var acento by remember { mutableStateOf(prefs.acento.ifBlank { "azul" }) }
+            Paleta.aplicar(tema, acento)
             val claro = tema == "coloros"
             SideEffect {
                 val c = WindowCompat.getInsetsController(window, window.decorView)
@@ -183,12 +208,20 @@ class MainActivity : ComponentActivity() {
                 )
             }
             MaterialTheme(colorScheme = esquema) {
-                key(tema) {
+                key(tema, acento) {
                     Surface(modifier = Modifier.fillMaxSize(), color = Fondo) {
-                        CatalogoApp(tema) { nuevo ->
-                            prefs.tema = nuevo
-                            tema = nuevo
-                        }
+                        CatalogoApp(
+                            tema = tema,
+                            acento = acento,
+                            onTema = { nuevo ->
+                                prefs.tema = nuevo
+                                tema = nuevo
+                            },
+                            onAcento = { nuevo ->
+                                prefs.acento = nuevo
+                                acento = nuevo
+                            }
+                        )
                     }
                 }
             }
@@ -203,7 +236,12 @@ fun normalizarUrl(t: String): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
+fun CatalogoApp(
+    tema: String,
+    acento: String = "azul",
+    onTema: (String) -> Unit,
+    onAcento: (String) -> Unit = {}
+) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val scope = rememberCoroutineScope()
@@ -235,6 +273,22 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
     var apkVersion by remember { mutableStateOf<String?>(null) }
     var apkBajando by remember { mutableStateOf(false) }
     var apkMsg by remember { mutableStateOf("") }
+    var vistosTxt by remember { mutableStateOf(prefs.vistos) }
+    val vistos = remember(vistosTxt) {
+        vistosTxt.split(",").mapNotNull { par ->
+            val id = par.substringBefore(":").trim().toLongOrNull()
+            val n = par.substringAfter(":", "1").trim().toIntOrNull() ?: 1
+            if (id != null) id to n else null
+        }
+    }
+
+    fun abrirDetalle(item: Item) {
+        seleccion = item
+        val visitas = (vistos.firstOrNull { it.first == item.id }?.second ?: 0) + 1
+        val nuevo = (listOf(item.id to visitas) + vistos.filter { it.first != item.id }).take(10)
+        vistosTxt = nuevo.joinToString(",") { it.first.toString() + ":" + it.second }
+        prefs.vistos = vistosTxt
+    }
 
     fun recargar() {
         if (servidor.isBlank()) return
@@ -356,6 +410,15 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
         lista
     }
 
+    val catsReales = remember(catalogo) {
+        val presentes = catalogo.map { it.categoria.trim() }.filter { it.isNotBlank() }
+        val fijas = CATEGORIAS_FIJAS.filter { f ->
+            f != "Todas" && presentes.any { it.equals(f, true) }
+        }.map { f -> presentes.first { it.equals(f, true) } }
+        val extras = presentes.filter { p -> fijas.none { it.equals(p, true) } }.distinct().sorted()
+        listOf("Todas") + (fijas + extras).distinct()
+    }
+
     val generos = remember(catalogo) {
         val lista = ArrayList<String>()
         lista.add("Todos")
@@ -409,7 +472,7 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
     }
 
     val glass = tema == "glass"
-    val fondo = if (glass) Brush.verticalGradient(listOf(Color(0xFF0A1124), Color(0xFF04050A)))
+    val fondo = if (glass) Brush.verticalGradient(listOf(Paleta.fondoTope, Paleta.fondoBase))
         else Brush.verticalGradient(listOf(Color(0xFF171226), Fondo))
     Box(modifier = Modifier.fillMaxSize().background(fondo)) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -441,20 +504,49 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
                     onManual = { verAjustes = true }
                 )
             } else {
-              if (glass && tab == "inicio") {
-                GlassInicio(
-                    catalogo = catalogo,
-                    carrito = carrito,
-                    usuario = usuario,
-                    onDetalle = { seleccion = it },
-                    onToggle = { toggleCarrito(it) },
-                    onVerCategoria = { cat ->
-                        categoria = if (cat == "Todas") "Todas" else cat
-                        genero = "Todos"
-                        buscar = ""
-                        tab = "catalogo"
-                    }
-                )
+              if (glass) {
+                if (tab == "inicio") {
+                    GlassInicio(
+                        catalogo = catalogo,
+                        carrito = carrito,
+                        usuario = usuario,
+                        buscar = buscar,
+                        onBuscar = { buscar = it },
+                        categoria = categoria,
+                        onCategoria = { categoria = it },
+                        categorias = catsReales,
+                        vistos = vistos,
+                        error = error,
+                        cargando = cargando,
+                        onDetalle = { abrirDetalle(it) },
+                        onToggle = { toggleCarrito(it) },
+                        onReintentar = { recargar() },
+                        onVerCategoria = { cat ->
+                            categoria = cat
+                            genero = "Todos"
+                            buscar = ""
+                            tab = "catalogo"
+                        }
+                    )
+                } else {
+                    GlassCatalogo(
+                        catalogo = catalogo,
+                        carrito = carrito,
+                        buscar = buscar,
+                        onBuscar = { buscar = it },
+                        categoria = categoria,
+                        onCategoria = { categoria = it },
+                        categorias = catsReales,
+                        genero = genero,
+                        generos = generos,
+                        onGenero = { genero = it },
+                        error = error,
+                        cargando = cargando,
+                        onDetalle = { abrirDetalle(it) },
+                        onToggle = { toggleCarrito(it) },
+                        onReintentar = { recargar() }
+                    )
+                }
               } else {
                 Buscador(buscar) { buscar = it }
                 if (catalogo.isNotEmpty() && categorias.size > 1) {
@@ -508,7 +600,7 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
                                     Tarjeta(
                                         item = item,
                                         enLista = carrito.contains(item.id),
-                                        onClick = { seleccion = item },
+                                        onClick = { abrirDetalle(item) },
                                         onToggle = { toggleCarrito(item) }
                                     )
                                 }
@@ -625,7 +717,9 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
         Ajustes(
             servidor = servidor,
             tema = tema,
+            acento = acento,
             onTema = onTema,
+            onAcento = onAcento,
             onEscanear = {
                 verAjustes = false
                 escaner.launch(opcionesEscaner())
@@ -758,7 +852,7 @@ fun CatalogoApp(tema: String, onTema: (String) -> Unit) {
                 recomendados = catalogo.filter {
                     it.id != item.id && it.genero.isNotBlank() && it.genero == item.genero
                 }.take(10),
-                onAbrir = { seleccion = it },
+                onAbrir = { abrirDetalle(it) },
                 onToggle = { toggleCarrito(item) },
                 onCerrar = { seleccion = null }
             )
@@ -1462,7 +1556,9 @@ fun Bienvenida(onEscanear: () -> Unit, onManual: () -> Unit) {
 fun Ajustes(
     servidor: String,
     tema: String,
+    acento: String,
     onTema: (String) -> Unit,
+    onAcento: (String) -> Unit,
     onEscanear: () -> Unit,
     onGuardar: (String) -> Unit,
     onCerrar: () -> Unit,
@@ -1508,9 +1604,47 @@ fun Ajustes(
                             Text(
                                 nombre,
                                 fontSize = 12.sp,
-                                color = if (sel) Color.White else Texto,
+                                color = if (sel) SobreAcento else Texto,
                                 fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal
                             )
+                        }
+                    }
+                }
+            }
+            if (tema == "glass") {
+                Spacer(Modifier.height(12.dp))
+                Text("Acento del tema Glass", color = Tenue, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        Triple("azul", "Azul", Color(0xFF4F7CFF)),
+                        Triple("dorado", "Dorado", Color(0xFFE8C36A)),
+                        Triple("rojo", "Rojo", Color(0xFFE5322D))
+                    ).forEach { (k, nombre, color) ->
+                        val sel = acento == k
+                        val sobre = if (k == "dorado") Color(0xFF17130A) else Color.White
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (sel) color else Panel2,
+                            modifier = Modifier.weight(1f).clickable { onAcento(k) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(10.dp).clip(CircleShape)
+                                        .background(if (sel) sobre.copy(alpha = 0.5f) else color)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    nombre,
+                                    fontSize = 12.sp,
+                                    color = if (sel) sobre else Texto,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
                 }
@@ -1795,34 +1929,52 @@ fun DialogoCapitulos(
 // Estilo Glass: inicio tipo streaming con filas por categoria y barra inferior
 // ---------------------------------------------------------------------------
 
-private val GlassFondoTarjeta = Color(0xB30B0E18)
+private val GlassFondoTarjeta: Color get() = Paleta.panel.copy(alpha = 0.74f)
 private val GlassBorde = Color(0x26FFFFFF)
+
+fun tituloSeccion(cat: String): String = when (cat.lowercase()) {
+    "novelas" -> "Novelas del momento"
+    "series" -> "Series"
+    "peliculas" -> "Películas"
+    "anime" -> "Anime"
+    "animados" -> "Animados"
+    "show" -> "Shows"
+    "reality show" -> "Reality Shows"
+    "documentales" -> "Documentales"
+    "infantil" -> "Infantil"
+    "musica" -> "Música"
+    else -> "Top " + cat
+}
 
 @Composable
 fun GlassTopBar(usuario: String, conectado: Boolean, onRecargar: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                if (usuario.isBlank()) "Catálogo Premium" else usuario.uppercase(),
-                fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Texto
-            )
-            Text(
-                if (conectado) "Conectado · " + VERSION_APP else "Tu videoteca · " + VERSION_APP,
-                fontSize = 11.sp, color = Tenue
-            )
+            Text("Tu videoteca", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Texto)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(7.dp).clip(CircleShape)
+                        .background(if (conectado) Verde else Color(0xFF8A8F9C))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    (if (usuario.isBlank()) "Catálogo Premium" else usuario) + " · v" + VERSION_APP,
+                    fontSize = 11.sp, color = Tenue
+                )
+            }
         }
         Surface(
             shape = CircleShape,
             color = GlassFondoTarjeta,
-            modifier = Modifier.size(42.dp)
+            modifier = Modifier.size(40.dp)
                 .border(1.dp, GlassBorde, CircleShape)
                 .clickable(onClick = onRecargar)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                GlassIcon("refresh", Texto, Modifier.size(20.dp))
+                GlassIcon("refresh", Texto, Modifier.size(19.dp))
             }
         }
     }
@@ -1840,33 +1992,32 @@ fun GlassBottomBar(
     val forma = RoundedCornerShape(999.dp)
     Surface(
         shape = forma,
-        color = Color(0xA60B0E18),
+        color = GlassFondoTarjeta,
         modifier = modifier.padding(bottom = 10.dp)
             .border(1.dp, GlassBorde, forma)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassNavItem("home", "Inicio", actual == "inicio", onInicio)
-            GlassNavItem("grid", "Catálogo", actual == "catalogo", onCatalogo)
-            GlassNavItem("cart", "Lista", false, onLista)
-            GlassNavItem("gear", "Ajustes", false, onAjustes)
+            GlassNavItem("Inicio", actual == "inicio", onInicio)
+            GlassNavItem("Catálogo", actual == "catalogo", onCatalogo)
+            GlassNavItem("Lista", false, onLista)
+            GlassNavItem("Ajustes", false, onAjustes)
         }
     }
 }
 
 @Composable
-fun GlassNavItem(icono: String, texto: String, activo: Boolean, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier.width(62.dp).clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick).padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+fun GlassNavItem(texto: String, activo: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.width(80.dp).clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick).padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        GlassIcon(icono, if (activo) Texto else Texto.copy(alpha = 0.55f), Modifier.size(22.dp))
         Text(
-            texto, fontSize = 9.sp,
-            color = if (activo) Texto else Tenue,
+            texto, fontSize = 13.sp,
+            color = if (activo) Morado else Color.White.copy(alpha = 0.72f),
             fontWeight = if (activo) FontWeight.Bold else FontWeight.Normal
         )
     }
@@ -1969,7 +2120,112 @@ fun GlassIcon(tipo: String, color: Color, modifier: Modifier = Modifier) {
                 }
                 drawPath(punta, color, style = estilo)
             }
+            "search" -> {
+                drawCircle(color, radius = w * 0.26f, center = Offset(w * 0.43f, h * 0.43f), style = estilo)
+                drawLine(
+                    color,
+                    start = Offset(w * 0.63f, h * 0.63f),
+                    end = Offset(w * 0.86f, h * 0.86f),
+                    strokeWidth = 1.8.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            "plus" -> {
+                drawLine(color, start = Offset(w * 0.22f, h * 0.5f), end = Offset(w * 0.78f, h * 0.5f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color, start = Offset(w * 0.5f, h * 0.22f), end = Offset(w * 0.5f, h * 0.78f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+            }
+            "check" -> {
+                val tilde = Path().apply {
+                    moveTo(w * 0.2f, h * 0.52f)
+                    lineTo(w * 0.42f, h * 0.74f)
+                    lineTo(w * 0.82f, h * 0.28f)
+                }
+                drawPath(tilde, color, style = estilo)
+            }
+            "play" -> {
+                val trio = Path().apply {
+                    moveTo(w * 0.32f, h * 0.2f)
+                    lineTo(w * 0.82f, h * 0.5f)
+                    lineTo(w * 0.32f, h * 0.8f)
+                    close()
+                }
+                drawPath(trio, color, style = estilo)
+            }
         }
+    }
+}
+
+@Composable
+fun GlassSearch(valor: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = valor,
+        onValueChange = onChange,
+        placeholder = { Text("Buscar películas, series, novelas...", color = Tenue, fontSize = 13.sp) },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        leadingIcon = { GlassIcon("search", Tenue, Modifier.size(18.dp)) },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = GlassFondoTarjeta,
+            unfocusedContainerColor = GlassFondoTarjeta,
+            focusedBorderColor = Morado.copy(alpha = 0.6f),
+            unfocusedBorderColor = Color.Transparent,
+            focusedTextColor = Texto,
+            unfocusedTextColor = Texto,
+            cursorColor = Morado
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+fun GlassChips(categorias: List<String>, seleccionada: String, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        categorias.forEach { c ->
+            val sel = c == seleccionada
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (sel) Morado else Color.Transparent,
+                modifier = Modifier
+                    .then(if (sel) Modifier else Modifier.border(1.dp, GlassBorde, RoundedCornerShape(999.dp)))
+                    .clickable { onSelect(c) }
+            ) {
+                Text(
+                    c, fontSize = 13.sp,
+                    color = if (sel) SobreAcento else Color.White.copy(alpha = 0.9f),
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassPortada(item: Item, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+    if (!item.portada.isNullOrBlank()) {
+        AsyncImage(
+            model = item.portada,
+            contentDescription = item.titulo,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    } else {
+        val tono = ((item.titulo.hashCode() and 0x7fffffff) % 360).toFloat()
+        Box(
+            modifier.background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.hsv(tono, 0.52f, 0.52f),
+                        Color.hsv(tono, 0.55f, 0.22f),
+                        Color(0xFF0B0E18)
+                    )
+                )
+            )
+        )
     }
 }
 
@@ -1978,29 +2234,91 @@ fun GlassInicio(
     catalogo: List<Item>,
     carrito: Set<Long>,
     usuario: String,
+    buscar: String,
+    onBuscar: (String) -> Unit,
+    categoria: String,
+    onCategoria: (String) -> Unit,
+    categorias: List<String>,
+    vistos: List<Pair<Long, Int>>,
+    error: String,
+    cargando: Boolean,
     onDetalle: (Item) -> Unit,
     onToggle: (Item) -> Unit,
+    onReintentar: () -> Unit,
     onVerCategoria: (String) -> Unit
 ) {
-    val destacado = remember(catalogo) {
-        catalogo.firstOrNull { !it.portada.isNullOrBlank() && it.sinopsis.length > 50 }
-            ?: catalogo.firstOrNull { !it.portada.isNullOrBlank() }
-            ?: catalogo.firstOrNull()
+    val filtrado = remember(catalogo, buscar, categoria) {
+        catalogo.filter {
+            (categoria == "Todas" || it.categoria.equals(categoria, true)) &&
+                (buscar.isBlank() || it.titulo.lowercase().contains(buscar.lowercase()) ||
+                    it.genero.lowercase().contains(buscar.lowercase()) ||
+                    it.elenco.lowercase().contains(buscar.lowercase()))
+        }
+    }
+    val destacado = remember(filtrado) {
+        filtrado.firstOrNull { !it.portada.isNullOrBlank() && it.sinopsis.length > 50 }
+            ?: filtrado.firstOrNull { !it.portada.isNullOrBlank() }
+            ?: filtrado.firstOrNull()
     }
     val orden = listOf(
-        "Peliculas", "Series", "Animados", "Anime", "Novelas", "Show",
+        "Series", "Novelas", "Peliculas", "Animados", "Anime", "Show",
         "Reality Show", "Documentales", "Infantil", "Musica"
     )
-    val grupos = remember(catalogo) { catalogo.groupBy { it.categoria.ifBlank { "Otros" } } }
-    val categorias = (orden + grupos.keys.toList()).distinct().filter { grupos.containsKey(it) }
+    val grupos = remember(filtrado) {
+        filtrado.groupBy { it.categoria.ifBlank { "Otros" } }
+    }
+    val cats = (orden.mapNotNull { o -> grupos.keys.firstOrNull { it.equals(o, true) } } + grupos.keys)
+        .distinct()
+        .filter { grupos.containsKey(it) }
+    val continuar = remember(vistos, catalogo) {
+        vistos.mapNotNull { par ->
+            val item = catalogo.firstOrNull { it.id == par.first }
+            if (item != null) item to par.second else null
+        }
+    }
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 104.dp)) {
-        item {
-            if (destacado != null) {
-                GlassHero(destacado, onDetalle)
+        item { GlassSearch(buscar, onBuscar) }
+        if (categorias.size > 1) item { GlassChips(categorias, categoria, onCategoria) }
+        if (error.isNotBlank() && catalogo.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("No se pudo conectar con el PC", color = Texto, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        error, color = Tenue, fontSize = 12.sp, textAlign = TextAlign.Center,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp), color = Morado,
+                        modifier = Modifier.clickable { onReintentar() }
+                    ) {
+                        Text(
+                            "Reintentar", color = SobreAcento, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                        )
+                    }
+                }
             }
         }
-        items(categorias) { cat ->
+        if (cargando && catalogo.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Morado)
+                }
+            }
+        }
+        item {
+            if (destacado != null) {
+                GlassHero(destacado, carrito.contains(destacado.id), onDetalle, onToggle)
+            }
+        }
+        if (continuar.isNotEmpty()) item { GlassContinuar(continuar, onDetalle) }
+        items(cats) { cat ->
             val lista = grupos[cat] ?: emptyList()
             if (lista.isNotEmpty()) {
                 Column {
@@ -2008,8 +2326,10 @@ fun GlassInicio(
                         modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Top " + cat, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Texto,
-                            modifier = Modifier.weight(1f))
+                        Text(
+                            tituloSeccion(cat), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Texto,
+                            modifier = Modifier.weight(1f)
+                        )
                         Text(
                             "Ver todo ›", fontSize = 12.sp, color = Morado, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.clickable { onVerCategoria(cat) }
@@ -2017,7 +2337,7 @@ fun GlassInicio(
                     }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
                         items(lista.take(30), key = { it.id }) { item ->
                             GlassTarjeta(
@@ -2031,53 +2351,231 @@ fun GlassInicio(
                 }
             }
         }
-        item { Spacer(Modifier.height(24.dp)) }
+        if (!cargando && error.isBlank() && catalogo.isNotEmpty() && filtrado.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                    Text("Sin resultados para \"" + buscar + "\"", color = Tenue, fontSize = 14.sp)
+                }
+            }
+        }
+        if (!cargando && error.isBlank() && catalogo.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                    Text("El catálogo está vacío", color = Tenue, fontSize = 14.sp)
+                }
+            }
+        }
+        item { Spacer(Modifier.height(20.dp)) }
     }
 }
 
 @Composable
-fun GlassHero(item: Item, onDetalle: (Item) -> Unit) {
-    val forma = RoundedCornerShape(26.dp)
+fun GlassHero(
+    item: Item,
+    enLista: Boolean,
+    onDetalle: (Item) -> Unit,
+    onToggle: (Item) -> Unit
+) {
+    val forma = RoundedCornerShape(24.dp)
+    val tipo = when (item.categoria.lowercase()) {
+        "peliculas" -> "Película"
+        "series" -> "Serie"
+        "novelas" -> "Novela"
+        else -> item.categoria
+    }
+    val sub = listOfNotNull(tipo.takeIf { it.isNotBlank() }, item.genero.takeIf { it.isNotBlank() }).joinToString(" · ")
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            .height(228.dp).clip(forma)
+            .height(298.dp).clip(forma).clickable { onDetalle(item) }
     ) {
         if (!item.portada.isNullOrBlank()) {
-            AsyncImage(
-                model = item.portada,
-                contentDescription = item.titulo,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            GlassPortada(item, Modifier.fillMaxSize())
         } else {
-            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF243B6B), Color(0xFF0B0E18)))))
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(Morado, Morado.copy(alpha = 0.72f), Color(0xFF0B0E18)))
+                )
+            )
         }
         Box(
             Modifier.matchParentSize().background(
-                Brush.verticalGradient(listOf(Color(0x22000000), Color(0xE604050A)))
+                Brush.verticalGradient(
+                    listOf(Color(0x26000000), Color(0x33000000), Color(0xB305060A), Color(0xF205060A))
+                )
             )
         )
-        Column(modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-            Text(item.titulo, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            Text(meta(item), fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
-            if (item.sinopsis.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    item.sinopsis, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0x59000000),
+            modifier = Modifier.align(Alignment.TopStart).padding(14.dp)
+        ) {
+            Text(
+                "ESTRENO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                item.titulo.uppercase(),
+                fontSize = 27.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            if (sub.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(sub, fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f), textAlign = TextAlign.Center)
             }
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp), color = Color.White,
-                modifier = Modifier.clickable { onDetalle(item) }
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp), color = Color.White,
+                    modifier = Modifier.weight(1f).height(44.dp).clickable { onDetalle(item) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("Ver detalles", color = Color(0xFF0B0E18), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (enLista) Verde.copy(alpha = 0.25f) else Color(0x3D000000),
+                    modifier = Modifier.weight(1f).height(44.dp)
+                        .border(1.dp, GlassBorde, RoundedCornerShape(999.dp))
+                        .clickable { onToggle(item) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            if (enLista) "✓ En mi lista" else "+ Mi lista",
+                            color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassContinuar(lista: List<Pair<Item, Int>>, onDetalle: (Item) -> Unit) {
+    Column {
+        Text(
+            "Continuar viendo", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Texto,
+            modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            items(lista, key = { it.first.id }) { (item, visitas) ->
+                val progreso = (0.18f + visitas * 0.16f).coerceAtMost(0.92f)
+                Column(modifier = Modifier.width(112.dp)) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(84.dp)
+                            .clip(RoundedCornerShape(14.dp)).clickable { onDetalle(item) }
+                    ) {
+                        GlassPortada(item, Modifier.fillMaxSize())
+                        Box(
+                            Modifier.matchParentSize().background(
+                                Brush.verticalGradient(listOf(Color(0x11000000), Color(0xCC05060A)))
+                            )
+                        )
+                        Text(
+                            item.titulo.uppercase(), color = Color.White, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                        )
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                                .background(Color(0x40FFFFFF))
+                        ) {
+                            Box(Modifier.fillMaxWidth(progreso).height(3.dp).background(Morado))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassTarjeta(
+    item: Item,
+    enLista: Boolean,
+    onClick: () -> Unit,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier.width(132.dp)
+) {
+    Box(
+        modifier = modifier.aspectRatio(0.68f)
+            .clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)
+    ) {
+        GlassPortada(item, Modifier.fillMaxSize())
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    listOf(Color(0x00000000), Color(0x22000000), Color(0xD905060A))
+                )
+            )
+        )
+        Box(
+            Modifier.align(Alignment.TopEnd).padding(7.dp).clip(RoundedCornerShape(999.dp))
+                .background(Color(0x99000000)).border(1.dp, GlassBorde, RoundedCornerShape(999.dp))
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+        ) {
+            Text(fmtPeso(item.peso), fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            item.titulo, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold,
+            color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 9.dp, end = 30.dp, bottom = 9.dp)
+        )
+        Box(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).size(30.dp)
+                .clip(CircleShape)
+                .background(if (enLista) Verde.copy(alpha = 0.30f) else Color(0x99000000))
+                .border(1.dp, GlassBorde, CircleShape)
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center
+        ) {
+            if (enLista) {
+                GlassIcon("check", Verde, Modifier.size(14.dp))
+            } else {
+                GlassIcon("plus", Color.White, Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassTop3(lista: List<Item>, onDetalle: (Item) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        lista.take(3).forEachIndexed { i, item ->
+            Box(
+                modifier = Modifier.weight(1f).aspectRatio(0.68f)
+                    .clip(RoundedCornerShape(16.dp)).clickable { onDetalle(item) }
             ) {
+                GlassPortada(item, Modifier.fillMaxSize())
+                Box(
+                    Modifier.matchParentSize().background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x14000000), Color(0x22000000), Color(0xE605060A))
+                        )
+                    )
+                )
                 Text(
-                    "Ver detalles", color = Color(0xFF0B0E18), fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                    (i + 1).toString(), color = Morado, fontSize = 32.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp)
+                )
+                Text(
+                    item.titulo.uppercase(), color = Color.White, fontSize = 11.sp,
+                    lineHeight = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
                 )
             }
         }
@@ -2085,70 +2583,178 @@ fun GlassHero(item: Item, onDetalle: (Item) -> Unit) {
 }
 
 @Composable
-fun GlassTarjeta(item: Item, enLista: Boolean, onClick: () -> Unit, onToggle: () -> Unit) {
-    Column(modifier = Modifier.width(132.dp)) {
-        Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)
-                .clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)
-        ) {
-            if (!item.portada.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.portada,
-                    contentDescription = item.titulo,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                val tono = ((item.titulo.hashCode() and 0x7fffffff) % 360).toFloat()
-                Box(Modifier.fillMaxSize().background(Color.hsv(tono, 0.45f, 0.38f)))
-            }
-            Box(
-                Modifier.matchParentSize().background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x00000000), Color(0x33000000), Color(0xE604050A))
-                    )
-                )
-            )
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(7.dp).clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x99000000)).border(1.dp, GlassBorde, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            ) {
-                Text(fmtPeso(item.peso), fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-            }
-            Column(modifier = Modifier.align(Alignment.BottomStart).padding(9.dp)) {
-                Text(
-                    item.titulo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    meta(item), fontSize = 9.sp, color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(Modifier.height(5.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (item.categoria.isBlank()) "Título" else item.categoria,
-                fontSize = 10.sp, color = Tenue, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier.size(26.dp).clip(CircleShape)
-                    .background(if (enLista) Verde.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
-                    .border(1.dp, GlassBorde, CircleShape).clickable(onClick = onToggle),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (enLista) "✓" else "+", fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    color = if (enLista) Verde else Color.White
-                )
-            }
+fun GlassCatalogo(
+    catalogo: List<Item>,
+    carrito: Set<Long>,
+    buscar: String,
+    onBuscar: (String) -> Unit,
+    categoria: String,
+    onCategoria: (String) -> Unit,
+    categorias: List<String>,
+    genero: String,
+    generos: List<String>,
+    onGenero: (String) -> Unit,
+    error: String,
+    cargando: Boolean,
+    onDetalle: (Item) -> Unit,
+    onToggle: (Item) -> Unit,
+    onReintentar: () -> Unit
+) {
+    val filtrado = remember(catalogo, buscar, categoria, genero) {
+        catalogo.filter {
+            (categoria == "Todas" || it.categoria.equals(categoria, true)) &&
+                (genero == "Todos" || it.genero.equals(genero, true)) &&
+                (buscar.isBlank() || it.titulo.lowercase().contains(buscar.lowercase()))
         }
     }
-}
+    val pagerState = rememberPagerState(pageCount = { filtrado.size.coerceAtLeast(1) })
+    LaunchedEffect(categoria, genero, buscar) {
+        if (filtrado.isNotEmpty()) pagerState.scrollToPage(0)
+    }
+    val pagina = pagerState.currentPage.coerceIn(0, (filtrado.size - 1).coerceAtLeast(0))
+    val actualItem = filtrado.getOrNull(pagina) ?: filtrado.firstOrNull()
 
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 104.dp)) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "CATÁLOGO PREMIUM", color = Morado, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = 3.sp, modifier = Modifier.weight(1f)
+                )
+                if (cargando) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Morado)
+            }
+        }
+        item { GlassSearch(buscar, onBuscar) }
+        if (categorias.size > 1) item { GlassChips(categorias, categoria, onCategoria) }
+        if (catalogo.isNotEmpty()) item { FiltroGenero(generos, genero, onGenero) }
+
+        when {
+            cargando && catalogo.isEmpty() -> item {
+                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Morado)
+                }
+            }
+            error.isNotBlank() && catalogo.isEmpty() -> item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        error, color = Tenue, fontSize = 12.sp, textAlign = TextAlign.Center,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp), color = Morado,
+                        modifier = Modifier.clickable { onReintentar() }
+                    ) {
+                        Text(
+                            "Reintentar", color = SobreAcento, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+            filtrado.isEmpty() -> item {
+                Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (catalogo.isEmpty()) "El catálogo está vacío" else "Sin resultados para \"" + buscar + "\"",
+                        color = Tenue, fontSize = 14.sp
+                    )
+                }
+            }
+            else -> {
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalPager(
+                        state = pagerState,
+                        contentPadding = PaddingValues(horizontal = 62.dp),
+                        pageSpacing = 12.dp,
+                        modifier = Modifier.fillMaxWidth().height(316.dp)
+                    ) { p ->
+                        val item = filtrado.getOrNull(p) ?: return@HorizontalPager
+                        Box(
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp))
+                                .clickable { onDetalle(item) }
+                        ) {
+                            GlassPortada(item, Modifier.fillMaxSize())
+                            Box(
+                                Modifier.matchParentSize().background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0x14000000), Color(0xAA05060A), Color(0xF205060A))
+                                    )
+                                )
+                            )
+                            Text(
+                                item.titulo.uppercase(), color = Color.White, fontSize = 18.sp,
+                                lineHeight = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.BottomStart).padding(14.dp)
+                            )
+                        }
+                    }
+                }
+                item {
+                    val enLista = actualItem != null && carrito.contains(actualItem.id)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (enLista) Color.Transparent else Morado,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)
+                            .height(46.dp)
+                            .then(if (enLista) Modifier.border(1.dp, GlassBorde, RoundedCornerShape(999.dp)) else Modifier)
+                            .clickable { if (actualItem != null) onToggle(actualItem) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                if (enLista) "✓ En mi lista · quitar" else "Agregar a mi lista",
+                                color = if (enLista) Texto else SobreAcento,
+                                fontSize = 14.sp, fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                if (filtrado.size >= 3) {
+                    item {
+                        Text(
+                            "Top 3 de la semana", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            color = Texto,
+                            modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
+                        )
+                    }
+                    item { GlassTop3(filtrado.take(3), onDetalle) }
+                }
+                item {
+                    Text(
+                        "Todo el catálogo (" + filtrado.size + ")", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                        color = Texto,
+                        modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 20.dp, bottom = 10.dp)
+                    )
+                }
+                items(filtrado.chunked(2)) { par ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        par.forEach { item ->
+                            GlassTarjeta(
+                                item = item,
+                                enLista = carrito.contains(item.id),
+                                onClick = { onDetalle(item) },
+                                onToggle = { onToggle(item) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (par.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+}
 fun versionMayor(a: String, b: String): Boolean {
     val pa = a.trim().trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
     val pb = b.trim().trimStart('v', 'V').split('.').map { it.toIntOrNull() ?: 0 }
