@@ -447,8 +447,8 @@ fn libre_en_raiz(destino: &Path) -> Option<u64> {
     None
 }
 
-/// Valida `D:/Catalogo/.../archivo` y lo convierte en ruta de Windows.
-/// Solo se permite escribir dentro de la carpeta `Catalogo` de un disco.
+/// Valida `D:/CATÁLOGO PREMIUM/.../archivo` y lo convierte en ruta de Windows.
+/// Solo se permite escribir dentro de la carpeta del catálogo de un disco.
 fn ruta_destino_valida(ruta: &str) -> Option<PathBuf> {
     if ruta.is_empty() || ruta.contains('\\') || ruta.contains('\0') {
         return None;
@@ -472,7 +472,10 @@ fn ruta_destino_valida(ruta: &str) -> Option<PathBuf> {
         return None;
     }
     let resto: Vec<&str> = partes.collect();
-    if resto.len() < 2 || !resto[0].eq_ignore_ascii_case("Catalogo") {
+    let raiz_ok = resto.first().map(|r| {
+        r.eq_ignore_ascii_case(crate::RAIZ_CATALOGO) || r.eq_ignore_ascii_case("Catalogo")
+    }).unwrap_or(false);
+    if resto.len() < 2 || !raiz_ok {
         return None;
     }
     let mut p = PathBuf::from(&raiz_win);

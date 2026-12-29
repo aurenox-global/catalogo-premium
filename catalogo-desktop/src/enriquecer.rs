@@ -201,25 +201,41 @@ fn buscar(
 
     let mut imagen = None;
     if necesita_imagen {
+        let dir_item = {
+            let p = PathBuf::from(&it.ruta);
+            if p.is_dir() {
+                Some((p, None))
+            } else {
+                p.parent().map(|x| {
+                    (
+                        x.to_path_buf(),
+                        p.file_stem().map(|n| n.to_string_lossy().to_string()),
+                    )
+                })
+            }
+        };
+        let mut candidatas: Vec<String> = Vec::new();
         if let Some(url) = portada {
             if url_http(&url) {
-                let dir_item = {
-                    let p = PathBuf::from(&it.ruta);
-                    if p.is_dir() {
-                        Some((p, None))
-                    } else {
-                        p.parent().map(|x| {
-                            (
-                                x.to_path_buf(),
-                                p.file_stem().map(|n| n.to_string_lossy().to_string()),
-                            )
-                        })
-                    }
-                };
-                if let Some(ruta) =
-                    descargar_portada(&url, it.id, carpeta, dir_item.as_ref())
-                {
+                candidatas.push(url);
+            }
+        }
+        for url in candidatas {
+            if let Some(ruta) = descargar_portada(&url, it.id, carpeta, dir_item.as_ref()) {
+                imagen = Some(ruta);
+                break;
+            }
+        }
+        if imagen.is_none() {
+            let respaldos: Vec<Option<String>> = vec![
+                imdb_portada(&titulo, it.anio),
+                ddg_portada(&titulo, it.anio),
+                bing_portada(&titulo, it.anio),
+            ];
+            for url in respaldos.into_iter().flatten() {
+                if let Some(ruta) = descargar_portada(&url, it.id, carpeta, dir_item.as_ref()) {
                     imagen = Some(ruta);
+                    break;
                 }
             }
         }
@@ -244,12 +260,30 @@ pub fn candidatos_portada(titulo: &str, anio: Option<i32>) -> Vec<String> {
         "https://v3.sg.media-imdb.com/suggestion/x/{}.json?includeVideos=0",
         enc(titulo)
     );
+    let base_b = titulo_base(titulo);
     if let Some(texto) = leer(&url) {
         if let Ok(v) = serde_json::from_str::<Value>(&texto) {
             if let Some(lista) = v["d"].as_array() {
                 for r in lista {
                     if out.len() >= 8 {
                         break;
+                    }
+                    let nombre = r["l"].as_str().unwrap_or("");
+                    if nombre.is_empty() {
+                        continue;
+                    }
+                    let mismo = parecido(titulo, nombre) || titulo_base(nombre) == base_b;
+                    if !mismo {
+                        continue;
+                    }
+                    if let Some(a) = anio {
+                        if a > 0 {
+                            if let Some(y) = r["y"].as_i64() {
+                                if (a as i64 - y).abs() > 1 {
+                                    continue;
+                                }
+                            }
+                        }
                     }
                     if let Some(img) = r["i"]["imageUrl"].as_str() {
                         let img = asegurar_https(img);
@@ -351,15 +385,57 @@ fn ddg_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
         q, vqd
     ))?;
     let v: Value = serde_json::from_str(&json).ok()?;
+    let base_norm = normalizar(&limpiar_titulo(titulo));
+    let corto = base_norm
+        .split_whitespace()
+        .find(|w| w.len() >= 4)
+        .unwrap_or("");
+    let mut mejor: Option<(i32, String)> = None;
     for r in v["results"].as_array()? {
-        if let Some(u) = r["image"].as_str() {
-            let u = asegurar_https(u);
-            if url_http(&u) {
-                return Some(u);
+        let Some(img) = r["image"].as_str() else { continue };
+        let u = asegurar_https(img);
+        if !url_http(&u) {
+            continue;
+        }
+        let tit = r["title"].as_str().unwrap_or("");
+        let tit_n = normalizar(tit);
+        let menciona = !base_norm.is_empty() && tit_n.contains(&base_norm);
+        let menciona_corto = !corto.is_empty() && tit_n.contains(corto);
+        if !menciona && !menciona_corto {
+            continue;
+        }
+        let mut pts = 0;
+        if menciona {
+            pts += 3;
+        }
+        if tit_n.contains("poster")
+            || tit_n.contains("póster")
+            || tit_n.contains("pelicula")
+            || tit_n.contains("película")
+            || tit_n.contains("movie")
+            || tit_n.contains("caratula")
+            || tit_n.contains("portada")
+        {
+            pts += 2;
+        }
+        let w = r["width"].as_u64().unwrap_or(0);
+        let h = r["height"].as_u64().unwrap_or(0);
+        if w > 0 && h > w {
+            pts += 2;
+        }
+        if let Some(a) = anio {
+            if tit_n.contains(&a.to_string()) {
+                pts += 2;
             }
         }
+        if pts < 4 {
+            continue;
+        }
+        if mejor.as_ref().map(|m| pts > m.0).unwrap_or(true) {
+            mejor = Some((pts, u));
+        }
     }
-    None
+    mejor.map(|m| m.1)
 }
 
 /// Último recurso sin clave ni API: imagen de Bing.
@@ -369,6 +445,12 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
         "https://www.bing.com/images/search?q={}&form=HDRSC2",
         q
     ))?;
+    let base_norm = normalizar(&limpiar_titulo(titulo));
+    let palabras: Vec<String> = base_norm
+        .split_whitespace()
+        .filter(|w| w.len() >= 4)
+        .map(|w| w.to_string())
+        .collect();
     let mut desde = 0usize;
     while let Some(rel) = html[desde..].find("murl") {
         let i = desde + rel;
@@ -385,7 +467,21 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
                     || u.contains(".png")
                     || u.contains(".webp"))
             {
-                return Some(u);
+                let ini = i.saturating_sub(500);
+                let fin_c = (i + 700).min(html.len());
+                let chunk = html[ini..fin_c].to_lowercase();
+                let clave = chunk.contains("poster")
+                    || chunk.contains("póster")
+                    || chunk.contains("pelicula")
+                    || chunk.contains("película")
+                    || chunk.contains("movie")
+                    || chunk.contains("caratula")
+                    || chunk.contains("carátula")
+                    || chunk.contains("portada");
+                let nombre_ok = palabras.is_empty() || palabras.iter().any(|w| chunk.contains(w.as_str()));
+                if clave && nombre_ok {
+                    return Some(u);
+                }
             }
         }
         desde = i + 4;
@@ -610,6 +706,11 @@ fn descargar_portada(
     if bytes.len() < 800 || bytes.len() > 8_000_000 {
         return None;
     }
+    // Debe ser una imagen real y decente; si no, no se guarda nada.
+    let img = image::load_from_memory(&bytes).ok()?;
+    if img.width() < 100 || img.height() < 100 {
+        return None;
+    }
     let ext = if bytes.len() > 12 && &bytes[..4] == b"\x89PNG" {
         "png"
     } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
@@ -814,23 +915,51 @@ fn puntuar_pagina(
         || low.contains("anime")
         || low.contains("tv series")
         || ext.contains("es una serie")
-        || ext.contains("es una telenovela");
+        || ext.contains("es una telenovela")
+        || ext.contains("serie de televisión")
+        || ext.contains("serie de television")
+        || ext.contains("telenovela de");
     let tipo_peli = low.contains("película")
         || low.contains("pelicula")
         || low.contains("film")
         || ext.contains("es una película")
-        || ext.contains("es una pelicula");
-    if es_pelicula && tipo_peli {
-        pts += 2;
-    }
-    if !es_pelicula && tipo_serie {
-        pts += 2;
-    }
-    if es_pelicula && !tipo_peli && tipo_serie {
-        pts -= 2;
-    }
-    if !es_pelicula && !tipo_serie && tipo_peli {
-        pts -= 2;
+        || ext.contains("es una pelicula")
+        || ext.contains("es un film")
+        || ext.contains("es un filme")
+        || ext.contains("película dirigida")
+        || ext.contains("pelicula dirigida")
+        || ext.contains("film dirigido")
+        || ext.contains("dirigida por")
+        || ext.contains("dirigido por");
+    if es_pelicula {
+        if tipo_peli {
+            pts += 2;
+        }
+        if tipo_serie || !tipo_peli {
+            pts -= 6;
+        }
+        for malo in [
+            "es una novela",
+            "novela de ",
+            "novela escrita",
+            "libro de ",
+            "obra de teatro",
+            "videojuego",
+            "cómic",
+            "canción",
+            "cancion",
+        ] {
+            if ext.contains(malo) {
+                pts -= 6;
+            }
+        }
+    } else {
+        if tipo_serie {
+            pts += 2;
+        }
+        if tipo_peli || !tipo_serie {
+            pts -= 5;
+        }
     }
     for malo in [
         "personaje", "cómic", "comic", "episodio", "álbum", "album", "videojuego",

@@ -36,9 +36,13 @@ fn listar(dir: &Path, prof: u32, salida: &mut HashSet<(String, u64)>) {
 fn dirs_catalogo() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for u in crate::usb::unidades() {
-        let destino = u.raiz.join("Catalogo");
-        if destino.is_dir() {
-            dirs.push(destino);
+        let nueva = u.raiz.join(crate::RAIZ_CATALOGO);
+        if nueva.is_dir() {
+            dirs.push(nueva);
+        }
+        let vieja = u.raiz.join("Catalogo");
+        if vieja.is_dir() {
+            dirs.push(vieja);
         }
     }
     dirs

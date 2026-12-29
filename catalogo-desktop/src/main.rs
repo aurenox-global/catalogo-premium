@@ -939,6 +939,19 @@ struct CopiaEstado {
     saltar: bool,
 }
 
+/// Copia preparada para revisar antes de empezar (se pueden quitar archivos).
+#[derive(Clone)]
+struct RevisionCopia {
+    pedido: Pedido,
+    /// Raiz del dispositivo (USB) o raiz remota (red) tal como se muestra.
+    destino: PathBuf,
+    tipo: String,
+    importe_base: f64,
+    total_base: u64,
+    plan: Vec<CopiaItemPlan>,
+    red: Option<(red::PeerVista, red::UnidadRed)>,
+}
+
 #[derive(Clone)]
 struct ReglaRename {
     raiz: String,
@@ -1183,6 +1196,8 @@ struct App {
     texto_compartir: String,
     mostrar_historial: bool,
     usb_destino: Option<PathBuf>,
+    usb_win_w: f32,
+    copia_revision: Option<RevisionCopia>,
     copia_estructura: String,
     copia_solo_archivos: bool,
     mostrar_renombrar: bool,
@@ -1640,7 +1655,13 @@ impl App {
         let copia_estructura = db
             .as_ref()
             .and_then(|d| d.get_config("copia_estructura").ok().flatten())
-            .unwrap_or_else(|| "actual".to_string());
+            .unwrap_or_else(|| "categoria".to_string());
+        let usb_win_w = db
+            .as_ref()
+            .and_then(|d| d.get_config("usb_win_w").ok().flatten())
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| *v >= 340.0 && *v <= 1700.0)
+            .unwrap_or(402.0);
         let copia_solo_archivos = db
             .as_ref()
             .and_then(|d| d.get_config("copia_solo_archivos").ok().flatten())
@@ -1890,6 +1911,8 @@ impl App {
             texto_compartir: String::new(),
             mostrar_historial: abrir_historial,
             usb_destino: None,
+            usb_win_w,
+            copia_revision: None,
             copia_estructura,
             copia_solo_archivos,
             mostrar_renombrar: false,
@@ -1954,7 +1977,7 @@ impl App {
             mostrar_telefonos: abrir_telefonos,
             telefonos: if abrir_telefonos { telefono::listar() } else { Vec::new() },
             telefono_sel: if abrir_telefonos { Some(0) } else { None },
-            telefono_sub: "Catalogo".into(),
+            telefono_sub: RAIZ_CATALOGO.into(),
             telefono_log: None,
             telefono_total: 0,
             telefono_ok: 0,
@@ -5756,15 +5779,28 @@ impl App {
             .as_ref()
             .map(|i| i.titulo.clone())
             .unwrap_or_default();
+        let categoria = self
+            .caps_item
+            .as_ref()
+            .map(|i| i.categoria.clone())
+            .unwrap_or_default();
         for c in &self.capitulos {
             let grupo = Path::new(&c.ruta)
                 .parent()
                 .and_then(|p| p.file_name())
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| titulo.clone());
-            let p = destino.join("Catalogo").join(limpiar_nombre(&grupo));
+            let nombre_grupo = limpiar_nombre(&grupo);
+            let p = destino
+                .join(RAIZ_CATALOGO)
+                .join(carpeta_categoria(&categoria))
+                .join(&nombre_grupo);
             if !carpetas.iter().any(|x| x == &p) {
                 carpetas.push(p);
+            }
+            let viejo = destino.join("Catalogo").join(&nombre_grupo);
+            if viejo.is_dir() && !carpetas.iter().any(|x| x == &viejo) {
+                carpetas.push(viejo);
             }
         }
         carpetas
@@ -5797,7 +5833,7 @@ impl App {
             let titulo = self.capitulos.get(idx).map(|c| c.titulo.clone()).unwrap_or_default();
             bitacora::registrar("borrado", &format!("Capítulo borrado del USB: {}", titulo));
             anexar_registro_usb(
-                &destino.join("Catalogo"),
+                &destino.join(RAIZ_CATALOGO),
                 &format!(
                     "{} | BORRADO | capítulo {} en USB",
                     chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
@@ -5856,7 +5892,7 @@ impl App {
                 &format!("{} capítulo(s) borrados del USB (retroceder): {}", hechos, titulo),
             );
             anexar_registro_usb(
-                &destino.join("Catalogo"),
+                &destino.join(RAIZ_CATALOGO),
                 &format!(
                     "{} | BORRADO | retroceder {} capítulo(s) de {} en USB",
                     chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
@@ -5899,9 +5935,17 @@ impl App {
         };
         let mut carpetas: Vec<PathBuf> = Vec::new();
         for c in &self.capitulos {
-            let p = destino.join("Catalogo").join(nombre_carpeta(&c.ruta));
+            let nombre_grupo = nombre_carpeta(&c.ruta);
+            let p = destino
+                .join(RAIZ_CATALOGO)
+                .join(carpeta_categoria(&item.categoria))
+                .join(&nombre_grupo);
             if !carpetas.iter().any(|x| x == &p) {
                 carpetas.push(p);
+            }
+            let viejo = destino.join("Catalogo").join(&nombre_grupo);
+            if viejo.is_dir() && !carpetas.iter().any(|x| x == &viejo) {
+                carpetas.push(viejo);
             }
         }
         let nombre_cap = |ruta: &str| -> String {
@@ -5960,7 +6004,7 @@ impl App {
                 &format!("Capítulos anteriores de {} borrados del USB", item.titulo),
             );
             anexar_registro_usb(
-                &destino.join("Catalogo"),
+                &destino.join(RAIZ_CATALOGO),
                 &format!(
                     "{} | BORRADO | capítulos anteriores de {} en USB | ahora copia {} más",
                     chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
@@ -6006,7 +6050,7 @@ impl App {
             items: seleccion
                 .iter()
                 .map(|c| PedidoItem {
-                    media_id: 0,
+                    media_id: item.id,
                     titulo: c.titulo.clone(),
                     ruta: c.ruta.clone(),
                     peso: c.peso,
@@ -14265,18 +14309,29 @@ capitulos={}
         let mut copiar_tel: Option<usize> = None;
         let mut ocultar_destino: Option<(String, bool)> = None;
         let mut rapida_destino: Option<(String, bool)> = None;
+        let mut quitar_revision: Option<usize> = None;
+        let mut iniciar_revision = false;
+        let mut cancelar_revision = false;
+        let ancho_win = self.usb_win_w.clamp(340.0, 1700.0);
         let mut ventana = egui::Window::new("Copiar a USB")
             .title_bar(false)
             .resizable(true)
-            .default_width(380.0)
+            .default_width(ancho_win)
+            .min_width(340.0)
             .default_pos(egui::pos2(330.0, 200.0));
         if !self.usb_colocado {
             ventana = ventana.current_pos(egui::pos2(300.0, 170.0));
             self.usb_colocado = true;
         }
-        ventana
+        let resp_ventana = ventana
             .frame(tarjeta_flotante())
             .show(ctx, |ui| {
+                let ancho_ui = ui.available_width();
+                let ancho_ref = if ancho_ui.is_finite() && ancho_ui >= 280.0 {
+                    ancho_ui.min(ancho_win)
+                } else {
+                    ancho_win
+                };
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Copiar a USB")
@@ -14307,6 +14362,109 @@ capitulos={}
                     });
                 });
                 ui.add_space(6.0);
+                if let Some(rev) = self.copia_revision.clone() {
+                    let restantes: Vec<(usize, &CopiaItemPlan)> = rev
+                        .plan
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.estado == 0)
+                        .collect();
+                    let total_rest: u64 = restantes.iter().map(|(_, p)| p.tam).sum();
+                    let importe_act = importe_revision(&rev);
+                    let destino_txt = if let Some((_, u)) = &rev.red {
+                        if u.etiqueta.trim().is_empty() {
+                            rev.destino.display().to_string()
+                        } else {
+                            format!("{} · {}", rev.destino.display(), u.etiqueta.trim())
+                        }
+                    } else {
+                        rev.destino.display().to_string()
+                    };
+                    ui.label(
+                        egui::RichText::new("Revisa los archivos antes de copiar")
+                            .size(13.0)
+                            .strong()
+                            .color(t_texto()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("Destino: {}", destino_txt))
+                            .size(10.5)
+                            .color(t_tenue()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} archivo(s) · {}",
+                            restantes.len(),
+                            fmt_bytes(total_rest)
+                        ))
+                        .size(11.0)
+                        .strong()
+                        .color(t_texto()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Total a pagar por este dispositivo: {}",
+                            precios::dinero(importe_act)
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(paleta(tema_actual()).aviso),
+                    );
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("revision_copia")
+                        .max_height(260.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (i, it) in restantes.iter().copied() {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&it.nombre)
+                                                .size(10.5)
+                                                .color(t_texto()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(fmt_bytes(it.tam))
+                                                    .size(9.5)
+                                                    .color(t_tenue()),
+                                            );
+                                            if ui
+                                                .small_button("✖")
+                                                .on_hover_text("Quitar de la lista")
+                                                .clicked()
+                                            {
+                                                quitar_revision = Some(i);
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if restantes.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No queda ningún archivo. Pulsa Volver para elegir otro destino.",
+                                )
+                                .size(10.5)
+                                .color(t_tenue()),
+                            );
+                        } else if ui.button("✅ Iniciar copia").clicked() {
+                            iniciar_revision = true;
+                        }
+                        if ui.button("Volver").clicked() {
+                            cancelar_revision = true;
+                        }
+                    });
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Teléfonos conectados")
@@ -14388,7 +14546,7 @@ capitulos={}
                         let pal = paleta(tema_actual());
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            let ancho = (ui.available_width() - 62.0).max(120.0);
+                            let ancho = (ancho_ref - 62.0).max(120.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ancho, 24.0),
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -14645,7 +14803,7 @@ capitulos={}
                                 .stroke(egui::Stroke::new(1.0, pal.borde))
                                 .inner_margin(egui::Margin::symmetric(12, 10))
                                 .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width((ancho_ref - 34.0).max(120.0));
                                     ui.label(
                                         egui::RichText::new(if self.negocio.trim().is_empty() {
                                             "Recibo".to_string()
@@ -14904,7 +15062,16 @@ capitulos={}
                             };
                             let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
                             let importe = (importe - dsc).max(0.0);
-                            empezar_copia(self, &pedido, destino, if self.copia_conocido { "conocido" } else { "copia" }, importe);
+                            let tipo = if self.copia_conocido { "conocido" } else { "copia" };
+                            if let Some(rev) =
+                                preparar_revision_local(self, &pedido, destino, tipo, importe)
+                            {
+                                self.copia = None;
+                                self.copia_revision = Some(rev);
+                                self.liberar = false;
+                            } else {
+                                self.estado = "No hay archivos para copiar.".into();
+                            }
                         }
                     }
                     return;
@@ -14921,9 +15088,9 @@ capitulos={}
                         .selected_text(egui::RichText::new(etiqueta).size(11.0))
                         .show_ui(ui, |ui| {
                             for (k, t) in [
-                                ("actual", "Actual (Catalogo / Título)"),
-                                ("categoria", "Por categoría (Catalogo / Categoría / Título)"),
-                                ("fecha", "Por fecha (Catalogo / Fecha / Título)"),
+                                ("categoria", "Por categoría (CATÁLOGO PREMIUM / Categoría / Título)"),
+                                ("actual", "Plano (CATÁLOGO PREMIUM / Título)"),
+                                ("fecha", "Por fecha (CATÁLOGO PREMIUM / Fecha / Título)"),
                             ] {
                                 if ui
                                     .selectable_value(&mut self.copia_estructura, k.to_string(), t)
@@ -14958,7 +15125,7 @@ capitulos={}
                 egui::ScrollArea::vertical()
                     .id_salt("usb_lista_destinos")
                     .max_height(200.0)
-                    .auto_shrink([false, true])
+                    .auto_shrink([true, true])
                     .show(ui, |ui| {
                         for d in &unidades {
                             if d.total == 0
@@ -14982,10 +15149,18 @@ capitulos={}
                             let oc = en_lista_raiz(&self.unidades_ocultas, &d.raiz);
                             let ra = en_lista_raiz(&self.unidades_rapidas, &d.raiz);
                             ui.horizontal(|ui| {
-                                let ancho_btn = (ui.available_width() - 76.0).max(120.0);
-                                if boton_base(
+                                // Reserva espacio para los botones Ojo y Rápido (los emojis
+                                // miden más de 28 px); así la fila no ensancha la ventana.
+                                let ancho_btn = (ancho_ref - 120.0).max(120.0);
+                                let etiqueta_btn = truncar_a_ancho(
                                     ui,
                                     &etiqueta,
+                                    10.0,
+                                    (ancho_btn - 16.0).max(60.0),
+                                );
+                                if boton_base(
+                                    ui,
+                                    &etiqueta_btn,
                                     BtnClase::Secundario,
                                     ancho_btn,
                                     28.0,
@@ -15058,10 +15233,16 @@ capitulos={}
                                         fmt_bytes(ru.libre),
                                         fmt_bytes(ru.total)
                                     );
-                                    let ancho_btn = ui.available_width();
-                                    if boton_base(
+                                    let ancho_btn = (ancho_ref - 12.0).max(120.0);
+                                    let etiqueta_btn = truncar_a_ancho(
                                         ui,
                                         &etiqueta,
+                                        10.0,
+                                        (ancho_btn - 16.0).max(60.0),
+                                    );
+                                    if boton_base(
+                                        ui,
+                                        &etiqueta_btn,
                                         BtnClase::Secundario,
                                         ancho_btn,
                                         28.0,
@@ -15086,14 +15267,15 @@ capitulos={}
                         };
                         let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
                         let importe = (importe - dsc).max(0.0);
-                        empezar_copia_red(
-                            self,
-                            &pedido,
-                            pv,
-                            ru,
-                            if self.copia_conocido { "conocido" } else { "red" },
-                            importe,
-                        );
+                        let tipo = if self.copia_conocido { "conocido" } else { "red" };
+                        if let Some(rev) =
+                            preparar_revision_red(self, &pedido, pv, ru, tipo, importe)
+                        {
+                            self.copia = None;
+                            self.copia_revision = Some(rev);
+                        } else {
+                            self.estado = "No hay archivos para copiar.".into();
+                        }
                     } else {
                         self.estado = format!(
                             "La unidad en {} no tiene espacio: {} libres y se necesitan {}.",
@@ -15112,7 +15294,15 @@ capitulos={}
                         };
                         let dsc = self.descuento.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0);
                         let importe = (importe - dsc).max(0.0);
-                        empezar_copia(self, &pedido, destino, if self.copia_conocido { "conocido" } else { "copia" }, importe);
+                        let tipo = if self.copia_conocido { "conocido" } else { "copia" };
+                        if let Some(rev) =
+                            preparar_revision_local(self, &pedido, destino, tipo, importe)
+                        {
+                            self.copia = None;
+                            self.copia_revision = Some(rev);
+                        } else {
+                            self.estado = "No hay archivos para copiar.".into();
+                        }
                     } else {
                         self.usb_destino = Some(destino.clone());
                         self.usb_entradas = leer_entradas(&destino);
@@ -15121,6 +15311,64 @@ capitulos={}
                     }
                 }
             });
+        if let Some(resp) = resp_ventana {
+            let rect = resp.response.rect;
+            // El rect de la ventana incluye el margen del marco (14 px por lado).
+            let w = rect.width() - 28.0;
+            if w > 0.0 && (w - self.usb_win_w).abs() > 6.0 {
+                self.usb_win_w = w;
+                if let Some(db) = &self.db {
+                    let _ = db.set_config("usb_win_w", &format!("{:.0}", w));
+                }
+            }
+        }
+        if let Some(i) = quitar_revision {
+            if let Some(rev) = self.copia_revision.as_mut() {
+                if let Some(it) = rev.plan.get_mut(i) {
+                    if it.estado == 0 {
+                        it.estado = 3;
+                    }
+                }
+            }
+        }
+        if cancelar_revision {
+            self.copia_revision = None;
+        }
+        if iniciar_revision {
+            if let Some(rev) = self.copia_revision.take() {
+                let importe = importe_revision(&rev);
+                let tipo: &'static str = match rev.tipo.as_str() {
+                    "conocido" => "conocido",
+                    "red" => "red",
+                    _ => "copia",
+                };
+                if let Some((peer, unidad)) = rev.red.clone() {
+                    self.copia = None;
+                    empezar_copia_red_plan(
+                        self,
+                        &rev.pedido,
+                        peer,
+                        unidad,
+                        tipo,
+                        importe,
+                        rev.plan.clone(),
+                    );
+                } else {
+                    self.copia = None;
+                    empezar_copia_plan(
+                        self,
+                        &rev.pedido,
+                        rev.destino.clone(),
+                        tipo,
+                        importe,
+                        rev.plan.clone(),
+                    );
+                }
+                if rev.red.is_none() {
+                    self.usb_destino = Some(rev.destino.clone());
+                }
+            }
+        }
         if let Some((raiz, activo)) = ocultar_destino {
             set_en_lista(&mut self.unidades_ocultas, &raiz, activo);
             guardar_lista_cfg(&self.db, "unidades_ocultas", &self.unidades_ocultas);
@@ -15142,6 +15390,7 @@ capitulos={}
         self.mostrar_usb = abierta;
         if !abierta {
             self.usb_colocado = false;
+            self.copia_revision = None;
         }
         if buscar_tel && self.telefono_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -18170,8 +18419,8 @@ fn tarjeta_unidad_red_ui(
 fn dir_remoto_base(raiz: &str, estructura: &str, categoria: &str, fecha: &str) -> String {
     match estructura {
         "categoria" => {
-            let c = limpiar_nombre(categoria.trim());
-            if c.is_empty() {
+            let c = carpeta_categoria(categoria);
+            if c.trim().is_empty() {
                 raiz.to_string()
             } else {
                 format!("{}/{}", raiz, c)
@@ -18236,6 +18485,28 @@ fn empezar_copia_red(
     tipo: &'static str,
     importe: f64,
 ) {
+    let raiz_remota = format!(
+        "{}/{}",
+        unidad.raiz.trim_end_matches(['\\', '/']).replace('\\', "/"),
+        RAIZ_CATALOGO
+    );
+    let plan = plan_red_desde_pedido(app, pedido, &raiz_remota);
+    if plan.is_empty() {
+        app.estado = "No hay archivos para copiar.".into();
+        return;
+    }
+    empezar_copia_red_plan(app, pedido, peer, unidad, tipo, importe, plan);
+}
+
+fn empezar_copia_red_plan(
+    app: &mut App,
+    pedido: &Pedido,
+    peer: red::PeerVista,
+    unidad: red::UnidadRed,
+    tipo: &'static str,
+    importe: f64,
+    plan: Vec<CopiaItemPlan>,
+) {
     if let Some(c) = &app.copia {
         if let Ok(e) = c.lock() {
             if e.activo && !e.terminado {
@@ -18243,18 +18514,7 @@ fn empezar_copia_red(
             }
         }
     }
-    let total: u64 = pedido
-        .items
-        .iter()
-        .map(|i| {
-            let p = Path::new(&i.ruta);
-            if p.is_file() {
-                std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-            } else {
-                tam_dir(p)
-            }
-        })
-        .sum();
+    let total: u64 = plan.iter().filter(|p| p.estado == 0).map(|p| p.tam).sum();
     let estado = Arc::new(Mutex::new(CopiaEstado {
         activo: true,
         hechos: 0,
@@ -18269,7 +18529,7 @@ fn empezar_copia_red(
         importe,
         pendientes: Vec::new(),
         copiados: Vec::new(),
-        plan: Vec::new(),
+        plan,
         actual: String::new(),
         saltar: false,
     }));
@@ -18277,8 +18537,9 @@ fn empezar_copia_red(
     let conocido = tipo == "conocido";
     let nombre_pc = peer.nombre.clone();
     let raiz_remota = format!(
-        "{}/Catalogo",
-        unidad.raiz.trim_end_matches(['\\', '/']).replace('\\', "/")
+        "{}/{}",
+        unidad.raiz.trim_end_matches(['\\', '/']).replace('\\', "/"),
+        RAIZ_CATALOGO
     );
     let etiqueta_u = if unidad.etiqueta.trim().is_empty() {
         unidad.raiz.trim_end_matches(['\\', '/']).to_string()
@@ -18291,23 +18552,8 @@ fn empezar_copia_red(
         nombre_pc,
         unidad.raiz.trim_end_matches(['\\', '/'])
     );
-    let items: Vec<(PedidoItem, String)> = pedido
-        .items
-        .iter()
-        .map(|i| {
-            let cat = app
-                .items
-                .iter()
-                .find(|m| m.id == i.media_id)
-                .map(|m| m.categoria.clone())
-                .unwrap_or_default();
-            (i.clone(), cat)
-        })
-        .collect();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
-    let estructura = app.copia_estructura.clone();
-    let solo_archivos = app.copia_solo_archivos;
     let negocio_factura = app.negocio.clone();
     let pago_tarjeta_factura = app.pago_tarjeta.clone();
     let pago_confirmacion_factura = app.pago_confirmacion.clone();
@@ -18326,68 +18572,57 @@ fn empezar_copia_red(
         })
         .collect();
     std::thread::spawn(move || {
-        let fecha_hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
-        'items: for (it, categoria_item) in items {
-            {
-                if estado_hilo.lock().map(|s| s.cancelado).unwrap_or(true) {
-                    break 'items;
-                }
-            }
-            let dir_base = dir_remoto_base(
-                &raiz_remota,
-                estructura.as_str(),
-                &categoria_item,
-                &fecha_hoy,
-            );
-            let origen = normalizar_ruta(&it.ruta);
-            let fuente = Path::new(&origen);
-            if fuente.is_file() {
-                let nombre = fuente
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| limpiar_nombre(&it.titulo));
-                let grupo = fuente
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let base = if grupo.trim().is_empty() {
-                    dir_base.clone()
-                } else {
-                    format!("{}/{}", dir_base, limpiar_nombre(grupo.trim()))
+        let n = estado_hilo.lock().map(|s| s.plan.len()).unwrap_or(0);
+        'cola: for idx in 0..n {
+            let (origen, remoto) = {
+                let mut s = match estado_hilo.lock() {
+                    Ok(s) => s,
+                    Err(_) => return,
                 };
-                let remoto = format!("{}/{}", base, limpiar_nombre(&nombre));
-                match red::subir_archivo(
-                    &peer.ip,
-                    peer.puerto,
-                    &peer.clave,
-                    &remoto,
-                    fuente,
-                    Some(&estado_hilo),
-                ) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        if e == "cancelado" {
-                            break 'items;
-                        }
-                        if let Ok(mut s) = estado_hilo.lock() {
-                            s.errores += 1;
+                if s.cancelado {
+                    break 'cola;
+                }
+                let omitido = s.plan.get(idx).map(|p| p.estado != 0).unwrap_or(true);
+                if omitido {
+                    continue;
+                }
+                if let Some(p) = s.plan.get_mut(idx) {
+                    p.estado = 1;
+                    s.actual = p.nombre.clone();
+                }
+                let p = &s.plan[idx];
+                (p.origen.clone(), p.destino.to_string_lossy().replace('\\', "/"))
+            };
+            match red::subir_archivo(
+                &peer.ip,
+                peer.puerto,
+                &peer.clave,
+                &remoto,
+                &origen,
+                Some(&estado_hilo),
+            ) {
+                Ok(_) => {
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        if let Some(p) = s.plan.get_mut(idx) {
+                            p.estado = 2;
                         }
                     }
                 }
-            } else if solo_archivos {
-                if subir_dir_red(&peer, fuente, &dir_base, &estado_hilo) {
-                    break 'items;
-                }
-            } else {
-                let dest = format!("{}/{}", dir_base, limpiar_nombre(&it.titulo));
-                if subir_dir_red(&peer, fuente, &dest, &estado_hilo) {
-                    break 'items;
+                Err(e) => {
+                    if e == "cancelado" {
+                        break 'cola;
+                    }
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        if let Some(p) = s.plan.get_mut(idx) {
+                            p.estado = 4;
+                        }
+                        s.errores += 1;
+                    }
                 }
             }
         }
-        let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock()
-        {
+        let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock() {
+            s.actual.clear();
             s.activo = false;
             s.terminado = true;
             s.duracion = s.inicio.elapsed().as_secs_f64();
@@ -18619,6 +18854,231 @@ fn etiqueta_usb(destino: &Path) -> String {
     }
     #[allow(unreachable_code)]
     destino.display().to_string()
+}
+
+/// Resuelve la categoría de cada artículo del pedido (incluye capítulos).
+fn items_pedido_con_categoria(app: &App, pedido: &Pedido) -> Vec<(PedidoItem, String)> {
+    pedido
+        .items
+        .iter()
+        .map(|i| {
+            let mut cat = app
+                .items
+                .iter()
+                .find(|m| m.id == i.media_id)
+                .map(|m| m.categoria.clone())
+                .unwrap_or_default();
+            if cat.trim().is_empty() {
+                if let Some(m) = app
+                    .items
+                    .iter()
+                    .find(|m| m.ruta == i.ruta || m.titulo == i.titulo)
+                {
+                    cat = m.categoria.clone();
+                }
+            }
+            if cat.trim().is_empty() {
+                // Capítulos añadidos desde la ventana de capítulos: están en la
+                // lista de cola con la categoría de la serie/novela.
+                if let Some(m) = app.cola.iter().find(|m| {
+                    m.id == i.media_id || m.ruta == i.ruta || m.titulo == i.titulo
+                }) {
+                    cat = m.categoria.clone();
+                }
+            }
+            (i.clone(), cat)
+        })
+        .collect()
+}
+
+fn dir_base_destino(raiz: &Path, estructura: &str, categoria: &str, fecha: &str) -> PathBuf {
+    match estructura {
+        "categoria" => {
+            let c = carpeta_categoria(categoria);
+            if c.trim().is_empty() {
+                raiz.to_path_buf()
+            } else {
+                raiz.join(c)
+            }
+        }
+        "fecha" => raiz.join(fecha),
+        _ => raiz.to_path_buf(),
+    }
+}
+
+/// Construye la lista de archivos que se copiarían al destino local.
+fn plan_local_desde_pedido(app: &App, pedido: &Pedido, destino: &Path) -> Vec<CopiaItemPlan> {
+    let raiz = destino.join(RAIZ_CATALOGO);
+    let fecha = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut plan: Vec<CopiaItemPlan> = Vec::new();
+    for (it, categoria) in items_pedido_con_categoria(app, pedido) {
+        let origen = PathBuf::from(normalizar_ruta(&it.ruta));
+        let dir_base = dir_base_destino(&raiz, app.copia_estructura.as_str(), &categoria, &fecha);
+        if origen.is_file() {
+            let nombre = origen
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| limpiar_nombre(&it.titulo));
+            let grupo = origen
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let carpeta = if grupo.trim().is_empty() {
+                dir_base
+            } else {
+                dir_base.join(limpiar_nombre(grupo.trim()))
+            };
+            expandir_a_plan(&origen, &carpeta.join(limpiar_nombre(&nombre)), &mut plan);
+        } else if app.copia_solo_archivos {
+            expandir_a_plan(&origen, &dir_base, &mut plan);
+        } else {
+            let destino_item = dir_base.join(limpiar_nombre(&it.titulo));
+            expandir_a_plan(&origen, &destino_item, &mut plan);
+        }
+    }
+    plan
+}
+
+/// Construye la lista de archivos que se subirían a un disco de otra PC.
+fn plan_red_desde_pedido(app: &App, pedido: &Pedido, raiz_remota: &str) -> Vec<CopiaItemPlan> {
+    let fecha = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut plan: Vec<CopiaItemPlan> = Vec::new();
+    for (it, categoria) in items_pedido_con_categoria(app, pedido) {
+        let origen = PathBuf::from(normalizar_ruta(&it.ruta));
+        let dir_base = dir_remoto_base(
+            raiz_remota,
+            app.copia_estructura.as_str(),
+            &categoria,
+            &fecha,
+        );
+        if origen.is_file() {
+            let nombre = origen
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| limpiar_nombre(&it.titulo));
+            let grupo = origen
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let base = if grupo.trim().is_empty() {
+                dir_base
+            } else {
+                format!("{}/{}", dir_base, limpiar_nombre(grupo.trim()))
+            };
+            let remoto = format!("{}/{}", base, limpiar_nombre(&nombre));
+            if let Ok(md) = std::fs::metadata(&origen) {
+                plan.push(CopiaItemPlan {
+                    origen,
+                    destino: PathBuf::from(remoto),
+                    nombre: limpiar_nombre(&nombre),
+                    tam: md.len(),
+                    estado: 0,
+                });
+            }
+        } else if app.copia_solo_archivos {
+            expandir_red_a_plan(&origen, Path::new(&dir_base), &mut plan);
+        } else {
+            let destino_item = format!("{}/{}", dir_base, limpiar_nombre(&it.titulo));
+            expandir_red_a_plan(&origen, Path::new(&destino_item), &mut plan);
+        }
+    }
+    plan
+}
+
+/// Como expandir_a_plan pero guardando rutas remotas (sin crear carpetas locales).
+fn expandir_red_a_plan(origen: &Path, destino: &Path, out: &mut Vec<CopiaItemPlan>) {
+    if origen.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(origen) {
+            for e in rd.flatten() {
+                let nombre = limpiar_nombre(&e.file_name().to_string_lossy());
+                expandir_red_a_plan(&e.path(), &destino.join(nombre), out);
+            }
+        }
+    } else if origen.is_file() {
+        let nombre = origen
+            .file_name()
+            .map(|n| limpiar_nombre(&n.to_string_lossy()))
+            .unwrap_or_default();
+        let tam = std::fs::metadata(origen).map(|m| m.len()).unwrap_or(0);
+        out.push(CopiaItemPlan {
+            origen: origen.to_path_buf(),
+            destino: destino.to_path_buf(),
+            nombre,
+            tam,
+            estado: 0,
+        });
+    }
+}
+
+/// Prepara la revisión antes de copiar a un dispositivo USB/local.
+fn preparar_revision_local(
+    app: &App,
+    pedido: &Pedido,
+    destino: PathBuf,
+    tipo: &'static str,
+    importe: f64,
+) -> Option<RevisionCopia> {
+    let plan = plan_local_desde_pedido(app, pedido, &destino);
+    if plan.is_empty() {
+        return None;
+    }
+    let total_base: u64 = plan.iter().map(|p| p.tam).sum();
+    Some(RevisionCopia {
+        pedido: pedido.clone(),
+        destino,
+        tipo: tipo.to_string(),
+        importe_base: importe,
+        total_base,
+        plan,
+        red: None,
+    })
+}
+
+/// Prepara la revisión antes de copiar por la red a otra PC.
+fn preparar_revision_red(
+    app: &App,
+    pedido: &Pedido,
+    peer: red::PeerVista,
+    unidad: red::UnidadRed,
+    tipo: &'static str,
+    importe: f64,
+) -> Option<RevisionCopia> {
+    let raiz_remota = format!(
+        "{}/{}",
+        unidad.raiz.trim_end_matches(['\\', '/']).replace('\\', "/"),
+        RAIZ_CATALOGO
+    );
+    let plan = plan_red_desde_pedido(app, pedido, &raiz_remota);
+    if plan.is_empty() {
+        return None;
+    }
+    let total_base: u64 = plan.iter().map(|p| p.tam).sum();
+    Some(RevisionCopia {
+        pedido: pedido.clone(),
+        destino: PathBuf::from(raiz_remota),
+        tipo: tipo.to_string(),
+        importe_base: importe,
+        total_base,
+        plan,
+        red: Some((peer, unidad)),
+    })
+}
+
+/// Importe proporcional a los archivos que quedan en la revisión.
+fn importe_revision(rev: &RevisionCopia) -> f64 {
+    let restante: u64 = rev
+        .plan
+        .iter()
+        .filter(|p| p.estado == 0)
+        .map(|p| p.tam)
+        .sum();
+    if rev.total_base == 0 {
+        rev.importe_base
+    } else {
+        rev.importe_base * (restante as f64 / rev.total_base as f64)
+    }
 }
 
 fn expandir_a_plan(origen: &Path, destino: &Path, out: &mut Vec<CopiaItemPlan>) {
@@ -18946,6 +19406,22 @@ fn empezar_copia(
     tipo: &'static str,
     importe: f64,
 ) {
+    let plan = plan_local_desde_pedido(app, pedido, &destino);
+    if plan.is_empty() {
+        app.estado = "No hay archivos para copiar.".into();
+        return;
+    }
+    empezar_copia_plan(app, pedido, destino, tipo, importe, plan);
+}
+
+fn empezar_copia_plan(
+    app: &mut App,
+    pedido: &Pedido,
+    destino: PathBuf,
+    tipo: &'static str,
+    importe: f64,
+    plan: Vec<CopiaItemPlan>,
+) {
     if let Some(c) = &app.copia {
         let e = c.lock().unwrap();
         if e.activo && !e.terminado {
@@ -18962,18 +19438,7 @@ fn empezar_copia(
         avisos::enviar(msg.clone(), msg);
         return;
     }
-    let total: u64 = pedido
-        .items
-        .iter()
-        .map(|i| {
-            let p = Path::new(&i.ruta);
-            if p.is_file() {
-                std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-            } else {
-                tam_dir(p)
-            }
-        })
-        .sum();
+    let total: u64 = plan.iter().filter(|p| p.estado == 0).map(|p| p.tam).sum();
     let estado = Arc::new(Mutex::new(CopiaEstado {
         activo: true,
         hechos: 0,
@@ -18988,7 +19453,7 @@ fn empezar_copia(
         importe,
         pendientes: Vec::new(),
         copiados: Vec::new(),
-        plan: Vec::new(),
+        plan,
         actual: String::new(),
         saltar: false,
     }));
@@ -18999,23 +19464,8 @@ fn empezar_copia(
         .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
     let conocido = tipo == "conocido" || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
     let aviso_puerto = app.aviso_modo == "puerto";
-    let items: Vec<(PedidoItem, String)> = pedido
-        .items
-        .iter()
-        .map(|i| {
-            let cat = app
-                .items
-                .iter()
-                .find(|m| m.id == i.media_id)
-                .map(|m| m.categoria.clone())
-                .unwrap_or_default();
-            (i.clone(), cat)
-        })
-        .collect();
     let articulos = pedido.items.len();
     let pedido_id = pedido.id;
-    let estructura = app.copia_estructura.clone();
-    let solo_archivos = app.copia_solo_archivos;
     let negocio_factura = app.negocio.clone();
     let pago_tarjeta_factura = app.pago_tarjeta.clone();
     let pago_confirmacion_factura = app.pago_confirmacion.clone();
@@ -19038,59 +19488,65 @@ fn empezar_copia(
         if rapida {
             subir_prioridad_hilo();
         }
-        let raiz = destino.join("Catalogo");
+        let raiz = destino.join(RAIZ_CATALOGO);
         let _ = std::fs::create_dir_all(&raiz);
-        let fecha_hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
-        for (it, categoria_item) in items {
-            let dir_base = match estructura.as_str() {
-                "categoria" => {
-                    let c = limpiar_nombre(categoria_item.trim());
-                    if c.is_empty() {
-                        raiz.clone()
-                    } else {
-                        raiz.join(c)
-                    }
-                }
-                "fecha" => raiz.join(&fecha_hoy),
-                _ => raiz.clone(),
-            };
-            let _ = std::fs::create_dir_all(&dir_base);
-            let origen = normalizar_ruta(&it.ruta);
-            let fuente = Path::new(&origen);
-            if fuente.is_file() {
-                let nombre = fuente
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| limpiar_nombre(&it.titulo));
-                let grupo = fuente
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let carpeta = if grupo.trim().is_empty() {
-                    dir_base.clone()
-                } else {
-                    dir_base.join(limpiar_nombre(grupo.trim()))
+        let n = estado_hilo.lock().map(|s| s.plan.len()).unwrap_or(0);
+        'cola: for idx in 0..n {
+            let (origen, destino_item) = {
+                let mut s = match estado_hilo.lock() {
+                    Ok(s) => s,
+                    Err(_) => return,
                 };
-                let _ = std::fs::create_dir_all(&carpeta);
-                let destino_item = carpeta.join(limpiar_nombre(&nombre));
-                if let Err(e) = copiar_archivo(fuente, &destino_item, &estado_hilo) {
-                    if e.kind() == std::io::ErrorKind::Other {
-                        break;
-                    }
+                if s.cancelado {
+                    break 'cola;
+                }
+                let omitido = s.plan.get(idx).map(|p| p.estado != 0).unwrap_or(true);
+                if omitido {
+                    continue;
+                }
+                if let Some(p) = s.plan.get_mut(idx) {
+                    p.estado = 1;
+                    s.actual = p.nombre.clone();
+                    s.saltar = false;
+                }
+                let p = &s.plan[idx];
+                (p.origen.clone(), p.destino.clone())
+            };
+            if let Some(padre) = destino_item.parent() {
+                let _ = std::fs::create_dir_all(padre);
+            }
+            match copiar_archivo(&origen, &destino_item, &estado_hilo) {
+                Ok(_) => {
                     if let Ok(mut s) = estado_hilo.lock() {
-                        s.errores += 1;
-                        if s.pendientes.len() < 800 {
-                            let tam = std::fs::metadata(fuente).map(|m| m.len()).unwrap_or(0);
-                            s.pendientes.push((fuente.to_path_buf(), destino_item.clone(), tam));
+                        if let Some(p) = s.plan.get_mut(idx) {
+                            p.estado = 2;
                         }
                     }
                 }
-            } else if solo_archivos {
-                copiar_dir(fuente, &dir_base, &estado_hilo);
-            } else {
-                let destino_item = dir_base.join(limpiar_nombre(&it.titulo));
-                copiar_dir(fuente, &destino_item, &estado_hilo);
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        if let Some(p) = s.plan.get_mut(idx) {
+                            p.estado = 3;
+                            let tam = p.tam;
+                            s.total = s.total.saturating_sub(tam);
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Other => {
+                    break 'cola;
+                }
+                Err(_) => {
+                    if let Ok(mut s) = estado_hilo.lock() {
+                        if let Some(p) = s.plan.get_mut(idx) {
+                            p.estado = 4;
+                        }
+                        s.errores += 1;
+                        if s.pendientes.len() < 800 {
+                            let tam = std::fs::metadata(&origen).map(|m| m.len()).unwrap_or(0);
+                            s.pendientes.push((origen.clone(), destino_item.clone(), tam));
+                        }
+                    }
+                }
             }
         }
         let usb = etiqueta_usb(&destino);
@@ -19101,6 +19557,7 @@ fn empezar_copia(
             usb.clone()
         };
         let (hechos_final, cancelado_final, errores_final) = if let Ok(mut s) = estado_hilo.lock() {
+            s.actual.clear();
             s.activo = false;
             s.terminado = true;
             s.duracion = s.inicio.elapsed().as_secs_f64();
@@ -19110,7 +19567,11 @@ fn empezar_copia(
             s.mensaje = if s.cancelado {
                 "Copia cancelada.".to_string()
             } else if s.errores > 0 {
-                format!("Copia terminada con {} error(es) en {}", s.errores, raiz.display())
+                format!(
+                    "Copia terminada con {} error(es) en {}",
+                    s.errores,
+                    raiz.display()
+                )
             } else {
                 format!("Copia terminada en {}", raiz.display())
             };
@@ -19172,7 +19633,10 @@ fn empezar_copia(
                 );
                 if !conocido {
                     let texto = if errores_final > 0 {
-                        format!("Copia terminada con {} error(es) en {}", errores_final, aviso_destino)
+                        format!(
+                            "Copia terminada con {} error(es) en {}",
+                            errores_final, aviso_destino
+                        )
                     } else {
                         format!("Copia terminada en {}", aviso_destino)
                     };
@@ -20616,6 +21080,56 @@ fn deshacer_lote_rename(lote: &[(String, String)]) -> usize {
         }
     }
     n
+}
+
+/// Carpeta raiz que se crea en el dispositivo al copiar el catalogo.
+pub(crate) const RAIZ_CATALOGO: &str = "CATÁLOGO PREMIUM";
+
+/// Nombre legible de la carpeta de categoria dentro de RAIZ_CATALOGO.
+fn carpeta_categoria(cat: &str) -> String {
+    let c = cat.trim();
+    if c.is_empty() {
+        return "Otros".to_string();
+    }
+    match c.to_lowercase().as_str() {
+        "pelicula" | "peliculas" | "películas" => "Películas".to_string(),
+        "serie" | "series" => "Series".to_string(),
+        "novela" | "novelas" => "Novelas".to_string(),
+        "anime" => "Anime".to_string(),
+        "animado" | "animados" => "Animados".to_string(),
+        "show" | "shows" => "Shows".to_string(),
+        "reality show" | "reality" => "Reality Show".to_string(),
+        "documental" | "documentales" => "Documentales".to_string(),
+        "infantil" => "Infantil".to_string(),
+        "musica" | "música" => "Música".to_string(),
+        _ => limpiar_nombre(c),
+    }
+}
+
+/// Recorta un texto con puntos suspensivos para que quepa en un ancho dado.
+fn truncar_a_ancho(ui: &egui::Ui, texto: &str, tam: f32, ancho: f32) -> String {
+    let medir = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                t.to_string(),
+                egui::FontId::proportional(tam),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    };
+    if ancho <= 20.0 || medir(texto) <= ancho {
+        return texto.to_string();
+    }
+    let mut s = texto.to_string();
+    while s.chars().count() > 1 {
+        s.pop();
+        let prueba = format!("{}…", s.trim_end());
+        if medir(&prueba) <= ancho {
+            return prueba;
+        }
+    }
+    "…".to_string()
 }
 
 fn limpiar_nombre(s: &str) -> String {
