@@ -454,7 +454,19 @@ pub fn descargar_candidata(url: &str, indice: usize) -> Option<String> {
     };
     let dir = std::env::temp_dir().join("CatalogoPortadasCand");
     std::fs::create_dir_all(&dir).ok()?;
-    let ruta = dir.join(format!("cand_{}_{}.{}", std::process::id(), indice, ext));
+    // Nombre único por búsqueda: si se reutilizara el mismo archivo, la caché de
+    // imágenes de egui seguiría mostrando las portadas de la búsqueda anterior.
+    let sello = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let ruta = dir.join(format!(
+        "cand_{}_{}_{}.{}",
+        std::process::id(),
+        sello,
+        indice,
+        ext
+    ));
     std::fs::write(&ruta, &bytes).ok()?;
     Some(ruta.display().to_string())
 }
@@ -1162,9 +1174,20 @@ fn quitar_corchetes(s: &str) -> String {
 fn limpiar_titulo(t: &str) -> String {
     let mut s = quitar_corchetes(&t.replace('_', " "));
     s = s.trim().to_string();
+    // Si todo el título va entre paréntesis ("(Fast X)") se usa lo de dentro.
+    if s.starts_with('(') {
+        if let Some(fin) = s.rfind(')') {
+            if s[fin + 1..].trim().is_empty() && fin > 1 {
+                s = s[1..fin].trim().to_string();
+            }
+        }
+    }
     if let Some(p) = s.find('(') {
         if s[p..].contains(')') {
-            s = s[..p].trim().to_string();
+            let recorte = s[..p].trim().to_string();
+            if !recorte.is_empty() {
+                s = recorte;
+            }
         }
     }
     let basura = [
