@@ -59,7 +59,12 @@ pub fn iniciar(db_path: String, carpeta: PathBuf, tx: Sender<Cambio>) -> Sender<
                     continue;
                 }
                 trabajo = true;
-                match buscar(&it, &carpeta, !imagen_ok, &tmdb_key) {
+                // Un fallo inesperado en un título no debe cerrar la aplicación.
+                let res_buscar = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    buscar(&it, &carpeta, !imagen_ok, &tmdb_key)
+                }))
+                .unwrap_or(None);
+                match res_buscar {
                     Some((sinopsis, elenco, imagen)) if !sinopsis.is_empty() || !elenco.is_empty() || imagen.is_some() => {
                         let sin = if sinopsis.is_empty() { it.sinopsis.clone() } else { sinopsis };
                         let ele = if elenco.is_empty() { it.elenco.clone() } else { elenco };
@@ -560,11 +565,11 @@ fn ddg_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
         q
     ))?;
     let i = html.find("vqd=")?;
-    let resto = &html[i + 4..];
+    let resto = corte_seguro(&html, i + 4, html.len());
     let fin = resto
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .unwrap_or(resto.len());
-    let vqd = resto[..fin].trim();
+    let vqd = corte_seguro(resto, 0, fin).trim();
     if vqd.is_empty() || vqd.len() > 200 {
         return None;
     }
@@ -643,15 +648,22 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
         .map(|w| w.to_string())
         .collect();
     let mut desde = 0usize;
-    while let Some(rel) = html[desde..].find("murl") {
+    while desde < html.len() {
+        if !html.is_char_boundary(desde) {
+            desde += 1;
+            continue;
+        }
+        let Some(rel) = html[desde..].find("murl") else {
+            break;
+        };
         let i = desde + rel;
-        let resto = &html[i..];
+        let resto = corte_seguro(&html, i, html.len());
         if let Some(p) = resto.find("http") {
-            let sub = &resto[p..];
+            let sub = corte_seguro(resto, p, resto.len());
             let fin = sub
                 .find(|c: char| c == '&' || c == '"' || c == '\\' || c == ' ')
                 .unwrap_or(sub.len());
-            let u = asegurar_https(&sub[..fin]);
+            let u = asegurar_https(corte_seguro(sub, 0, fin));
             if url_http(&u)
                 && (u.contains(".jpg")
                     || u.contains(".jpeg")
@@ -660,7 +672,7 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
             {
                 let ini = i.saturating_sub(500);
                 let fin_c = (i + 700).min(html.len());
-                let chunk = html[ini..fin_c].to_lowercase();
+                let chunk = corte_seguro(&html, ini, fin_c).to_lowercase();
                 let clave = chunk.contains("poster")
                     || chunk.contains("póster")
                     || chunk.contains("pelicula")
@@ -1117,6 +1129,23 @@ fn wikipedia(
         }
     }
     None
+}
+
+/// Recorta una cadena por índices de bytes sin partir nunca un carácter
+/// UTF-8 (los índices salen de buscar texto en HTML con acentos).
+fn corte_seguro(s: &str, ini: usize, fin: usize) -> &str {
+    let mut a = ini.min(s.len());
+    while a < s.len() && !s.is_char_boundary(a) {
+        a += 1;
+    }
+    let mut b = fin.min(s.len());
+    while b > a && !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    if b <= a || a >= s.len() {
+        return "";
+    }
+    &s[a..b]
 }
 
 /// Título sin el paréntesis aclaratorio, normalizado ("La viuda negra (telenovela)" -> "la viuda negra").
