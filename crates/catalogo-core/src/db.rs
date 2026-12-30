@@ -917,6 +917,16 @@ impl Db {
         Ok(n)
     }
 
+    /// Asigna un género a todos los títulos cuya ruta empieza por el prefijo
+    /// (p. ej. una subcarpeta de género dentro de una carpeta de películas).
+    pub fn set_genero_prefijo(&self, prefijo: &str, genero: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE media SET genero = ?1 WHERE substr(ruta, 1, length(?2)) = ?2",
+            params![genero, prefijo],
+        )?;
+        Ok(n)
+    }
+
     /// Borra una carpeta raíz (sin tocar los archivos del disco).
     pub fn borrar_raiz(&self, id: i64) -> Result<()> {
         self.conn

@@ -139,10 +139,11 @@ fn buscar(
     let mut sinopsis = String::new();
     let mut elenco = String::new();
     let mut portada: Option<String> = None;
+    let temporada = it.temporada.or_else(|| detectar_temporada_titulo(&it.titulo));
 
     // 1) TMDB (películas y series; la mejor portada y reseña en español).
     if !tmdb_key.trim().is_empty() {
-        if let Some(t) = tmdb(tmdb_key.trim(), &titulo, it.anio, es_pelicula) {
+        if let Some(t) = tmdb(tmdb_key.trim(), &titulo, it.anio, es_pelicula, temporada) {
             if !t.0.is_empty() {
                 sinopsis = t.0;
             }
@@ -326,6 +327,7 @@ pub fn candidatos_tmdb(
     titulo: &str,
     anio: Option<i32>,
     es_pelicula: bool,
+    temporada: Option<i32>,
 ) -> Vec<String> {
     let key = key.trim();
     if key.is_empty() {
@@ -375,28 +377,73 @@ pub fn candidatos_tmdb(
                 }
             }
         }
+        if !es_pelicula {
+            if let (Some(t), Some(id)) = (temporada, r["id"].as_i64()) {
+                if t > 0 && id > 0 {
+                    let surl = format!(
+                        "https://api.themoviedb.org/3/tv/{}/season/{}?api_key={}&language=es-ES",
+                        id,
+                        t,
+                        enc(key)
+                    );
+                    if let Some(stxt) = leer(&surl) {
+                        if let Ok(sv) = serde_json::from_str::<Value>(&stxt) {
+                            if let Some(p) = sv["poster_path"].as_str() {
+                                let u = format!("https://image.tmdb.org/t/p/w780{}", p);
+                                if !out.iter().any(|x| x == &u) {
+                                    out.push(u);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Some(p) = r["poster_path"].as_str() {
             let u = format!("https://image.tmdb.org/t/p/w780{}", p);
             if !out.iter().any(|x| x == &u) {
                 out.push(u);
             }
         }
-        if out.len() >= 6 {
+        if out.len() >= 8 {
             break;
         }
     }
     out
 }
 
-/// Lista combinada para el diálogo "Cambiar portada": TMDB primero, luego
-/// IMDb/Bing. `es_pelicula` decide si se busca como película o como serie.
+/// Detecta "Temporada 3", "Season 3", "T3" en el título de una carpeta.
+pub fn detectar_temporada_titulo(texto: &str) -> Option<i32> {
+    let low = texto.to_lowercase();
+    for clave in ["temporada", "season"] {
+        if let Some(pos) = low.find(clave) {
+            let resto = &low[pos + clave.len()..];
+            let dig: String = resto
+                .trim_start_matches([' ', '.', '_', '-', ':'])
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = dig.parse::<i32>() {
+                if n > 0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Lista combinada para el diálogo "Cambiar portada": TMDB primero (con póster
+/// de la temporada si es una serie), luego IMDb/Bing. `es_pelicula` decide si
+/// se busca como película o como serie.
 pub fn candidatos_portada_busqueda(
     titulo: &str,
     anio: Option<i32>,
     es_pelicula: bool,
     tmdb_key: &str,
+    temporada: Option<i32>,
 ) -> Vec<String> {
-    let mut out = candidatos_tmdb(tmdb_key, titulo, anio, es_pelicula);
+    let mut out = candidatos_tmdb(tmdb_key, titulo, anio, es_pelicula, temporada);
     for u in candidatos_portada(titulo, anio) {
         if !out.iter().any(|x| x == &u) {
             out.push(u);
@@ -542,7 +589,10 @@ fn ddg_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
         let tit_n = normalizar(tit);
         let menciona = !base_norm.is_empty() && tit_n.contains(&base_norm);
         let menciona_corto = !corto.is_empty() && tit_n.contains(corto);
-        if !menciona && !menciona_corto {
+        // Si el título tiene varias palabras, exigimos el título completo:
+        // una palabra suelta trae fotos que no son el cartel.
+        let palabras_titulo: Vec<&str> = base_norm.split_whitespace().filter(|w| w.len() >= 3).collect();
+        if !menciona && !(menciona_corto && palabras_titulo.len() <= 1) {
             continue;
         }
         let mut pts = 0;
@@ -619,7 +669,14 @@ fn bing_portada(titulo: &str, anio: Option<i32>) -> Option<String> {
                     || chunk.contains("caratula")
                     || chunk.contains("carátula")
                     || chunk.contains("portada");
-                let nombre_ok = palabras.is_empty() || palabras.iter().any(|w| chunk.contains(w.as_str()));
+                let nombre_ok = if palabras.is_empty() {
+                    true
+                } else if palabras.len() == 1 {
+                    chunk.contains(palabras[0].as_str())
+                } else {
+                    chunk.contains(&palabras.join(" "))
+                        || palabras.iter().filter(|w| chunk.contains(w.as_str())).count() >= 2
+                };
                 if clave && nombre_ok {
                     return Some(u);
                 }
@@ -641,7 +698,13 @@ pub fn descargar_solo_portada(it: &MediaItem, tmdb_key: &str, carpeta: &Path) ->
 
 /// TMDB: busca película o serie por título, valida título/año y devuelve
 /// (sinopsis, URL de portada).
-fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option<(String, Option<String>)> {
+fn tmdb(
+    key: &str,
+    titulo: &str,
+    anio: Option<i32>,
+    es_pelicula: bool,
+    temporada: Option<i32>,
+) -> Option<(String, Option<String>)> {
     let (tipo, campo_titulo, campo_original, campo_fecha) = if es_pelicula {
         ("movie", "title", "original_title", "release_date")
     } else {
@@ -696,7 +759,7 @@ fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option
         }
         let poster = r["poster_path"]
             .as_str()
-            .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
+            .map(|p| format!("https://image.tmdb.org/t/p/w780{}", p));
         if poster.is_some() {
             pts += 1;
         }
@@ -711,6 +774,26 @@ fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option
         }
     }
     let (_, _, id, mut overview, mut poster) = mejor?;
+    // Serie con temporada concreta: su póster propio (distinto por temporada).
+    if !es_pelicula && id > 0 {
+        if let Some(t) = temporada {
+            if t > 0 {
+                let surl = format!(
+                    "https://api.themoviedb.org/3/tv/{}/season/{}?api_key={}&language=es-ES",
+                    id,
+                    t,
+                    enc(key)
+                );
+                if let Some(stxt) = leer(&surl) {
+                    if let Ok(sv) = serde_json::from_str::<Value>(&stxt) {
+                        if let Some(p) = sv["poster_path"].as_str() {
+                            poster = Some(format!("https://image.tmdb.org/t/p/w780{}", p));
+                        }
+                    }
+                }
+            }
+        }
+    }
     if id > 0 && (overview.is_empty() || poster.is_none()) {
         for idioma in ["es-ES", "en-US"] {
             let durl = format!(
@@ -730,7 +813,7 @@ fn tmdb(key: &str, titulo: &str, anio: Option<i32>, es_pelicula: bool) -> Option
                     if poster.is_none() {
                         poster = d["poster_path"]
                             .as_str()
-                            .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
+                            .map(|p| format!("https://image.tmdb.org/t/p/w780{}", p));
                     }
                     if !overview.is_empty() && poster.is_some() {
                         break;
@@ -850,9 +933,10 @@ fn descargar_portada(
     if bytes.len() < 800 || bytes.len() > 8_000_000 {
         return None;
     }
-    // Debe ser una imagen real y decente; si no, no se guarda nada.
+    // Debe ser una imagen real, decente y con forma de cartel (vertical);
+    // si no, no se guarda nada. Así se evitan fotos sueltas o miniaturas.
     let img = image::load_from_memory(&bytes).ok()?;
-    if img.width() < 100 || img.height() < 100 {
+    if img.width() < 200 || img.height() < 260 || img.height() + 20 < img.width() {
         return None;
     }
     let ext = if bytes.len() > 12 && &bytes[..4] == b"\x89PNG" {
@@ -865,24 +949,50 @@ fn descargar_portada(
     // Primero se guarda dentro de la carpeta del titulo, como una portada
     // mas; si esa carpeta no existe, en la cache portadas_web.
     if let Some((d, base_archivo)) = dir_item.filter(|(d, _)| d.is_dir()) {
-        // Si el titulo es un archivo suelto, la portada lleva su mismo
-        // nombre para que no se mezclen con otros de la misma carpeta.
-        let nombre = match base_archivo {
-            Some(base) if !base.trim().is_empty() => {
-                let limpio: String = base
-                    .chars()
-                    .map(|c| {
-                        if c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
-                            '_'
-                        } else {
-                            c
-                        }
-                    })
-                    .collect();
-                format!("{}.{}", limpio, ext)
-            }
-            _ => format!("portada_catalogo.{}", ext),
+        // La portada lleva el nombre del vídeo o de la carpeta, nunca un
+        // nombre genérico como portada_catalogo.
+        let sanear = |s: &str| -> String {
+            s.chars()
+                .map(|c| {
+                    if c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect()
         };
+        let nombre = match base_archivo {
+            Some(base) if !base.trim().is_empty() => format!("{}.{}", sanear(base.trim()), ext),
+            _ => {
+                let fold = d
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if fold.trim().is_empty() {
+                    format!("{}.{}", id, ext)
+                } else {
+                    format!("{}.{}", sanear(fold.trim()), ext)
+                }
+            }
+        };
+        // Quita nombres genéricos antiguos (portada_catalogo / portada_custom)
+        // para que no compitan con la portada con el nombre real.
+        for viejo in [
+            "portada_catalogo.jpg",
+            "portada_catalogo.jpeg",
+            "portada_catalogo.png",
+            "portada_catalogo.webp",
+            "portada_custom.jpg",
+            "portada_custom.png",
+            "portada_custom.jpeg",
+            "portada_custom.webp",
+        ] {
+            let v = d.join(viejo);
+            if v.is_file() && v != d.join(&nombre) {
+                let _ = std::fs::remove_file(v);
+            }
+        }
         let ruta = d.join(nombre);
         if std::fs::write(&ruta, &bytes).is_ok() {
             return Some(ruta.display().to_string());

@@ -1019,6 +1019,17 @@ struct CopiaEstado {
     actual: String,
     /// Puesta a true por el botón «Siguiente» para saltar el archivo actual.
     saltar: bool,
+    /// Número de copia (para enumerarlas en la ventana).
+    numero: u32,
+    /// Nombre del dispositivo de destino (USB, etc.).
+    dispositivo: String,
+    /// Ruta de destino de la copia.
+    destino: PathBuf,
+    /// Mientras es true el hilo sigue vivo esperando títulos nuevos que añadir.
+    vivo: bool,
+    /// Detalle (título, peso) y número de artículos para la factura.
+    detalle: Vec<(String, i64)>,
+    articulos: usize,
 }
 
 /// Copia preparada para revisar antes de empezar (se pueden quitar archivos).
@@ -1302,6 +1313,7 @@ struct App {
     mostrar_portadas: bool,
     portadas_item: Option<i64>,
     portadas_cands: Vec<String>,
+    portadas_sel: Option<String>,
     portadas_cargando: bool,
     portadas_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     portadas_msg: String,
@@ -1325,6 +1337,8 @@ struct App {
     liberar: bool,
     usb_entradas: Vec<EntradaUsb>,
     copia: Option<Arc<Mutex<CopiaEstado>>>,
+    copias_abiertas: Vec<Arc<Mutex<CopiaEstado>>>,
+    modo_anadir: bool,
     mostrar_categoria: bool,
     categoria_nueva: String,
     finalizada_nueva: bool,
@@ -1333,6 +1347,8 @@ struct App {
     scan_rx: Option<std::sync::mpsc::Receiver<Result<catalogo_core::scan::ScanStats, String>>>,
     scan_ctl: Option<std::sync::Arc<catalogo_core::scan::ScanControl>>,
     zoom: f32,
+    letra_zoom: f32,
+    letra_aplicada: f32,
     rect_barra: Option<egui::Rect>,
     compacto_barra: bool,
     visor: Option<MediaItem>,
@@ -1404,6 +1420,12 @@ struct App {
     duplicados: Vec<String>,
     mostrar_duplicados: bool,
     cat_limpiar: Option<String>,
+    categorias_extra: Vec<String>,
+    mostrar_cats: bool,
+    nueva_cat: String,
+    generos_sub: Vec<(String, String)>,
+    generos_sub_raiz: String,
+    generos_sub_aplicar: Vec<(String, String)>,
     update_info: Option<UpdateInfo>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<UpdateInfo, String>>>,
     update_prog: Option<std::sync::Arc<Mutex<(u64, u64, bool)>>>,
@@ -1522,6 +1544,12 @@ impl App {
             .unwrap_or(Tema::Aurora);
         set_tema_global(tema);
         aplicar_estilo(&cc.egui_ctx, tema);
+        let letra_zoom = db
+            .as_ref()
+            .and_then(|d| d.get_config("letra_zoom").ok().flatten())
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.8, 2.0);
         let abrir_ajustes = std::env::args().any(|a| a == "--ajustes");
         let abrir_equipo = std::env::args().any(|a| a == "--equipo");
         let abrir_estadisticas = std::env::args().any(|a| a == "--estadisticas");
@@ -1731,12 +1759,23 @@ impl App {
                 }
             }
         }
+        let categorias_extra: Vec<String> = db
+            .as_ref()
+            .and_then(|d| d.get_config("categorias_extra").ok().flatten())
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
         let cat_guardada = db
             .as_ref()
             .and_then(|d| d.get_config("cat_filtro").ok().flatten())
             .unwrap_or_else(|| "Todas".into());
         let categoria_filtro = if cat_guardada == "Todas"
             || catalogo_core::parse::CATEGORIAS
+                .iter()
+                .any(|c| misma_categoria(c, &cat_guardada))
+            || categorias_extra
                 .iter()
                 .any(|c| misma_categoria(c, &cat_guardada))
         {
@@ -2044,6 +2083,7 @@ impl App {
             mostrar_portadas: false,
             portadas_item: None,
             portadas_cands: Vec::new(),
+            portadas_sel: None,
             portadas_cargando: false,
             portadas_rx: None,
             portadas_msg: String::new(),
@@ -2067,8 +2107,12 @@ impl App {
             liberar: false,
             usb_entradas: Vec::new(),
             copia: None,
+            copias_abiertas: Vec::new(),
+            modo_anadir: false,
             mostrar_categoria: false,
             zoom: 1.0,
+            letra_zoom,
+            letra_aplicada: 1.0,
             rect_barra: None,
             compacto_barra: false,
             visor: None,
@@ -2164,6 +2208,12 @@ impl App {
             duplicados: Vec::new(),
             mostrar_duplicados: false,
             cat_limpiar: None,
+            categorias_extra,
+            mostrar_cats: false,
+            nueva_cat: String::new(),
+            generos_sub: Vec::new(),
+            generos_sub_raiz: String::new(),
+            generos_sub_aplicar: Vec::new(),
             update_info: None,
             update_rx: Some(upd_rx),
             update_prog: None,
@@ -2285,6 +2335,21 @@ impl App {
         marcar_nuevos: bool,
         finalizada: bool,
     ) {
+        let cat_canon = categoria_canonica(categoria);
+        if !cat_canon.trim().is_empty()
+            && !catalogo_core::parse::CATEGORIAS
+                .iter()
+                .any(|c| misma_categoria(c, &cat_canon))
+            && !self
+                .categorias_extra
+                .iter()
+                .any(|c| misma_categoria(c, &cat_canon))
+        {
+            self.categorias_extra.push(cat_canon);
+            if let Some(db) = &self.db {
+                let _ = db.set_config("categorias_extra", &self.categorias_extra.join("\n"));
+            }
+        }
         let Some(db) = &self.db else { return };
         let ruta_txt = ruta.display().to_string();
         let _ = db.quitar_exclusion(&ruta_txt);
@@ -2601,6 +2666,10 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if (self.letra_zoom - self.letra_aplicada).abs() > 0.005 {
+            ctx.set_zoom_factor(self.letra_zoom);
+            self.letra_aplicada = self.letra_zoom;
+        }
         let rend_t0 = std::time::Instant::now();
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
         let mut caps_listas = Vec::new();
@@ -3334,6 +3403,16 @@ impl eframe::App for App {
                             s.carpetas, s.nuevos, retirados, s.errores, s.avisos.len()
                         )
                     };
+                    if !self.generos_sub_aplicar.is_empty() {
+                        let mapa = std::mem::take(&mut self.generos_sub_aplicar);
+                        if let Some(db) = &self.db {
+                            for (prefijo, gen) in &mapa {
+                                if !gen.trim().is_empty() {
+                                    let _ = db.set_genero_prefijo(prefijo, gen.trim());
+                                }
+                            }
+                        }
+                    }
                     self.recargar();
                     let auto_cambios = aplicar_reglas_auto(&self.ren_reglas);
                     if !auto_cambios.is_empty() {
@@ -4019,19 +4098,20 @@ impl eframe::App for App {
                         Some("Todas".to_string()),
                         false,
                     );
-                    for c in catalogo_core::parse::CATEGORIAS {
+                    let cats_todas = self.todas_categorias();
+                    for c in &cats_todas {
                         let n = *conteo
                             .get(&sin_acentos(c).to_lowercase())
                             .unwrap_or(&0);
                         let texto = if n > 0 {
                             format!("{} ({})", c, n)
                         } else {
-                            (*c).to_string()
+                            c.to_string()
                         };
                         agregar(
                             texto,
                             misma_categoria(&self.categoria_filtro, c),
-                            Some((*c).to_string()),
+                            Some(c.to_string()),
                             false,
                         );
                     }
@@ -4139,6 +4219,15 @@ impl eframe::App for App {
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button("➕ Categorías…")
+                    .on_hover_text("Añadir o quitar categorías propias (p. ej. Novelas Filipinas)")
+                    .clicked()
+                {
+                    self.mostrar_cats = true;
+                }
+            });
             if let Some(cat) = cat_carpeta {
                 self.elegir_carpeta(&cat);
             }
@@ -4256,20 +4345,23 @@ impl eframe::App for App {
                     .clicked()
                     {
                         self.pedido_sel = None;
-                        let activa = self
-                            .copia
-                            .as_ref()
-                            .map(|c| {
-                                let e = c.lock().unwrap();
-                                e.activo && !e.terminado
-                            })
-                            .unwrap_or(false);
-                        if !activa {
-                            self.copia = None;
-                            self.usb_destino = None;
-                            self.liberar = false;
-                        }
+                        self.usb_destino = None;
+                        self.liberar = false;
                         self.mostrar_usb = true;
+                    }
+                    if !self.copias_abiertas.is_empty() {
+                        ui.add_space(6.0);
+                        if boton_sec(
+                            ui,
+                            &format!("➕ Añadir a la copia ({})", self.cola.len()),
+                        )
+                        .on_hover_text(
+                            "Añade los títulos seleccionados a una copia ya hecha o en curso (mismo dispositivo)",
+                        )
+                        .clicked()
+                        {
+                            self.modo_anadir = true;
+                        }
                     }
                 }
             });
@@ -4490,6 +4582,12 @@ impl eframe::App for App {
         }
         if self.mostrar_categoria {
             self.ventana_categoria(ctx);
+        }
+        if self.mostrar_cats {
+            self.ventana_categorias(ctx);
+        }
+        if self.modo_anadir {
+            self.ventana_anadir_copia(ctx);
         }
         if self.cat_limpiar.is_some() {
             self.ventana_confirmar_limpiar(ctx);
@@ -5277,6 +5375,7 @@ impl App {
                         .clicked()
                     {
                         self.portadas_item = Some(item.id);
+                        self.portadas_sel = None;
                         self.portadas_busqueda = enriquecer::titulo_limpio(&item.titulo);
                         self.portadas_es_pelicula = item.categoria.eq_ignore_ascii_case("Peliculas")
                             || item.categoria.eq_ignore_ascii_case("Documentales");
@@ -7806,9 +7905,217 @@ capitulos={}
         }
     }
 
+    /// Categorías oficiales más las creadas por el usuario.
+    fn todas_categorias(&self) -> Vec<String> {
+        let mut v: Vec<String> = catalogo_core::parse::CATEGORIAS
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        for c in &self.categorias_extra {
+            let c = c.trim();
+            if !c.is_empty() && !v.iter().any(|x| misma_categoria(x, c)) {
+                v.push(c.to_string());
+            }
+        }
+        v
+    }
+
+    fn ventana_categorias(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.mostrar_cats;
+        egui::Window::new("Categorías del catálogo")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Añade categorías propias (por ejemplo «Novelas Filipinas»). Aparecerán arriba para elegir la carpeta que quieras con esa categoría. Al conectarse a una PC con el catálogo compartido, los títulos llegan con su categoría.",
+                    )
+                    .size(10.5)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                let mut quitar: Option<String> = None;
+                for c in &self.categorias_extra {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(c.as_str()).strong().color(p.texto));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🗑 Quitar").clicked() {
+                                quitar = Some(c.clone());
+                            }
+                        });
+                    });
+                }
+                if let Some(c) = quitar {
+                    self.categorias_extra.retain(|x| !misma_categoria(x, &c));
+                    if let Some(db) = &self.db {
+                        let _ = db.set_config("categorias_extra", &self.categorias_extra.join("\n"));
+                    }
+                    self.estado = format!("Categoría «{}» quitada de la barra.", c);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.nueva_cat)
+                            .desired_width(220.0)
+                            .hint_text("Ej.: Novelas Filipinas"),
+                    );
+                    if ui.button("➕ Añadir categoría").clicked() {
+                        let nueva = self.nueva_cat.trim().to_string();
+                        if nueva.is_empty() {
+                            self.estado = "Escribe el nombre de la categoría.".into();
+                        } else if self
+                            .todas_categorias()
+                            .iter()
+                            .any(|c| misma_categoria(c, &nueva))
+                        {
+                            self.estado = format!("La categoría «{}» ya existe.", nueva);
+                        } else {
+                            self.categorias_extra.push(nueva.clone());
+                            if let Some(db) = &self.db {
+                                let _ = db.set_config(
+                                    "categorias_extra",
+                                    &self.categorias_extra.join("\n"),
+                                );
+                            }
+                            self.nueva_cat.clear();
+                            self.estado = format!("Categoría «{}» añadida.", nueva);
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Para añadir contenido a una categoría: clic derecho sobre ella arriba → Elegir carpeta.",
+                    )
+                    .size(9.5)
+                    .color(p.tenue),
+                );
+            });
+        self.mostrar_cats = abierta;
+    }
+
+    fn ventana_anadir_copia(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let mut abierta = self.modo_anadir;
+        let mut cancelar = false;
+        let mut elegida: Option<usize> = None;
+        let jobs: Vec<(usize, u32, String, String, bool, f64)> = self
+            .copias_abiertas
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let e = c.lock().unwrap();
+                let frac = if e.total > 0 {
+                    (e.hechos as f64 / e.total as f64).min(1.0)
+                } else {
+                    0.0
+                };
+                (
+                    i,
+                    e.numero,
+                    e.dispositivo.clone(),
+                    e.mensaje.clone(),
+                    e.activo,
+                    frac,
+                )
+            })
+            .collect();
+        egui::Window::new("Añadir a la copia")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Títulos seleccionados: {}",
+                        self.cola.len()
+                    ))
+                    .strong()
+                    .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Elige a qué copia (dispositivo) quieres añadirlos. Se copiarán al conectarlo, sin repetir lo que ya tiene.",
+                    )
+                    .size(10.5)
+                    .color(p.tenue),
+                );
+                ui.add_space(6.0);
+                if jobs.is_empty() {
+                    ui.label("No hay copias todavía.");
+                }
+                for (i, num, disp, msg, activo, frac) in &jobs {
+                    let etiqueta = format!(
+                        "#{} · {} · {:.0}% · {}",
+                        num,
+                        if disp.trim().is_empty() { "USB" } else { disp.as_str() },
+                        frac * 100.0,
+                        if *activo { "copiando" } else { "terminada" }
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(etiqueta).size(11.0).color(p.texto),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if boton_sec(ui, "➕ Añadir aquí").clicked() {
+                                    elegida = Some(*i);
+                                }
+                            },
+                        );
+                    });
+                    ui.label(egui::RichText::new(msg).size(9.0).color(p.tenue));
+                    ui.add_space(2.0);
+                }
+                ui.add_space(6.0);
+                if ui.button("Cancelar").clicked() {
+                    cancelar = true;
+                }
+            });
+        if cancelar {
+            abierta = false;
+        }
+        if let Some(i) = elegida {
+            let items = self.cola.clone();
+            agregar_a_copia(self, i, &items);
+            abierta = false;
+        }
+        self.modo_anadir = abierta;
+    }
+
     fn ventana_categoria(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_categoria;
         let mut cerrar = false;
+        // Subcarpetas de la carpeta elegida, con su género propuesto.
+        if let Some(ruta) = self.carpeta_pendiente.clone() {
+            let rtxt = ruta.display().to_string();
+            if self.generos_sub_raiz != rtxt {
+                self.generos_sub_raiz = rtxt;
+                self.generos_sub.clear();
+                if let Ok(rd) = std::fs::read_dir(&ruta) {
+                    let mut subs: Vec<String> = rd
+                        .flatten()
+                        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect();
+                    subs.sort();
+                    for s in subs.into_iter().take(40) {
+                        let g = catalogo_core::parse::detectar_genero(&s, None)
+                            .unwrap_or_default();
+                        self.generos_sub.push((s, g));
+                    }
+                }
+            }
+        }
         egui::Window::new("Categoría de la carpeta")
             .open(&mut abierta)
             .collapsible(false)
@@ -7823,15 +8130,15 @@ capitulos={}
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    for c in catalogo_core::parse::CATEGORIAS {
+                    for c in self.todas_categorias() {
                         if ui
                             .selectable_label(
-                                misma_categoria(&self.categoria_nueva, c),
-                                *c,
+                                misma_categoria(&self.categoria_nueva, &c),
+                                c.as_str(),
                             )
                             .clicked()
                         {
-                            self.categoria_nueva = (*c).to_string();
+                            self.categoria_nueva = c.clone();
                         }
                     }
                 });
@@ -7879,6 +8186,45 @@ capitulos={}
                         .color(t_tenue()),
                     );
                 }
+                if !self.generos_sub.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Géneros dentro de esta carpeta (opcional)")
+                            .size(11.0)
+                            .color(t_tenue()),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Se propone el género de cada subcarpeta; puedes cambiarlo o dejarlo vacío. Así al filtrar por un género se ven solo los títulos de esa subcarpeta.",
+                        )
+                        .size(9.5)
+                        .color(t_tenue()),
+                    );
+                    let mut subs_edit = self.generos_sub.clone();
+                    egui::ScrollArea::vertical()
+                        .id_salt("subgeneros_carpeta")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for (sub, gen) in subs_edit.iter_mut() {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(sub.as_str())
+                                                .size(10.5)
+                                                .color(t_texto()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(gen)
+                                            .desired_width(150.0)
+                                            .hint_text("Género (opcional)"),
+                                    );
+                                });
+                            }
+                        });
+                    self.generos_sub = subs_edit;
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Añadir").clicked() {
@@ -7886,6 +8232,17 @@ capitulos={}
                             let cat = self.categoria_nueva.clone();
                             let gen = self.genero_nueva.clone();
                             let fin = self.finalizada_nueva;
+                            self.generos_sub_aplicar = self
+                                .generos_sub
+                                .iter()
+                                .filter(|(_, g)| !g.trim().is_empty())
+                                .map(|(s, g)| {
+                                    (
+                                        ruta.join(s).display().to_string(),
+                                        g.trim().to_string(),
+                                    )
+                                })
+                                .collect();
                             self.anadir_carpeta(&ruta, &cat, Some(&gen), false, fin);
                             self.mostrar_carpeta = false;
                             cerrar = true;
@@ -13232,9 +13589,31 @@ capitulos={}
                 .unwrap_or_else(|| format!("portada_{}", item_id));
             format!("{}.{}", base, ext)
         } else {
-            format!("portada_custom.{}", ext)
+            // La imagen lleva el nombre de la carpeta (nombre real del título),
+            // no un nombre genérico como portada_custom.
+            let base = dir
+                .file_name()
+                .map(|n| limpiar_nombre(&n.to_string_lossy()))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("portada_{}", item_id));
+            format!("{}.{}", base, ext)
         };
         let dest = dir.join(nombre);
+        for viejo in [
+            "portada_custom.jpg",
+            "portada_custom.jpeg",
+            "portada_custom.png",
+            "portada_custom.webp",
+            "portada_catalogo.jpg",
+            "portada_catalogo.jpeg",
+            "portada_catalogo.png",
+            "portada_catalogo.webp",
+        ] {
+            let v = dir.join(viejo);
+            if v.is_file() && v != dest {
+                let _ = std::fs::remove_file(v);
+            }
+        }
         match std::fs::copy(origen, &dest) {
             Ok(_) => {
                 let txt = dest.display().to_string();
@@ -13267,6 +13646,7 @@ capitulos={}
                 Ok(lista) => {
                     self.portadas_cargando = false;
                     self.portadas_cands = lista;
+                    self.portadas_sel = None;
                     if self.portadas_cands.is_empty() {
                         self.portadas_msg = "No se encontraron portadas. Cambia el texto de búsqueda o el tipo (Película/Serie), o pega una URL de imagen.".into();
                     }
@@ -13376,7 +13756,7 @@ capitulos={}
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(
-                        egui::RichText::new("Toca una portada para usarla:")
+                        egui::RichText::new("Elige una portada para verla en grande y aplicarla:")
                             .size(10.5)
                             .color(p.tenue),
                     );
@@ -13384,40 +13764,95 @@ capitulos={}
                     let cands = self.portadas_cands.clone();
                     egui::ScrollArea::vertical()
                         .id_salt("portadas_cands")
-                        .max_height(320.0)
+                        .max_height(230.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for c in &cands {
                                     let uri = format!("file://{}", c.replace('\\', "/"));
-                                    let resp = ui.add(
-                                        egui::Image::new(uri)
-                                            .fit_to_exact_size(egui::vec2(104.0, 150.0))
-                                            .corner_radius(8.0)
-                                            .sense(egui::Sense::click()),
-                                    );
+                                    let sel = self
+                                        .portadas_sel
+                                        .as_deref()
+                                        .map(|s| s == c)
+                                        .unwrap_or(false);
+                                    let marco = egui::Frame::new()
+                                        .stroke(if sel {
+                                            egui::Stroke::new(3.0, p.acento)
+                                        } else {
+                                            egui::Stroke::NONE
+                                        })
+                                        .corner_radius(9.0)
+                                        .inner_margin(2.0);
+                                    let resp = marco
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Image::new(uri)
+                                                    .fit_to_exact_size(egui::vec2(104.0, 150.0))
+                                                    .corner_radius(7.0)
+                                                    .sense(egui::Sense::click()),
+                                            )
+                                        })
+                                        .inner;
                                     if resp.clicked() {
-                                        elegido = Some(PathBuf::from(c));
+                                        self.portadas_sel = Some(c.clone());
                                     }
                                 }
                             });
                         });
+                    if let Some(sel) = self.portadas_sel.clone() {
+                        if cands.iter().any(|c| *c == sel) {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Vista previa")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            ui.horizontal(|ui| {
+                                let uri = format!("file://{}", sel.replace('\\', "/"));
+                                ui.add(
+                                    egui::Image::new(uri)
+                                        .fit_to_exact_size(egui::vec2(200.0, 290.0))
+                                        .corner_radius(10.0),
+                                );
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("¿Usar esta portada?")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(p.texto),
+                                    );
+                                    ui.add_space(6.0);
+                                    if boton_primario(ui, "✅ Usar esta portada").clicked() {
+                                        elegido = Some(PathBuf::from(&sel));
+                                    }
+                                    if ui.button("Elegir otra").clicked() {
+                                        self.portadas_sel = None;
+                                    }
+                                });
+                            });
+                        }
+                    }
                 }
             });
         if buscar {
             self.portadas_cargando = true;
             self.portadas_msg.clear();
+            self.portadas_sel = None;
             let mut titulo = self.portadas_busqueda.trim().to_string();
             if titulo.is_empty() {
                 titulo = enriquecer::titulo_limpio(&item.titulo);
             }
             let anio = item.anio;
             let es_peli = self.portadas_es_pelicula;
+            let temp = enriquecer::detectar_temporada_titulo(&item.titulo);
             let key = self.tmdb_key.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             self.portadas_rx = Some(rx);
             std::thread::spawn(move || {
-                let urls =
-                    enriquecer::candidatos_portada_busqueda(&titulo, anio, es_peli, &key);
+                let urls = enriquecer::candidatos_portada_busqueda(
+                    &titulo, anio, es_peli, &key, temp,
+                );
                 let mut rutas = Vec::new();
                 for (i, u) in urls.iter().take(14).enumerate() {
                     if let Some(r) = enriquecer::descargar_candidata(u, i) {
@@ -15144,6 +15579,25 @@ capitulos={}
                             .strong()
                             .color(t_texto()),
                     );
+                    if let Some(c) = &self.copia {
+                        if let Ok(e) = c.lock() {
+                            if e.numero > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Copia #{} · {}",
+                                        e.numero,
+                                        if e.dispositivo.trim().is_empty() {
+                                            "USB"
+                                        } else {
+                                            e.dispositivo.as_str()
+                                        }
+                                    ))
+                                    .size(10.5)
+                                    .color(t_tenue()),
+                                );
+                            }
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icono_cerrar(ui).on_hover_text("Cerrar").clicked() {
                             abierta = false;
@@ -15167,6 +15621,77 @@ capitulos={}
                     });
                 });
                 ui.add_space(6.0);
+                // Lista numerada de copias (y su dispositivo) para cambiar entre ellas.
+                if !self.copias_abiertas.is_empty() {
+                    let actual_ptr = self.copia.clone();
+                    let jobs: Vec<(usize, bool, u32, String, bool, f64)> = self
+                        .copias_abiertas
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let e = c.lock().unwrap();
+                            let frac = if e.total > 0 {
+                                (e.hechos as f64 / e.total as f64).min(1.0)
+                            } else {
+                                0.0
+                            };
+                            (
+                                i,
+                                actual_ptr
+                                    .as_ref()
+                                    .map(|a| Arc::ptr_eq(a, c))
+                                    .unwrap_or(false),
+                                e.numero,
+                                e.dispositivo.clone(),
+                                e.activo,
+                                frac,
+                            )
+                        })
+                        .collect();
+                    let mut sel_job: Option<usize> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("Copias:")
+                                .size(10.0)
+                                .color(t_tenue()),
+                        );
+                        for (i, es_actual, num, disp, activo, frac) in &jobs {
+                            let txt = format!(
+                                "#{} · {} · {:.0}%{}",
+                                num,
+                                if disp.trim().is_empty() {
+                                    "USB"
+                                } else {
+                                    disp.as_str()
+                                },
+                                frac * 100.0,
+                                if *activo { " ⏳" } else { "" }
+                            );
+                            if ui
+                                .selectable_label(
+                                    *es_actual,
+                                    egui::RichText::new(txt).size(10.0),
+                                )
+                                .clicked()
+                            {
+                                sel_job = Some(*i);
+                            }
+                        }
+                    });
+                    if let Some(i) = sel_job {
+                        if let Some(c) = self.copias_abiertas.get(i).cloned() {
+                            let d = c
+                                .lock()
+                                .map(|e| e.destino.clone())
+                                .unwrap_or_default();
+                            self.copia = Some(c);
+                            if !d.as_os_str().is_empty() {
+                                self.usb_destino = Some(d);
+                            }
+                        }
+                    }
+                    ui.separator();
+                }
                 if let Some(rev) = self.copia_revision.clone() {
                     let restantes: Vec<(usize, &CopiaItemPlan)> = rev
                         .plan
@@ -15449,7 +15974,7 @@ capitulos={}
                                 if falta > 0.0 {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "Falta: {}",
+                                            "Faltan {}",
                                             precios::dinero(falta)
                                         ))
                                         .size(11.0)
@@ -15491,9 +16016,27 @@ capitulos={}
                                     e.cancelado = true;
                                     e.pausado = false;
                                 }
+                                if ui
+                                    .button("➕ Otra copia")
+                                    .on_hover_text(
+                                        "Empezar otra copia a otro dispositivo sin esperar a que termine esta",
+                                    )
+                                    .clicked()
+                                {
+                                    self.copia = None;
+                                }
                             }
                             if terminado || cancelado {
                                 if ui.button("Cerrar").clicked() {
+                                    soltar_copia(&self.copia);
+                                    if let Some(pos) = self.copias_abiertas.iter().position(|c| {
+                                        self.copia
+                                            .as_ref()
+                                            .map(|a| Arc::ptr_eq(a, c))
+                                            .unwrap_or(false)
+                                    }) {
+                                        self.copias_abiertas.remove(pos);
+                                    }
                                     self.copia = None;
                                     self.usb_destino = None;
                                     abierta = false;
@@ -16763,6 +17306,73 @@ capitulos={}
                             });
                             ui.add_space(14.0);
                             ui.label(
+                                egui::RichText::new("Tamaño de letra")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(p.texto),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Aumenta o reduce el tamaño de todas las letras y controles de la aplicación.",
+                                )
+                                .size(10.5)
+                                .color(p.tenue),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if chip(ui, "Normal", (self.letra_zoom - 1.0).abs() < 0.03) {
+                                    self.letra_zoom = 1.0;
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("letra_zoom", "1");
+                                    }
+                                }
+                                if chip(ui, "Grande", (self.letra_zoom - 1.15).abs() < 0.03) {
+                                    self.letra_zoom = 1.15;
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("letra_zoom", "1.15");
+                                    }
+                                }
+                                if chip(ui, "Muy grande", (self.letra_zoom - 1.3).abs() < 0.03) {
+                                    self.letra_zoom = 1.3;
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("letra_zoom", "1.3");
+                                    }
+                                }
+                                if chip(ui, "Enorme", (self.letra_zoom - 1.5).abs() < 0.03) {
+                                    self.letra_zoom = 1.5;
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("letra_zoom", "1.5");
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                if ui.small_button("A−").on_hover_text("Reducir letra").clicked() {
+                                    self.letra_zoom =
+                                        (self.letra_zoom - 0.05).clamp(0.8, 2.0);
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config(
+                                            "letra_zoom",
+                                            &format!("{:.2}", self.letra_zoom),
+                                        );
+                                    }
+                                }
+                                if ui.small_button("A+").on_hover_text("Aumentar letra").clicked() {
+                                    self.letra_zoom =
+                                        (self.letra_zoom + 0.05).clamp(0.8, 2.0);
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config(
+                                            "letra_zoom",
+                                            &format!("{:.2}", self.letra_zoom),
+                                        );
+                                    }
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("{:.0}%", self.letra_zoom * 100.0))
+                                        .size(10.0)
+                                        .color(p.tenue),
+                                );
+                            });
+                            ui.add_space(14.0);
+                            ui.label(
                                 egui::RichText::new("Barra de progreso")
                                     .size(13.5)
                                     .strong()
@@ -16909,6 +17519,38 @@ capitulos={}
                                     }
                                     self.recargar();
                                     self.visor = None;
+                                    if let Some(w) = &self.meta_wake {
+                                        let _ = w.send(());
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                if boton_sec(ui, "🖼 Descargar portadas faltantes")
+                                    .on_hover_text(
+                                        "Busca en internet la portada de todos los títulos que no tienen imagen (con calidad HD y póster propio por temporada)",
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(db) = &self.db {
+                                        let faltan: Vec<i64> = self
+                                            .items
+                                            .iter()
+                                            .filter(|i| {
+                                                !i.categoria.eq_ignore_ascii_case("Musica")
+                                                    && i.imagen
+                                                        .as_deref()
+                                                        .map(|r| !Path::new(r).is_file())
+                                                        .unwrap_or(true)
+                                            })
+                                            .map(|i| i.id)
+                                            .collect();
+                                        for id in &faltan {
+                                            let _ = db.set_meta(*id, "", "", 0);
+                                        }
+                                        self.estado = format!(
+                                            "Buscando portadas que faltan ({} títulos)…",
+                                            faltan.len()
+                                        );
+                                    }
                                     if let Some(w) = &self.meta_wake {
                                         let _ = w.send(());
                                     }
@@ -19539,6 +20181,12 @@ fn empezar_copia_red_plan(
         plan,
         actual: String::new(),
         saltar: false,
+        numero: 0,
+        dispositivo: String::new(),
+        destino: PathBuf::new(),
+        vivo: false,
+        detalle: Vec::new(),
+        articulos: 0,
     }));
     let estado_hilo = estado.clone();
     let conocido = tipo == "conocido";
@@ -20196,6 +20844,12 @@ fn empezar_copia_lista(
         plan,
         actual: String::new(),
         saltar: false,
+        numero: 0,
+        dispositivo: String::new(),
+        destino: PathBuf::new(),
+        vivo: false,
+        detalle: Vec::new(),
+        articulos: 0,
     }));
     let estado_hilo = estado.clone();
     let info_disp = trabajos
@@ -20367,6 +21021,12 @@ fn reanudar_copia_pendientes(app: &mut App, pendientes: Vec<(PathBuf, PathBuf, u
         plan: Vec::new(),
         actual: String::new(),
         saltar: false,
+        numero: 0,
+        dispositivo: String::new(),
+        destino: PathBuf::new(),
+        vivo: false,
+        detalle: Vec::new(),
+        articulos: 0,
     }));
     let estado_hilo = estado.clone();
     std::thread::spawn(move || {
@@ -20421,6 +21081,116 @@ fn empezar_copia(
     empezar_copia_plan(app, pedido, destino, tipo, importe, plan);
 }
 
+fn nuevo_numero_copia(app: &App) -> u32 {
+    let actual = app
+        .db
+        .as_ref()
+        .and_then(|d| d.get_config("copia_num").ok().flatten())
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let n = actual.saturating_add(1);
+    if let Some(db) = &app.db {
+        let _ = db.set_config("copia_num", &n.to_string());
+    }
+    n
+}
+
+fn nombre_dispositivo_copia(destino: &Path) -> String {
+    let et = etiqueta_usb(destino);
+    let letra = destino.display().to_string();
+    let letra = letra.trim_end_matches(['\\', '/']);
+    if et.trim().is_empty() || et.trim() == letra {
+        letra.to_string()
+    } else {
+        format!("{} ({})", et.trim(), letra)
+    }
+}
+
+fn soltar_copia(c: &Option<Arc<Mutex<CopiaEstado>>>) {
+    if let Some(c) = c {
+        if let Ok(mut e) = c.lock() {
+            e.vivo = false;
+        }
+    }
+}
+
+/// Añade títulos seleccionados a una copia existente de su mismo dispositivo.
+fn agregar_a_copia(app: &mut App, job: usize, items: &[MediaItem]) {
+    let Some(estado) = app.copias_abiertas.get(job).cloned() else {
+        app.estado = "Esa copia ya no está disponible.".into();
+        return;
+    };
+    let destino = estado
+        .lock()
+        .map(|e| e.destino.clone())
+        .unwrap_or_default();
+    let destino = if destino.as_os_str().is_empty() {
+        app.usb_destino.clone().unwrap_or_default()
+    } else {
+        destino
+    };
+    if destino.as_os_str().is_empty() || items.is_empty() {
+        app.estado = "No hay títulos para añadir.".into();
+        return;
+    }
+    let pedido = Pedido {
+        id: 0,
+        usuario: "Añadido".to_string(),
+        capacidad: 0,
+        total: items.iter().map(|c| c.peso).sum(),
+        creado: 0.0,
+        estado: "manual".to_string(),
+        copiado_en: 0.0,
+        items: items
+            .iter()
+            .map(|c| PedidoItem {
+                media_id: c.id,
+                titulo: c.titulo.clone(),
+                ruta: c.ruta.clone(),
+                peso: c.peso,
+            })
+            .collect(),
+    };
+    let plan_nuevo = plan_local_desde_pedido(app, &pedido, &destino);
+    let importe_nuevo = app.precio_items(items);
+    let detalle_nuevo: Vec<(String, i64)> =
+        items.iter().map(|i| (i.titulo.clone(), i.peso)).collect();
+    let mut agregados = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(mut e) = estado.lock() {
+        let ya: std::collections::HashSet<PathBuf> =
+            e.plan.iter().map(|p| p.destino.clone()).collect();
+        let mut nuevos: Vec<CopiaItemPlan> = Vec::new();
+        for p in plan_nuevo {
+            if ya.contains(&p.destino) {
+                continue;
+            }
+            bytes += p.tam;
+            agregados += 1;
+            nuevos.push(p);
+        }
+        if agregados > 0 {
+            e.plan.extend(nuevos);
+            e.total += bytes;
+            e.importe += importe_nuevo;
+            e.detalle.extend(detalle_nuevo);
+            e.articulos += items.len();
+            e.activo = true;
+            e.terminado = false;
+            e.cancelado = false;
+            e.mensaje = format!("Añadidos {} título(s) a la copia…", items.len());
+            e.vivo = true;
+        }
+    }
+    if agregados > 0 {
+        app.copia = Some(estado);
+        app.modo_anadir = false;
+        app.estado = format!("Se añadieron {} archivo(s) a la copia.", agregados);
+    } else {
+        app.estado = "Estos títulos ya estaban en esa copia.".into();
+    }
+}
+
 fn empezar_copia_plan(
     app: &mut App,
     pedido: &Pedido,
@@ -20429,12 +21199,322 @@ fn empezar_copia_plan(
     importe: f64,
     plan: Vec<CopiaItemPlan>,
 ) {
-    if let Some(c) = &app.copia {
-        let e = c.lock().unwrap();
-        if e.activo && !e.terminado {
-            return;
-        }
+    let fuentes: Vec<PathBuf> = pedido
+        .items
+        .iter()
+        .map(|i| PathBuf::from(normalizar_ruta(&i.ruta)))
+        .collect();
+    if let Some(msg) = revisar_fat32(&fuentes, &destino) {
+        app.estado = msg.clone();
+        avisos::enviar(msg.clone(), msg);
+        return;
     }
+    if plan.iter().all(|p| p.estado != 0) {
+        app.estado = "No hay archivos para copiar.".into();
+        return;
+    }
+    let total: u64 = plan.iter().filter(|p| p.estado == 0).map(|p| p.tam).sum();
+    let numero = nuevo_numero_copia(app);
+    let dispositivo = nombre_dispositivo_copia(&destino);
+    let articulos = pedido.items.len();
+    let detalle: Vec<(String, i64)> = pedido
+        .items
+        .iter()
+        .map(|i| {
+            let r = normalizar_ruta(&i.ruta);
+            let p = Path::new(&r);
+            let peso = if p.is_file() {
+                std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0)
+            } else {
+                tam_dir(p) as i64
+            };
+            (i.titulo.clone(), peso)
+        })
+        .collect();
+    let estado = Arc::new(Mutex::new(CopiaEstado {
+        activo: true,
+        hechos: 0,
+        total,
+        mensaje: "Copiando archivos...".into(),
+        terminado: false,
+        pausado: false,
+        cancelado: false,
+        inicio: std::time::Instant::now(),
+        duracion: 0.0,
+        errores: 0,
+        importe,
+        pendientes: Vec::new(),
+        copiados: Vec::new(),
+        plan,
+        actual: String::new(),
+        saltar: false,
+        numero,
+        dispositivo: dispositivo.clone(),
+        destino: destino.clone(),
+        vivo: true,
+        detalle,
+        articulos,
+    }));
+    let estado_hilo = estado.clone();
+    let info_disp = equipo::dispositivo_desde_ruta(&destino);
+    let disp: Option<DispositivoCopia> = info_disp
+        .as_ref()
+        .and_then(|i| app.db.as_ref().and_then(|db| equipo::resolver_dispositivo(db, i)));
+    let conocido = tipo == "conocido" || disp.as_ref().map(|d| d.conocido).unwrap_or(false);
+    let aviso_puerto = app.aviso_modo == "puerto";
+    let pedido_id = pedido.id;
+    let negocio_factura = app.negocio.clone();
+    let pago_tarjeta_factura = app.pago_tarjeta.clone();
+    let pago_confirmacion_factura = app.pago_confirmacion.clone();
+    let rapida = es_unidad_rapida(&destino, &app.unidades_rapidas);
+    let motor_copia = app.copia_motor.clone();
+    let copiador_exe = app.copia_exe.clone();
+    let copiador_args = app.copia_args.clone();
+    let usb = etiqueta_usb(&destino);
+    std::thread::spawn(move || {
+        if rapida {
+            subir_prioridad_hilo();
+        }
+        let raiz = destino.join(RAIZ_CATALOGO);
+        let _ = std::fs::create_dir_all(&raiz);
+        let mut aviso_terminado = false;
+        let mut desde_ultimo = 0u64;
+        enum Paso {
+            Copiar(usize, PathBuf, PathBuf),
+            Terminar,
+            Dormir,
+            Salir,
+        }
+        loop {
+            let paso = {
+                let mut s = match estado_hilo.lock() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                if !s.vivo {
+                    Paso::Salir
+                } else {
+                    let idx = if s.cancelado {
+                        None
+                    } else {
+                        s.plan.iter().position(|p| p.estado == 0)
+                    };
+                    match idx {
+                        Some(i) => {
+                            if let Some(p) = s.plan.get_mut(i) {
+                                p.estado = 1;
+                                s.actual = p.nombre.clone();
+                                s.saltar = false;
+                            }
+                            s.activo = true;
+                            s.terminado = false;
+                            s.mensaje = "Copiando archivos...".into();
+                            let p = &s.plan[i];
+                            Paso::Copiar(i, p.origen.clone(), p.destino.clone())
+                        }
+                        None => {
+                            if !aviso_terminado {
+                                aviso_terminado = true;
+                                Paso::Terminar
+                            } else {
+                                Paso::Dormir
+                            }
+                        }
+                    }
+                }
+            };
+            match paso {
+                Paso::Salir => break,
+                Paso::Dormir => {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+                Paso::Terminar => {
+                    let (
+                        hechos_final,
+                        cancelado_final,
+                        errores_final,
+                        detalle_final,
+                        articulos_final,
+                        importe_final,
+                    ) = if let Ok(mut s) = estado_hilo.lock() {
+                        s.actual.clear();
+                        s.activo = false;
+                        s.terminado = true;
+                        s.duracion = s.inicio.elapsed().as_secs_f64();
+                        if !s.cancelado {
+                            s.hechos = s.total;
+                        }
+                        s.mensaje = if s.cancelado {
+                            "Copia cancelada.".to_string()
+                        } else if s.errores > 0 {
+                            format!(
+                                "Copia terminada con {} error(es) en {}",
+                                s.errores,
+                                raiz.display()
+                            )
+                        } else {
+                            format!("Copia terminada en {}", raiz.display())
+                        };
+                        (
+                            s.hechos,
+                            s.cancelado,
+                            s.errores,
+                            s.detalle.clone(),
+                            s.articulos,
+                            s.importe,
+                        )
+                    } else {
+                        (0, false, 0, Vec::new(), 0, 0.0)
+                    };
+                    let aviso_destino = if aviso_puerto {
+                        let t = destino.display().to_string();
+                        t.chars().take(2).collect::<String>()
+                    } else {
+                        usb.clone()
+                    };
+                    if !cancelado_final && hechos_final > 0 && desde_ultimo > 0 {
+                        if let Ok(db) = Db::open(&ruta_db().display().to_string()) {
+                            let fecha = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs_f64())
+                                .unwrap_or(0.0);
+                            let pid = if pedido_id > 0 { Some(pedido_id) } else { None };
+                            let _ = db.registrar_copia_disp(
+                                fecha,
+                                &usb,
+                                hechos_final as i64,
+                                articulos_final as i64,
+                                pid,
+                                tipo,
+                                importe_final,
+                                &detalle_final,
+                                disp.as_ref(),
+                                conocido,
+                            );
+                            if let Some(pedido_ref) = pid {
+                                let _ = db.marcar_pedido(pedido_ref, "copiado");
+                            }
+                            registrar_copia_usb(
+                                &raiz,
+                                &usb,
+                                &detalle_final,
+                                hechos_final as u64,
+                                importe_final,
+                                conocido,
+                            );
+                            guardar_factura_usb(
+                                &raiz,
+                                &negocio_factura,
+                                &usb,
+                                &detalle_final,
+                                hechos_final as u64,
+                                importe_final,
+                                conocido,
+                                &pago_tarjeta_factura,
+                                &pago_confirmacion_factura,
+                            );
+                            bitacora::registrar(
+                                "copia",
+                                &format!(
+                                    "{} · {} artículo(s) · {} · {}{}",
+                                    usb,
+                                    articulos_final,
+                                    format!("{:.1} MB", hechos_final as f64 / 1_000_000.0),
+                                    precios::dinero(importe_final),
+                                    if conocido { " · conocido" } else { "" }
+                                ),
+                            );
+                            if !conocido {
+                                let texto = if errores_final > 0 {
+                                    format!(
+                                        "Copia terminada con {} error(es) en {}",
+                                        errores_final, aviso_destino
+                                    )
+                                } else {
+                                    format!("Copia terminada en {}", aviso_destino)
+                                };
+                                avisos::enviar(texto.clone(), texto);
+                            }
+                        }
+                        desde_ultimo = 0;
+                    }
+                }
+                Paso::Copiar(i, origen, destino_item) => {
+                    aviso_terminado = false;
+                    if let Some(padre) = destino_item.parent() {
+                        let _ = std::fs::create_dir_all(padre);
+                    }
+                    let resultado = match motor_copia.as_str() {
+                        "externo" if !copiador_exe.trim().is_empty() => copiar_con_externo(
+                            &copiador_exe,
+                            &copiador_args,
+                            &origen,
+                            &destino_item,
+                            &estado_hilo,
+                        ),
+                        "windows" => copiar_con_robocopy(&origen, &destino_item, &estado_hilo),
+                        _ => copiar_archivo(&origen, &destino_item, &estado_hilo),
+                    };
+                    match resultado {
+                        Ok(_) => {
+                            if let Ok(mut s) = estado_hilo.lock() {
+                                if let Some(p) = s.plan.get_mut(i) {
+                                    p.estado = 2;
+                                    desde_ultimo += p.tam;
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                            if let Ok(mut s) = estado_hilo.lock() {
+                                if let Some(p) = s.plan.get_mut(i) {
+                                    p.estado = 3;
+                                    let tam = p.tam;
+                                    s.total = s.total.saturating_sub(tam);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            if let Ok(mut s) = estado_hilo.lock() {
+                                if let Some(p) = s.plan.get_mut(i) {
+                                    p.estado = 4;
+                                }
+                                s.errores += 1;
+                                if s.pendientes.len() < 800 {
+                                    let tam = std::fs::metadata(&origen)
+                                        .map(|m| m.len())
+                                        .unwrap_or(0);
+                                    s.pendientes.push((
+                                        origen.clone(),
+                                        destino_item.clone(),
+                                        tam,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    app.copias_abiertas.push(estado.clone());
+    if app.copias_abiertas.len() > 12 {
+        let sobra = app.copias_abiertas.remove(0);
+        soltar_copia(&Some(sobra));
+    }
+    app.copia = Some(estado);
+    app.pago_con.clear();
+    app.liberar = false;
+}
+
+#[allow(dead_code)]
+fn empezar_copia_plan_viejo(
+    app: &mut App,
+    pedido: &Pedido,
+    destino: PathBuf,
+    tipo: &'static str,
+    importe: f64,
+    plan: Vec<CopiaItemPlan>,
+) {
     let fuentes: Vec<PathBuf> = pedido
         .items
         .iter()
@@ -20463,6 +21543,12 @@ fn empezar_copia_plan(
         plan,
         actual: String::new(),
         saltar: false,
+        numero: 0,
+        dispositivo: String::new(),
+        destino: PathBuf::new(),
+        vivo: false,
+        detalle: Vec::new(),
+        articulos: 0,
     }));
     let estado_hilo = estado.clone();
     let info_disp = equipo::dispositivo_desde_ruta(&destino);
@@ -22036,6 +23122,12 @@ fn iniciar_copia_actualizaciones(
         plan: Vec::new(),
         actual: String::new(),
         saltar: false,
+        numero: 0,
+        dispositivo: String::new(),
+        destino: PathBuf::new(),
+        vivo: false,
+        detalle: Vec::new(),
+        articulos: 0,
     }));
     let estado_hilo = estado.clone();
     let destino_cl = destino.clone();

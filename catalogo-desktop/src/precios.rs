@@ -413,5 +413,5 @@ pub fn dinero(v: f64) -> String {
         .lock()
         .map(|g| g.clone())
         .unwrap_or_else(|_| "$".into());
-    format!("{} {:.0}", sym, v.round())
+    format!("{:.0}{}", v.round(), sym)
 }
