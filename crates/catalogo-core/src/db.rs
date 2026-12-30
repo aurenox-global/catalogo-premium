@@ -926,6 +926,31 @@ impl Db {
 
     /// Quita del catálogo todo lo que esté dentro de esa ruta.
     /// Devuelve cuántos títulos se quitaron; los archivos no se tocan.
+    /// Borra del catálogo todos los títulos de una categoría (no toca archivos).
+    pub fn borrar_media_categoria(&self, categoria: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "DELETE FROM media WHERE lower(trim(categoria)) = lower(trim(?))",
+            params![categoria],
+        )?;
+        Ok(n)
+    }
+
+    /// Borra las carpetas de origen registradas para una categoría.
+    pub fn borrar_raices_categoria(&self, categoria: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "DELETE FROM raices WHERE lower(trim(categoria)) = lower(trim(?))",
+            params![categoria],
+        )?;
+        Ok(n)
+    }
+
+    /// Borra todo el catálogo (títulos y carpetas de origen), sin tocar archivos.
+    pub fn borrar_todo_catalogo(&self) -> Result<usize> {
+        let n = self.conn.execute("DELETE FROM media", [])?;
+        let _ = self.conn.execute("DELETE FROM raices", []);
+        Ok(n)
+    }
+
     pub fn borrar_media_de_ruta(&self, raiz: &str) -> Result<usize> {
         let base = raiz
             .trim()
