@@ -8568,8 +8568,10 @@ capitulos={}
                     .color(tenue),
                 );
             });
-            let (barra, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+            let (barra, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().min(380.0), 10.0),
+                egui::Sense::hover(),
+            );
             ui.painter().rect_filled(barra, 5.0, pista);
             let mut lleno = barra;
             lleno.set_width(barra.width() * *frac as f32);
@@ -9000,7 +9002,7 @@ capitulos={}
         let mut win = egui::Window::new("Centro de copias")
             .open(&mut abierta)
             .collapsible(false)
-            .resizable(true)
+            .resizable(false)
             .default_width(ancho)
             .min_width(340.0)
             .default_pos(egui::pos2(14.0, (h_pant - 470.0).max(40.0)));
@@ -9084,6 +9086,9 @@ capitulos={}
                 .inner_margin(12.0),
         )
         .show(ctx, |ui| {
+            let ancho_fijo = (ancho - 28.0).max(300.0);
+            ui.set_min_width(ancho_fijo);
+            ui.set_max_width(ancho_fijo);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("🏪 {}", negocio))
@@ -9284,7 +9289,7 @@ capitulos={}
                                 };
                                 // Barra de progreso
                                 let (barra, _) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 14.0),
+                                    egui::vec2(ui.available_width().min(ancho_fijo - 16.0), 14.0),
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().rect_filled(barra, 7.0, pista);
