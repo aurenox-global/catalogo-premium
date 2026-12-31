@@ -2346,6 +2346,15 @@ impl App {
             arrastrando_item: None,
             dock_drop_rects: Vec::new(),
         };
+        if std::env::var("CATALOGO_DOCK").ok().as_deref() == Some("1") {
+            app.mostrar_dock = true;
+        }
+        if let Ok(r) = std::env::var("CATALOGO_DOCK_RUTA") {
+            if !r.trim().is_empty() {
+                app.mostrar_dock = true;
+                app.dock_abrir_unidad(std::path::Path::new(r.trim()));
+            }
+        }
         if let Some(pos) = std::env::args().position(|a| a == "--reproducir") {
             if let Some(ruta) = std::env::args().nth(pos + 1) {
                 app.abrir_reproductor(&cc.egui_ctx, &ruta);
@@ -8598,40 +8607,40 @@ capitulos={}
         let mut nueva_sel: Option<PathBuf> = None;
         let mut mover_dest: Option<(PathBuf, PathBuf)> = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("←").on_hover_text("Atrás").clicked() {
+            if ui.small_button("Atras").on_hover_text("Atrás").clicked() {
                 atras = true;
             }
             if ui
-                .add_enabled(!self.dock_fwd.is_empty(), egui::Button::new("→"))
+                .add_enabled(!self.dock_fwd.is_empty(), egui::Button::new("Adelante"))
                 .on_hover_text("Adelante")
                 .clicked()
             {
                 adelante = true;
             }
-            if ui.small_button("↑").on_hover_text("Subir de carpeta").clicked() {
+            if ui.small_button("Subir").on_hover_text("Subir de carpeta").clicked() {
                 subir = true;
             }
             ui.add_space(4.0);
-            if ui.small_button("＋ Carpeta").on_hover_text("Crear carpeta nueva aquí").clicked() {
+            if ui.small_button("+ Carpeta").on_hover_text("Crear carpeta nueva aquí").clicked() {
                 nueva = true;
             }
             let hay_sel = self.dock_sel_ruta.is_some();
             if ui
-                .add_enabled(hay_sel, egui::Button::new("✏"))
+                .add_enabled(hay_sel, egui::Button::new("Renombrar"))
                 .on_hover_text("Renombrar (F2)")
                 .clicked()
             {
                 renombrar = true;
             }
             if ui
-                .add_enabled(hay_sel, egui::Button::new("🗑"))
+                .add_enabled(hay_sel, egui::Button::new("Borrar"))
                 .on_hover_text("Borrar (Supr)")
                 .clicked()
             {
                 borrar = true;
             }
             if ui
-                .small_button("➕ Copia")
+                .small_button("+ Copia")
                 .on_hover_text("Añadir el archivo seleccionado a una copia")
                 .clicked()
             {
@@ -8639,7 +8648,7 @@ capitulos={}
             }
             if root.parent().is_some()
                 && ui
-                    .small_button("🧹")
+                    .small_button("Organizar")
                     .on_hover_text("Organizar música y vídeos sueltos en Música / Películas")
                     .clicked()
             {
@@ -8683,15 +8692,15 @@ capitulos={}
                 for e in &entradas {
                     let es_sel = self.dock_sel_ruta.as_deref() == Some(e.ruta.as_path());
                     let icono = if e.es_dir {
-                        "📁"
+                        "[Carpeta]"
                     } else if catalogo_core::parse::es_video(&e.nombre) {
-                        "🎬"
+                        "[Video]"
                     } else if catalogo_core::parse::es_audio(&e.nombre) {
-                        "🎵"
+                        "[Audio]"
                     } else if catalogo_core::parse::es_imagen(&e.nombre) {
-                        "🖼"
+                        "[Imagen]"
                     } else {
-                        "📄"
+                        "[Archivo]"
                     };
                     let texto_fila = if e.es_dir {
                         format!("{} {}", icono, e.nombre)
@@ -9105,7 +9114,7 @@ capitulos={}
                         cerrar_dock = true;
                     }
                     if ui
-                        .small_button(if claro { "🌙" } else { "☀" })
+                        .small_button(if claro { "Oscuro" } else { "Claro" })
                         .on_hover_text("Modo claro / oscuro")
                         .clicked()
                     {
@@ -9122,7 +9131,7 @@ capitulos={}
                         self.dock_config = true;
                     }
                     if ui
-                        .small_button("⤢")
+                        .small_button("Ampliar")
                         .on_hover_text("Abrir la ventana completa de copia")
                         .clicked()
                     {
@@ -9264,14 +9273,14 @@ capitulos={}
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui
-                                                .small_button("⏏")
+                                                .small_button("Expulsar")
                                                 .on_hover_text("Expulsar este dispositivo")
                                                 .clicked()
                                             {
                                                 expulsar = Some(destino.clone());
                                             }
                                             if ui
-                                                .small_button("📂")
+                                                .small_button("Abrir")
                                                 .on_hover_text("Abrir explorador del dispositivo")
                                                 .clicked()
                                             {
@@ -9373,7 +9382,7 @@ capitulos={}
                                     );
                                     if *activo && !*terminado {
                                         if ui
-                                            .small_button(if *pausado { "▶" } else { "⏸" })
+                                            .small_button(if *pausado { "Seguir" } else { "Pausar" })
                                             .on_hover_text("Pausar / continuar esta copia")
                                             .clicked()
                                         {
@@ -9383,7 +9392,7 @@ capitulos={}
                                             ));
                                         }
                                         if ui
-                                            .small_button("⏏ al acabar")
+                                            .small_button("Expulsar al acabar")
                                             .on_hover_text(
                                                 "Desconectar este dispositivo cuando termine la copia",
                                             )
