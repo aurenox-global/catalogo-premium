@@ -1505,6 +1505,8 @@ struct App {
     dock_arrastrando: Option<std::path::PathBuf>,
     dock_add_file: Option<std::path::PathBuf>,
     dock_msg: String,
+    arrastrando_item: Option<MediaItem>,
+    dock_drop_rects: Vec<(std::path::PathBuf, egui::Rect)>,
 }
 
 impl App {
@@ -2341,6 +2343,8 @@ impl App {
             dock_arrastrando: None,
             dock_add_file: None,
             dock_msg: String::new(),
+            arrastrando_item: None,
+            dock_drop_rects: Vec::new(),
         };
         if let Some(pos) = std::env::args().position(|a| a == "--reproducir") {
             if let Some(ruta) = std::env::args().nth(pos + 1) {
@@ -2751,6 +2755,33 @@ impl eframe::App for App {
         if (self.letra_zoom - self.letra_aplicada).abs() > 0.005 {
             ctx.set_zoom_factor(self.letra_zoom);
             self.letra_aplicada = self.letra_zoom;
+        }
+        if let Some(it) = self.arrastrando_item.clone() {
+            let sigue = ctx.input(|i| i.pointer.primary_down());
+            if !sigue {
+                self.arrastrando_item = None;
+                if let Some(pos) =
+                    ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()))
+                {
+                    if let Some((dest, _)) = self
+                        .dock_drop_rects
+                        .iter()
+                        .find(|(_, r)| r.contains(pos))
+                        .cloned()
+                    {
+                        if let Some(i) = self.copias_abiertas.iter().position(|c| {
+                            c.lock()
+                                .map(|e| e.destino == dest)
+                                .unwrap_or(false)
+                        }) {
+                            agregar_a_copia(self, i, std::slice::from_ref(&it));
+                            self.mostrar_dock = true;
+                        }
+                    }
+                }
+            } else {
+                ctx.request_repaint();
+            }
         }
         // --- Centro de copias: RAM, expulsar al acabar y acción final ---
         {
@@ -6719,8 +6750,14 @@ impl App {
         let (celda, resp_tarjeta) =
             ui.allocate_exact_size(egui::vec2(ancho, alto_total), egui::Sense::click());
         let resp_tarjeta = resp_tarjeta.on_hover_text(
-            "Clic: abrir carpeta · Doble clic: abrir imagen/portada · Clic derecho: detalles, sinopsis y elenco · Supr: quitar o borrar carpeta",
+            "Clic: abrir carpeta · Doble clic: abrir imagen/portada · Clic derecho: detalles, sinopsis y elenco · Supr: quitar o borrar carpeta · Arrastrar: añadir a una copia del Centro de copias",
         );
+        if resp_tarjeta.hovered()
+            && ui.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
+        {
+            self.arrastrando_item = Some(item.clone());
+            self.mostrar_dock = true;
+        }
         if resp_tarjeta.hovered() && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
             self.borrar_item = Some(item.clone());
         }
@@ -8456,6 +8493,21 @@ capitulos={}
             return;
         };
         let root = self.dock_root.clone().unwrap_or_else(|| ruta_actual.clone());
+        let rect_nav = ui.available_rect_before_wrap();
+        if let Some(d) = self
+            .copias_abiertas
+            .iter()
+            .find_map(|c| {
+                let e = c.lock().ok()?;
+                if e.destino == root {
+                    Some(e.destino.clone())
+                } else {
+                    None
+                }
+            })
+        {
+            self.dock_drop_rects.push((d, rect_nav));
+        }
         // Mini barras de las copias que pertenecen a esta unidad.
         let copias_snap: Vec<(u32, String, bool, bool, f64, u64, u64, usize, usize)> = self
             .copias_abiertas
@@ -8898,6 +8950,23 @@ capitulos={}
     fn ventana_dock(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_dock;
         let mut cerrar_dock = false;
+        self.dock_drop_rects.clear();
+        if let Some(it) = self.arrastrando_item.clone() {
+            if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                egui::Area::new("dock_ghost".into())
+                    .fixed_pos(pos + egui::vec2(14.0, 14.0))
+                    .order(egui::Order::Tooltip)
+                    .show(ctx, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "📥 Soltar para añadir «{}» a una copia",
+                                it.titulo
+                            ))
+                            .size(11.0),
+                        );
+                    });
+            }
+        }
         let claro = self.dock_claro;
         let (fondo, texto, tenue, borde, pista) = if claro {
             (
@@ -9168,7 +9237,7 @@ capitulos={}
                         } else {
                             egui::Frame::NONE.stroke(egui::Stroke::new(1.0, borde))
                         };
-                        let resp = marco
+                        let marco_out = marco
                             .corner_radius(10.0)
                             .inner_margin(8.0)
                             .show(ui, |ui| {
@@ -9354,8 +9423,25 @@ capitulos={}
                                     }
                                 }
                                 r
+                            });
+                        let resp = marco_out.inner;
+                        self.dock_drop_rects
+                            .push((destino.clone(), marco_out.response.rect));
+                        if self.arrastrando_item.is_some()
+                            && ctx.input(|i| {
+                                i.pointer
+                                    .hover_pos()
+                                    .map(|p| marco_out.response.rect.contains(p))
+                                    .unwrap_or(false)
                             })
-                            .inner;
+                        {
+                            ui.painter().rect_stroke(
+                                marco_out.response.rect,
+                                10.0,
+                                egui::Stroke::new(2.0, acento),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         if resp.clicked() {
                             sel_dock = Some(*numero);
                         }
