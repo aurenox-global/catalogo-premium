@@ -1492,6 +1492,19 @@ struct App {
     ocultar_internos: bool,
     organizar_confirm: Option<std::path::PathBuf>,
     habia_copias_activas: bool,
+    // --- Navegador dentro del Centro de copias ---
+    dock_nav: Option<std::path::PathBuf>,
+    dock_root: Option<std::path::PathBuf>,
+    dock_hist: Vec<std::path::PathBuf>,
+    dock_fwd: Vec<std::path::PathBuf>,
+    dock_entradas: Vec<usb::Entrada>,
+    dock_sel_ruta: Option<std::path::PathBuf>,
+    dock_f2: Option<(std::path::PathBuf, String)>,
+    dock_nueva: Option<String>,
+    dock_borrar: Option<std::path::PathBuf>,
+    dock_arrastrando: Option<std::path::PathBuf>,
+    dock_add_file: Option<std::path::PathBuf>,
+    dock_msg: String,
 }
 
 impl App {
@@ -2316,6 +2329,18 @@ impl App {
             ocultar_internos,
             organizar_confirm: None,
             habia_copias_activas: false,
+            dock_nav: None,
+            dock_root: None,
+            dock_hist: Vec::new(),
+            dock_fwd: Vec::new(),
+            dock_entradas: Vec::new(),
+            dock_sel_ruta: None,
+            dock_f2: None,
+            dock_nueva: None,
+            dock_borrar: None,
+            dock_arrastrando: None,
+            dock_add_file: None,
+            dock_msg: String::new(),
         };
         if let Some(pos) = std::env::args().position(|a| a == "--reproducir") {
             if let Some(ruta) = std::env::args().nth(pos + 1) {
@@ -4739,6 +4764,12 @@ impl eframe::App for App {
         }
         if self.organizar_confirm.is_some() {
             self.ventana_organizar(ctx);
+        }
+        if self.dock_add_file.is_some() {
+            self.ventana_anadir_archivo_copia(ctx);
+        }
+        if self.dock_f2.is_some() || self.dock_nueva.is_some() || self.dock_borrar.is_some() {
+            self.ventana_dock_aux(ctx);
         }
         if self.cat_limpiar.is_some() {
             self.ventana_confirmar_limpiar(ctx);
@@ -8198,6 +8229,672 @@ capitulos={}
         self.abrir_carpeta_ex(destino.to_path_buf());
     }
 
+    fn dock_listar(&mut self, ruta: &std::path::Path) {
+        self.dock_entradas = usb::listar_rapido(ruta);
+        self.dock_sel_ruta = None;
+    }
+
+    fn dock_abrir_unidad(&mut self, destino: &std::path::Path) {
+        self.dock_root = Some(destino.to_path_buf());
+        self.dock_hist.clear();
+        self.dock_fwd.clear();
+        self.dock_nav = Some(destino.to_path_buf());
+        self.dock_msg.clear();
+        let r = destino.to_path_buf();
+        self.dock_listar(&r);
+        self.mostrar_dock = true;
+    }
+
+    fn dock_ir(&mut self, ruta: std::path::PathBuf) {
+        if let Some(actual) = self.dock_nav.clone() {
+            if actual != ruta {
+                self.dock_hist.push(actual);
+            }
+        }
+        self.dock_fwd.clear();
+        self.dock_nav = Some(ruta.clone());
+        self.dock_listar(&ruta);
+        self.dock_sel_ruta = None;
+    }
+
+    fn dock_atras(&mut self) {
+        if let Some(prev) = self.dock_hist.pop() {
+            if let Some(cur) = self.dock_nav.take() {
+                self.dock_fwd.push(cur);
+            }
+            self.dock_nav = Some(prev.clone());
+            self.dock_listar(&prev);
+        } else if self.dock_root.is_some() && self.dock_nav == self.dock_root {
+            // Atrás en la raíz: volver a la lista de todas las copias.
+            self.dock_nav = None;
+            self.dock_root = None;
+            self.dock_entradas.clear();
+            self.dock_sel_ruta = None;
+        }
+    }
+
+    fn dock_adelante(&mut self) {
+        if let Some(next) = self.dock_fwd.pop() {
+            if let Some(cur) = self.dock_nav.take() {
+                self.dock_hist.push(cur);
+            }
+            self.dock_nav = Some(next.clone());
+            self.dock_listar(&next);
+        }
+    }
+
+    fn dock_subir(&mut self) {
+        let Some(actual) = self.dock_nav.clone() else {
+            return;
+        };
+        let Some(root) = self.dock_root.clone() else {
+            return;
+        };
+        if actual == root {
+            return;
+        }
+        if let Some(padre) = actual.parent() {
+            if padre.starts_with(&root) {
+                self.dock_ir(padre.to_path_buf());
+            }
+        }
+    }
+
+    fn dock_refrescar(&mut self) {
+        if let Some(r) = self.dock_nav.clone() {
+            self.dock_entradas = usb::listar_rapido(&r);
+        }
+    }
+
+    fn dock_mover_a(&mut self, origen: &std::path::Path, dir_destino: &std::path::Path) {
+        let Some(nombre) = origen.file_name() else {
+            return;
+        };
+        let destino = dir_destino.join(nombre);
+        if origen == &destino {
+            return;
+        }
+        if destino.exists() {
+            self.dock_msg = format!("Ya existe «{}» en esa carpeta.", nombre.to_string_lossy());
+            return;
+        }
+        match std::fs::rename(origen, &destino) {
+            Ok(_) => {
+                self.dock_msg = format!("Movido a «{}».", dir_destino.display());
+                self.dock_sel_ruta = Some(destino);
+            }
+            Err(e) => self.dock_msg = format!("No se pudo mover: {}", e),
+        }
+        self.dock_arrastrando = None;
+        self.dock_refrescar();
+    }
+
+    fn ventana_anadir_archivo_copia(&mut self, ctx: &egui::Context) {
+        let Some(ruta) = self.dock_add_file.clone() else {
+            return;
+        };
+        let p = paleta(tema_actual());
+        let mut abierta = true;
+        let mut elegida: Option<usize> = None;
+        let jobs: Vec<(usize, u32, String)> = self
+            .copias_abiertas
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let e = c.lock().unwrap();
+                (i, e.numero, e.dispositivo.clone())
+            })
+            .collect();
+        egui::Window::new("Añadir archivo a la copia")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Archivo: {}",
+                        ruta.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    ))
+                    .strong()
+                    .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new("Elige a qué copia (dispositivo) añadirlo:")
+                        .size(10.5)
+                        .color(p.tenue),
+                );
+                if jobs.is_empty() {
+                    ui.label("No hay copias abiertas.");
+                }
+                for (i, num, disp) in &jobs {
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "#{} · {}",
+                            num,
+                            if disp.trim().is_empty() { "USB" } else { disp.as_str() }
+                        ));
+                        if ui.button("➕ Añadir").clicked() {
+                            elegida = Some(*i);
+                        }
+                    });
+                }
+                if ui.button("Cancelar").clicked() {
+                    abierta = false;
+                }
+            });
+        if let Some(i) = elegida {
+            if let Some(estado) = self.copias_abiertas.get(i).cloned() {
+                let destino = estado
+                    .lock()
+                    .map(|e| e.destino.clone())
+                    .unwrap_or_default();
+                let nombre = ruta
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let tam = std::fs::metadata(&ruta).map(|m| m.len()).unwrap_or(0);
+                let destino_item = destino.join(RAIZ_CATALOGO).join("Añadidos").join(&nombre);
+                let plan = vec![CopiaItemPlan {
+                    origen: ruta.clone(),
+                    destino: destino_item,
+                    nombre: nombre.clone(),
+                    tam,
+                    estado: 0,
+                }];
+                let mut agregado = false;
+                if let Ok(mut e) = estado.lock() {
+                    let ya = e.plan.iter().any(|pl| pl.origen == ruta);
+                    if !ya {
+                        e.plan.extend(plan);
+                        e.total += tam;
+                        e.detalle.push((nombre, tam as i64));
+                        e.articulos += 1;
+                        e.activo = true;
+                        e.terminado = false;
+                        e.cancelado = false;
+                        e.vivo = true;
+                        agregado = true;
+                    }
+                }
+                if agregado {
+                    self.copia = Some(estado);
+                    self.estado = "Archivo añadido a la copia.".into();
+                } else {
+                    self.estado = "Ese archivo ya estaba en la copia.".into();
+                }
+            }
+            self.dock_add_file = None;
+        } else if !abierta {
+            self.dock_add_file = None;
+        }
+    }
+
+    /// Navegador de archivos dentro del Centro de copias (misma ventana).
+    fn dock_navegador_ui(&mut self, ui: &mut egui::Ui) {
+        let claro = self.dock_claro;
+        let (texto, tenue, borde, pista, sel_bg) = if claro {
+            (
+                egui::Color32::from_rgb(24, 28, 38),
+                egui::Color32::from_rgb(100, 108, 124),
+                egui::Color32::from_rgb(200, 206, 220),
+                egui::Color32::from_rgb(212, 218, 230),
+                egui::Color32::from_rgb(255, 232, 200),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(235, 238, 248),
+                egui::Color32::from_rgb(148, 154, 178),
+                egui::Color32::from_rgb(55, 60, 96),
+                egui::Color32::from_rgb(38, 42, 66),
+                egui::Color32::from_rgb(74, 56, 40),
+            )
+        };
+        let acento = paleta(tema_actual()).acento;
+        let Some(ruta_actual) = self.dock_nav.clone() else {
+            return;
+        };
+        let root = self.dock_root.clone().unwrap_or_else(|| ruta_actual.clone());
+        // Mini barras de las copias que pertenecen a esta unidad.
+        let copias_snap: Vec<(u32, String, bool, bool, f64, u64, u64, usize, usize)> = self
+            .copias_abiertas
+            .iter()
+            .filter_map(|c| {
+                let e = c.lock().ok()?;
+                if e.destino != root {
+                    return None;
+                }
+                let frac = if e.total > 0 {
+                    (e.hechos as f64 / e.total as f64).clamp(0.0, 1.0)
+                } else if e.terminado {
+                    1.0
+                } else {
+                    0.0
+                };
+                let cop = e.plan.iter().filter(|p| p.estado == 2).count();
+                let falt = e.plan.iter().filter(|p| p.estado == 0 || p.estado == 1).count();
+                Some((
+                    e.numero,
+                    e.dispositivo.clone(),
+                    e.activo && !e.terminado,
+                    e.pausado,
+                    frac,
+                    e.hechos,
+                    e.total,
+                    cop,
+                    falt,
+                ))
+            })
+            .collect();
+        for (num, disp, activo, pausado, frac, hechos, total, cop, falt) in &copias_snap {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Copia #{} {} · {}",
+                        num,
+                        if disp.trim().is_empty() { "USB" } else { disp.as_str() },
+                        if *activo {
+                            if *pausado { "pausada" } else { "copiando" }
+                        } else {
+                            "terminada"
+                        }
+                    ))
+                    .size(10.0)
+                    .strong()
+                    .color(texto),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} copiados · {} faltan · {} / {}",
+                        cop,
+                        falt,
+                        fmt_bytes(*hechos),
+                        fmt_bytes(*total)
+                    ))
+                    .size(9.0)
+                    .color(tenue),
+                );
+            });
+            let (barra, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(barra, 5.0, pista);
+            let mut lleno = barra;
+            lleno.set_width(barra.width() * *frac as f32);
+            ui.painter().rect_filled(lleno, 5.0, acento);
+            ui.painter().text(
+                barra.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("{:.0}%", frac * 100.0),
+                egui::FontId::proportional(9.0),
+                egui::Color32::WHITE,
+            );
+            ui.add_space(3.0);
+        }
+        let mut atras = false;
+        let mut adelante = false;
+        let mut subir = false;
+        let mut nueva = false;
+        let mut renombrar = false;
+        let mut borrar = false;
+        let mut organizar = false;
+        let mut add_copia = false;
+        let mut entrar: Option<PathBuf> = None;
+        let mut abrir_archivo: Option<PathBuf> = None;
+        let mut nueva_sel: Option<PathBuf> = None;
+        let mut mover_dest: Option<(PathBuf, PathBuf)> = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("←").on_hover_text("Atrás").clicked() {
+                atras = true;
+            }
+            if ui
+                .add_enabled(!self.dock_fwd.is_empty(), egui::Button::new("→"))
+                .on_hover_text("Adelante")
+                .clicked()
+            {
+                adelante = true;
+            }
+            if ui.small_button("↑").on_hover_text("Subir de carpeta").clicked() {
+                subir = true;
+            }
+            ui.add_space(4.0);
+            if ui.small_button("＋ Carpeta").on_hover_text("Crear carpeta nueva aquí").clicked() {
+                nueva = true;
+            }
+            let hay_sel = self.dock_sel_ruta.is_some();
+            if ui
+                .add_enabled(hay_sel, egui::Button::new("✏"))
+                .on_hover_text("Renombrar (F2)")
+                .clicked()
+            {
+                renombrar = true;
+            }
+            if ui
+                .add_enabled(hay_sel, egui::Button::new("🗑"))
+                .on_hover_text("Borrar (Supr)")
+                .clicked()
+            {
+                borrar = true;
+            }
+            if ui
+                .small_button("➕ Copia")
+                .on_hover_text("Añadir el archivo seleccionado a una copia")
+                .clicked()
+            {
+                add_copia = true;
+            }
+            if root.parent().is_some()
+                && ui
+                    .small_button("🧹")
+                    .on_hover_text("Organizar música y vídeos sueltos en Música / Películas")
+                    .clicked()
+            {
+                organizar = true;
+            }
+        });
+        ui.label(
+            egui::RichText::new(ruta_actual.display().to_string())
+                .size(9.0)
+                .color(tenue),
+        );
+        if let Some(sel) = self.dock_sel_ruta.clone() {
+            if ui.input(|i| i.key_pressed(egui::Key::F2)) {
+                renombrar = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+                borrar = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let es_dir = sel.is_dir();
+                if es_dir {
+                    entrar = Some(sel.clone());
+                } else {
+                    abrir_archivo = Some(sel.clone());
+                }
+            }
+        }
+        ui.separator();
+        let entradas = self.dock_entradas.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("dock_nav_lista")
+            .max_height(240.0)
+            .show(ui, |ui| {
+                if entradas.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Carpeta vacía.")
+                            .size(10.0)
+                            .color(tenue),
+                    );
+                }
+                for e in &entradas {
+                    let es_sel = self.dock_sel_ruta.as_deref() == Some(e.ruta.as_path());
+                    let icono = if e.es_dir {
+                        "📁"
+                    } else if catalogo_core::parse::es_video(&e.nombre) {
+                        "🎬"
+                    } else if catalogo_core::parse::es_audio(&e.nombre) {
+                        "🎵"
+                    } else if catalogo_core::parse::es_imagen(&e.nombre) {
+                        "🖼"
+                    } else {
+                        "📄"
+                    };
+                    let texto_fila = if e.es_dir {
+                        format!("{} {}", icono, e.nombre)
+                    } else {
+                        format!("{} {}   ({})", icono, e.nombre, fmt_bytes(e.tam))
+                    };
+                    let resp = ui.selectable_label(
+                        es_sel,
+                        egui::RichText::new(texto_fila)
+                            .size(11.0)
+                            .color(texto),
+                    );
+                    if resp.clicked() {
+                        nueva_sel = Some(e.ruta.clone());
+                    }
+                    if resp.double_clicked() {
+                        if e.es_dir {
+                            entrar = Some(e.ruta.clone());
+                        } else {
+                            abrir_archivo = Some(e.ruta.clone());
+                        }
+                    }
+                    let drag = ui.interact(
+                        resp.rect,
+                        ui.id().with(("dockdrag", &e.ruta)),
+                        egui::Sense::drag(),
+                    );
+                    if drag.drag_started() {
+                        self.dock_arrastrando = Some(e.ruta.clone());
+                    }
+                    if e.es_dir {
+                        if let Some(src) = self.dock_arrastrando.clone() {
+                            if drag.hovered() && ui.input(|i| i.pointer.any_released()) && src != e.ruta {
+                                mover_dest = Some((src, e.ruta.clone()));
+                            }
+                            if drag.hovered() {
+                                ui.painter().rect_stroke(
+                                    resp.rect.expand(1.0),
+                                    4.0,
+                                    egui::Stroke::new(1.5, acento),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button(if e.es_dir { "Abrir carpeta" } else { "Abrir archivo" }).clicked() {
+                            if e.es_dir {
+                                entrar = Some(e.ruta.clone());
+                            } else {
+                                abrir_archivo = Some(e.ruta.clone());
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Renombrar (F2)").clicked() {
+                            nueva_sel = Some(e.ruta.clone());
+                            renombrar = true;
+                            ui.close();
+                        }
+                        if ui.button("🗑 Borrar").clicked() {
+                            nueva_sel = Some(e.ruta.clone());
+                            borrar = true;
+                            ui.close();
+                        }
+                        if !e.es_dir && ui.button("➕ Añadir a copia").clicked() {
+                            nueva_sel = Some(e.ruta.clone());
+                            add_copia = true;
+                            ui.close();
+                        }
+                        if e.es_dir && ui.button("🧹 Organizar aquí").clicked() {
+                            self.organizar_confirm = Some(e.ruta.clone());
+                            ui.close();
+                        }
+                    });
+                }
+                let _ = sel_bg;
+            });
+        if let Some(sel) = nueva_sel.clone() {
+            self.dock_sel_ruta = Some(sel);
+        }
+        if let Some((src, dst)) = mover_dest {
+            self.dock_mover_a(&src, &dst);
+        }
+        if subir {
+            self.dock_subir();
+        }
+        if atras {
+            self.dock_atras();
+        }
+        if adelante {
+            self.dock_adelante();
+        }
+        if nueva {
+            self.dock_nueva = Some(String::new());
+        }
+        if renombrar {
+            if let Some(sel) = self.dock_sel_ruta.clone() {
+                let nombre = sel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.dock_f2 = Some((sel, nombre));
+            }
+        }
+        if borrar {
+            if let Some(sel) = self.dock_sel_ruta.clone() {
+                self.dock_borrar = Some(sel);
+            }
+        }
+        if add_copia {
+            if let Some(sel) = self.dock_sel_ruta.clone() {
+                if !sel.is_dir() {
+                    self.dock_add_file = Some(sel);
+                } else {
+                    self.dock_msg = "Selecciona un archivo (no una carpeta) para añadirlo a la copia.".into();
+                }
+            }
+        }
+        if organizar {
+            self.organizar_confirm = Some(root.clone());
+        }
+        if let Some(r) = entrar {
+            self.dock_ir(r);
+        }
+        if let Some(f) = abrir_archivo {
+            let _ = catalogo_core::proc::comando("cmd")
+                .args(["/C", "start", "", &f.display().to_string()])
+                .spawn();
+        }
+        if !self.dock_msg.is_empty() {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(&self.dock_msg)
+                    .size(9.5)
+                    .color(tenue),
+            );
+        }
+        let _ = borde;
+    }
+
+    fn ventana_dock_aux(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        // Renombrar archivo/carpeta
+        if let Some((ruta, texto)) = self.dock_f2.clone() {
+            let mut abierto = true;
+            let mut valor = texto.clone();
+            let mut aplicar = false;
+            egui::Window::new("Renombrar")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Nuevo nombre").size(10.5).color(p.tenue));
+                    let resp = ui.add(egui::TextEdit::singleline(&mut valor).desired_width(280.0));
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        aplicar = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Guardar").clicked() {
+                            aplicar = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            abierto = false;
+                        }
+                    });
+                });
+            if aplicar {
+                match usb::renombrar(&ruta, valor.trim()) {
+                    Ok(_) => self.dock_msg = "Renombrado.".into(),
+                    Err(e) => self.dock_msg = format!("Error: {}", e),
+                }
+                self.dock_refrescar();
+                self.dock_f2 = None;
+            } else if !abierto {
+                self.dock_f2 = None;
+            } else {
+                self.dock_f2 = Some((ruta, valor));
+            }
+        }
+        // Nueva carpeta
+        if let Some(texto) = self.dock_nueva.clone() {
+            let mut abierto = true;
+            let mut valor = texto;
+            let mut aplicar = false;
+            egui::Window::new("Nueva carpeta")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut valor).desired_width(280.0));
+                    ui.horizontal(|ui| {
+                        if ui.button("Crear").clicked() {
+                            aplicar = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            abierto = false;
+                        }
+                    });
+                });
+            if aplicar {
+                if let Some(actual) = self.dock_nav.clone() {
+                    match usb::nueva_carpeta(&actual, valor.trim()) {
+                        Ok(_) => self.dock_msg = "Carpeta creada.".into(),
+                        Err(e) => self.dock_msg = format!("Error: {}", e),
+                    }
+                    self.dock_refrescar();
+                }
+                self.dock_nueva = None;
+            } else if !abierto {
+                self.dock_nueva = None;
+            } else {
+                self.dock_nueva = Some(valor);
+            }
+        }
+        // Confirmar borrado
+        if let Some(ruta) = self.dock_borrar.clone() {
+            let mut confirmar = false;
+            let mut cancelar = false;
+            egui::Window::new("Borrar")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "¿Borrar «{}»?",
+                            ruta.file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default()
+                        ))
+                        .strong(),
+                    );
+                    ui.label(
+                        egui::RichText::new("No se puede deshacer.")
+                            .size(10.0)
+                            .color(p.tenue),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("🗑 Borrar").clicked() {
+                            confirmar = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            cancelar = true;
+                        }
+                    });
+                });
+            if confirmar {
+                borrar_rutas(&[ruta]);
+                self.dock_msg = "Borrado.".into();
+                self.dock_refrescar();
+                self.dock_borrar = None;
+            } else if cancelar {
+                self.dock_borrar = None;
+            }
+        }
+    }
+
     fn ventana_dock(&mut self, ctx: &egui::Context) {
         let mut abierta = self.mostrar_dock;
         let mut cerrar_dock = false;
@@ -8359,6 +9056,10 @@ capitulos={}
                     }
                 });
             });
+            if self.dock_nav.is_some() {
+                self.dock_navegador_ui(ui);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("📋 Centro de copias")
@@ -8768,7 +9469,7 @@ capitulos={}
             self.expulsar_destino(&d);
         }
         if let Some(d) = abrir_ex {
-            self.abrir_explorador_de(&d);
+            self.dock_abrir_unidad(&d);
         }
         if let Some((ruta, txt)) = ren_guardar {
             let letra = ruta
