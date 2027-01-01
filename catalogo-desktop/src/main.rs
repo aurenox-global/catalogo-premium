@@ -1508,7 +1508,12 @@ struct App {
     arrastrando_item: Option<MediaItem>,
     dock_drop_rects: Vec<(std::path::PathBuf, egui::Rect)>,
     dock_marcados: std::collections::HashSet<std::path::PathBuf>,
-    dock_cont: Option<(std::path::PathBuf, Vec<std::path::PathBuf>, String)>,
+    dock_cont: Option<(
+        std::path::PathBuf,
+        Vec<std::path::PathBuf>,
+        String,
+        Option<(String, std::path::PathBuf)>,
+    )>,
     dock_vista_mosaico: bool,
     dock_portapapeles: Option<(std::path::PathBuf, bool)>,
     dock_rx: Option<std::sync::mpsc::Receiver<(std::path::PathBuf, Vec<usb::Entrada>)>>,
@@ -9222,7 +9227,9 @@ capitulos={}
             objetivos.sort();
             if let Some(primero) = objetivos.first().cloned() {
                 if let Some(carpeta) = primero.parent().map(|p| p.to_path_buf()) {
-                    self.dock_cont = Some((carpeta, objetivos, "5".into()));
+                    self.estado = "Buscando la serie en el catálogo y los discos…".into();
+                    let res = self.resolver_serie_dock(&carpeta, &objetivos);
+                    self.dock_cont = Some((carpeta, objetivos, "5".into(), res));
                 }
             }
         }
@@ -9248,41 +9255,144 @@ capitulos={}
         let _ = borde;
     }
 
-    fn ventana_continuar_serie(&mut self, ctx: &egui::Context) {
-        let p = paleta(tema_actual());
-        let Some((carpeta, objetivos, mut n_txt)) = self.dock_cont.clone() else {
-            return;
-        };
-        let folder_name = carpeta
+    /// Busca en el catálogo y en los discos (raíces) la carpeta de la serie
+    /// que corresponde a una carpeta/archivos del dispositivo.
+    fn resolver_serie_dock(
+        &self,
+        carpeta: &std::path::Path,
+        objetivos: &[std::path::PathBuf],
+    ) -> Option<(String, std::path::PathBuf)> {
+        fn tokens_de(s: &str) -> Vec<String> {
+            sin_acentos(s)
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 3)
+                .map(|w| w.to_string())
+                .collect()
+        }
+        let mut texto = carpeta
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let aguja = sin_acentos(&enriquecer::titulo_limpio(&folder_name)).to_lowercase();
-        // Buscar el título del catálogo que corresponde a esta carpeta (o a la serie).
-        let mut candidato: Option<(String, String)> = None;
-        if aguja.len() >= 3 {
-            let mut mejor = 0usize;
-            for it in &self.items {
-                if !std::path::Path::new(&it.ruta).is_dir() {
-                    continue;
+        for o in objetivos {
+            if let Some(n) = o.file_name() {
+                texto.push(' ');
+                texto.push_str(&n.to_string_lossy());
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(carpeta) {
+            for e in rd.flatten().take(40) {
+                texto.push(' ');
+                texto.push_str(&e.file_name().to_string_lossy());
+            }
+        }
+        let toks: std::collections::HashSet<String> = tokens_de(&texto).into_iter().collect();
+        let ignorar = [
+            "temporada", "temporadas", "capitulo", "capitulos", "caps", "cap",
+            "serie", "series", "policiaco", "policiaca", "comedia", "drama",
+            "accion", "terror", "latino", "espanol", "audio", "dual",
+        ];
+        let puntuar = |ts: &[String]| -> Option<usize> {
+            let utiles: Vec<&String> = ts
+                .iter()
+                .filter(|w| !ignorar.contains(&w.to_string().as_str()))
+                .collect();
+            if utiles.is_empty() {
+                return None;
+            }
+            if utiles.iter().all(|w| toks.contains(w.as_str())) {
+                Some(utiles.len() * 10 + utiles.iter().map(|w| w.len()).sum::<usize>())
+            } else {
+                None
+            }
+        };
+        let mut mejor: Option<(usize, String, std::path::PathBuf)> = None;
+        for it in &self.items {
+            let r = std::path::Path::new(&it.ruta);
+            if !r.is_dir() {
+                continue;
+            }
+            let ts = tokens_de(&enriquecer::titulo_limpio(&it.titulo));
+            if let Some(score) = puntuar(&ts) {
+                if mejor.as_ref().map(|m| score > m.0).unwrap_or(true) {
+                    mejor = Some((score, it.titulo.clone(), r.to_path_buf()));
                 }
-                let t = sin_acentos(&enriquecer::titulo_limpio(&it.titulo)).to_lowercase();
-                if t.len() < 3 {
-                    continue;
+            }
+        }
+        if mejor.is_none() {
+            let raices: Vec<String> = self
+                .db
+                .as_ref()
+                .and_then(|d| d.raices().ok())
+                .map(|v| v.into_iter().map(|r| r.ruta).collect())
+                .unwrap_or_default();
+            for raiz in raices {
+                let base = std::path::PathBuf::from(&raiz);
+                let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+                if let Ok(rd) = std::fs::read_dir(&base) {
+                    let mut n1: Vec<std::path::PathBuf> = rd
+                        .flatten()
+                        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                        .map(|e| e.path())
+                        .collect();
+                    n1.sort();
+                    for d in &n1 {
+                        dirs.push(d.clone());
+                    }
+                    for d in &n1 {
+                        if let Ok(rd2) = std::fs::read_dir(d) {
+                            let mut n2: Vec<std::path::PathBuf> = rd2
+                                .flatten()
+                                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                                .map(|e| e.path())
+                                .collect();
+                            n2.sort();
+                            dirs.extend(n2);
+                        }
+                    }
                 }
-                if t == aguja || aguja.starts_with(&t) || t.starts_with(&aguja) {
-                    let pts = t.len();
-                    if pts > mejor {
-                        mejor = pts;
-                        candidato = Some((it.ruta.clone(), it.titulo.clone()));
+                for d in dirs {
+                    let nombre = d
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let limpio = enriquecer::titulo_limpio(&nombre);
+                    let ts = tokens_de(&limpio);
+                    if let Some(score) = puntuar(&ts) {
+                        let tiene = std::fs::read_dir(&d)
+                            .ok()
+                            .map(|rd| {
+                                rd.flatten().any(|e| {
+                                    e.file_type().map(|t| t.is_file()).unwrap_or(false)
+                                        && catalogo_core::parse::es_video(
+                                            &e.file_name().to_string_lossy(),
+                                        )
+                                })
+                            })
+                            .unwrap_or(false);
+                        if !tiene {
+                            continue;
+                        }
+                        if mejor.as_ref().map(|m| score > m.0).unwrap_or(true) {
+                            mejor = Some((score, limpio, d.clone()));
+                        }
                     }
                 }
             }
         }
+        mejor.map(|(_, t, p)| (t, p))
+    }
+
+    fn ventana_continuar_serie(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let Some((carpeta, objetivos, mut n_txt, candidato_prev)) = self.dock_cont.clone() else {
+            return;
+        };
+        let candidato = candidato_prev;
         let capitulos: Vec<Capitulo> = candidato
             .as_ref()
-            .map(|(r, _)| {
-                capitulos_de(r)
+            .map(|(_, r)| {
+                capitulos_de(&r.to_string_lossy())
                     .into_iter()
                     .filter(|c| {
                         catalogo_core::parse::es_video(
@@ -9359,16 +9469,21 @@ capitulos={}
                         .color(p.tenue),
                 );
                 ui.add_space(4.0);
-                if let Some((_, titulo)) = &candidato {
+                if let Some((titulo, ruta_serie)) = &candidato {
                     ui.label(
-                        egui::RichText::new(format!("Serie en el catálogo: {}", titulo))
+                        egui::RichText::new(format!("Serie encontrada: {}", titulo))
                             .strong()
                             .color(p.texto),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("Carpeta: {}", ruta_serie.display()))
+                            .size(9.5)
+                            .color(p.tenue),
                     );
                 } else {
                     ui.label(
                         egui::RichText::new(
-                            "No se encontró esta serie en el catálogo. Cambia el nombre de la carpeta para que coincida con el título del catálogo.",
+                            "No se encontró esta serie ni en el catálogo ni en los discos. Asegúrate de que la serie está añadida al catálogo o en una carpeta de tus discos.",
                         )
                         .color(p.aviso),
                     );
