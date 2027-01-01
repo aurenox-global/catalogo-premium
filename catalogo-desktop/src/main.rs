@@ -11776,21 +11776,23 @@ capitulos={}
                                 protegida_cambio = Some(x);
                             }
                         } else {
+                            // Modo lista compacta: varias unidades por fila para verlas todas.
                             let mut acc = UnidadAcciones::default();
-                            for u in &lista {
-                                tarjeta_unidad_ui(
-                                    ui,
-                                    &p,
-                                    u,
-                                    &self.estilo_barra,
-                                    None,
-                                    en_lista_raiz(&self.unidades_ocultas, &u.raiz),
-                                    en_lista_raiz(&self.unidades_rapidas, &u.raiz),
-                                    en_lista_raiz(&self.unidades_protegidas, &u.raiz),
-                                    &mut acc,
-                                );
-                                ui.add_space(5.0);
-                            }
+                            let ancho_l = ui.available_width().max(240.0);
+                            let cols = ((ancho_l + 8.0) / (330.0 + 8.0)).floor().max(1.0) as usize;
+                            let ancho_celda =
+                                ((ancho_l - 8.0 * (cols as f32 - 1.0)) / cols as f32).max(220.0);
+                            egui::Grid::new("unidades_lista_compacta")
+                                .num_columns(cols)
+                                .spacing([8.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (i, u) in lista.iter().enumerate() {
+                                        fila_unidad_compacta(ui, &p, u, ancho_celda, &mut acc);
+                                        if (i + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
                             if let Some(u) = acc.abrir {
                                 abrir = Some(u);
                             }
@@ -22086,7 +22088,7 @@ fn tarjeta_unidad_ui(
     };
     let puede_expulsar = tipo == 2 && !es_sistema;
     let puede_reparar = !es_sistema && (tipo == 2 || tipo == 3);
-    egui::Frame::NONE
+    let tarjeta_resp = egui::Frame::NONE
         .fill(p.panel2)
         .corner_radius(12.0)
         .stroke(egui::Stroke::new(1.0, p.borde))
@@ -22239,6 +22241,78 @@ fn tarjeta_unidad_ui(
             });
             });
         });
+    let resp_dbl = ui.interact(
+        tarjeta_resp.response.rect,
+        ui.id().with(("unidad_dbl", &u.raiz)),
+        egui::Sense::click(),
+    );
+    if resp_dbl.double_clicked() {
+        acc.abrir = Some(u.clone());
+    }
+}
+
+/// Fila compacta de unidad para la lista de Dispositivos USB.
+fn fila_unidad_compacta(
+    ui: &mut egui::Ui,
+    p: &Paleta,
+    u: &Unidad,
+    ancho: f32,
+    acc: &mut UnidadAcciones,
+) {
+    let (tipo, es_sistema, _tipo_txt) = datos_unidad_ui(u);
+    let puede_expulsar = tipo == 2 && !es_sistema;
+    let resp = egui::Frame::NONE
+        .fill(p.panel2)
+        .corner_radius(8.0)
+        .stroke(egui::Stroke::new(1.0, p.borde))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ancho);
+            ui.horizontal(|ui| {
+                let nombre = if u.etiqueta.trim().is_empty() {
+                    "Unidad".to_string()
+                } else {
+                    u.etiqueta.clone()
+                };
+                ui.label(
+                    egui::RichText::new(format!("{} ({})", nombre, u.letra))
+                        .size(10.5)
+                        .strong()
+                        .color(p.texto),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} libres de {}",
+                        fmt_bytes(u.libre),
+                        fmt_bytes(u.total)
+                    ))
+                    .size(9.0)
+                    .color(p.tenue),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if puede_expulsar
+                        && boton_base(ui, "Expulsar", BtnClase::Secundario, 54.0, 20.0, 9.0, 4.0)
+                            .clicked()
+                    {
+                        acc.expulsar = Some(u.letra.clone());
+                    }
+                    if boton_base(ui, "Abrir", BtnClase::Primario, 44.0, 20.0, 9.0, 4.0)
+                        .clicked()
+                    {
+                        acc.abrir = Some(u.clone());
+                    }
+                });
+            });
+        })
+        .response;
+    let dbl = ui.interact(
+        resp.rect,
+        ui.id().with(("u_compacta", &u.raiz)),
+        egui::Sense::click(),
+    );
+    if dbl.double_clicked() {
+        acc.abrir = Some(u.clone());
+    }
 }
 
 fn tarjeta_unidad_red_ui(
