@@ -9302,9 +9302,11 @@ capitulos={}
             .resizable(false)
             .default_width(ancho)
             .min_width(340.0)
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -14.0));
-        let _ = h_pant;
-        self.dock_colocado = true;
+            .default_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
+        if !self.dock_colocado {
+            win = win.current_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
+            self.dock_colocado = true;
+        }
         let mut snapshots: Vec<(
             usize,
             u32,
