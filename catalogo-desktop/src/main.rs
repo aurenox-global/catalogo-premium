@@ -1511,6 +1511,8 @@ struct App {
     dock_cont: Option<(std::path::PathBuf, Vec<std::path::PathBuf>, String)>,
     dock_vista_mosaico: bool,
     dock_portapapeles: Option<(std::path::PathBuf, bool)>,
+    dock_rx: Option<std::sync::mpsc::Receiver<(std::path::PathBuf, Vec<usb::Entrada>)>>,
+    dock_cargando: bool,
 }
 
 impl App {
@@ -2353,6 +2355,8 @@ impl App {
             dock_cont: None,
             dock_vista_mosaico: false,
             dock_portapapeles: None,
+            dock_rx: None,
+            dock_cargando: false,
         };
         if std::env::var("CATALOGO_DOCK").ok().as_deref() == Some("1") {
             app.mostrar_dock = true;
@@ -2769,6 +2773,26 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = self.dock_rx.take() {
+            match rx.try_recv() {
+                Ok((ruta, lista)) => {
+                    if self.dock_nav.as_deref() == Some(ruta.as_path()) {
+                        self.dock_entradas = lista;
+                        self.dock_cargando = false;
+                    } else {
+                        self.dock_rx = Some(rx);
+                    }
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.dock_rx = Some(rx);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.dock_cargando = false;
+                }
+            }
+        }
         if (self.letra_zoom - self.letra_aplicada).abs() > 0.005 {
             ctx.set_zoom_factor(self.letra_zoom);
             self.letra_aplicada = self.letra_zoom;
@@ -8286,9 +8310,19 @@ capitulos={}
         self.abrir_carpeta_ex(destino.to_path_buf());
     }
 
+    /// Lista una carpeta en segundo plano (para no congelar la interfaz
+    /// cuando la unidad es grande o lenta).
     fn dock_listar(&mut self, ruta: &std::path::Path) {
-        self.dock_entradas = usb::listar_rapido(ruta);
+        self.dock_entradas.clear();
         self.dock_sel_ruta = None;
+        self.dock_cargando = true;
+        let r = ruta.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lista = usb::listar_rapido(&r);
+            let _ = tx.send((r, lista));
+        });
+        self.dock_rx = Some(rx);
     }
 
     fn dock_abrir_unidad(&mut self, destino: &std::path::Path) {
@@ -8401,7 +8435,7 @@ capitulos={}
 
     fn dock_refrescar(&mut self) {
         if let Some(r) = self.dock_nav.clone() {
-            self.dock_entradas = usb::listar_rapido(&r);
+            self.dock_listar(&r);
         }
     }
 
@@ -8798,9 +8832,13 @@ capitulos={}
             .show(ui, |ui| {
                 if entradas.is_empty() {
                     ui.label(
-                        egui::RichText::new("Carpeta vacía.")
-                            .size(10.0)
-                            .color(tenue),
+                        egui::RichText::new(if self.dock_cargando {
+                            "Cargando carpeta…"
+                        } else {
+                            "Carpeta vacía."
+                        })
+                        .size(10.0)
+                        .color(tenue),
                     );
                 }
                 let icono_de = |e: &usb::Entrada| -> &'static str {
