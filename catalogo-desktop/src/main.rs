@@ -1864,7 +1864,14 @@ impl App {
         let copia_estructura = db
             .as_ref()
             .and_then(|d| d.get_config("copia_estructura").ok().flatten())
-            .unwrap_or_else(|| "categoria".to_string());
+            .map(|v| {
+                if v == "fecha" {
+                    "categoria_fecha".to_string()
+                } else {
+                    v
+                }
+            })
+            .unwrap_or_else(|| "categoria_fecha".to_string());
         let usb_win_w = db
             .as_ref()
             .and_then(|d| d.get_config("usb_win_w").ok().flatten())
@@ -8843,9 +8850,10 @@ capitulos={}
         let mut ctx_copiar: Option<PathBuf> = None;
         let mut ctx_cortar: Option<PathBuf> = None;
         let sel_actual_prev = self.dock_sel_ruta.clone();
+        let alto_nav = (ui.available_height() - 120.0).clamp(140.0, 1000.0);
         egui::ScrollArea::vertical()
             .id_salt("dock_nav_lista")
-            .max_height(360.0)
+            .max_height(alto_nav)
             .show(ui, |ui| {
                 if entradas.is_empty() {
                     ui.label(
@@ -9760,9 +9768,9 @@ capitulos={}
             .open(&mut abierta)
             .collapsible(false)
             .resizable(true)
-            .default_width(480.0)
-            .min_width(360.0)
-            .max_width(760.0)
+            .default_size(egui::vec2(520.0, 600.0))
+            .min_size(egui::vec2(360.0, 260.0))
+            .max_size(egui::vec2(920.0, 1200.0))
             .default_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
         if !self.dock_colocado {
             win = win.current_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
@@ -9844,7 +9852,7 @@ capitulos={}
                 .inner_margin(12.0),
         )
         .show(ctx, |ui| {
-            let ancho_fijo = ui.available_width().clamp(320.0, 732.0);
+            let ancho_fijo = ui.available_width().clamp(320.0, 892.0);
             ui.set_max_width(ancho_fijo);
             ui.horizontal(|ui| {
                 ui.label(
@@ -9963,9 +9971,10 @@ capitulos={}
                     .color(tenue),
                 );
             }
+            let alto_copias = (ui.available_height() - 170.0).clamp(140.0, 900.0);
             egui::ScrollArea::vertical()
                 .id_salt("dock_copias")
-                .max_height(300.0)
+                .max_height(alto_copias)
                 .show(ui, |ui| {
                     for s in &snapshots {
                         let (
@@ -19169,6 +19178,7 @@ capitulos={}
                 ui.horizontal(|ui| {
                     ui.label("Estructura:");
                     let etiqueta = match self.copia_estructura.as_str() {
+                        "categoria_fecha" => "Por categoría y fecha",
                         "categoria" => "Por categoría",
                         "fecha" => "Por fecha",
                         _ => "Actual",
@@ -19177,6 +19187,10 @@ capitulos={}
                         .selected_text(egui::RichText::new(etiqueta).size(11.0))
                         .show_ui(ui, |ui| {
                             for (k, t) in [
+                                (
+                                    "categoria_fecha",
+                                    "Por categoría y fecha (CATÁLOGO PREMIUM / Películas (2027-01-01) / Título)",
+                                ),
                                 ("categoria", "Por categoría (CATÁLOGO PREMIUM / Categoría / Título)"),
                                 ("actual", "Plano (CATÁLOGO PREMIUM / Título)"),
                                 ("fecha", "Por fecha (CATÁLOGO PREMIUM / Fecha / Título)"),
@@ -22911,6 +22925,14 @@ fn dir_remoto_base(raiz: &str, estructura: &str, categoria: &str, fecha: &str) -
             }
         }
         "fecha" => format!("{}/{}", raiz, fecha),
+        "categoria_fecha" => {
+            let c = carpeta_categoria(categoria);
+            if c.trim().is_empty() {
+                format!("{}/{}", raiz, fecha)
+            } else {
+                format!("{}/{} ({})", raiz, c, fecha)
+            }
+        }
         _ => raiz.to_string(),
     }
 }
@@ -23392,6 +23414,14 @@ fn dir_base_destino(raiz: &Path, estructura: &str, categoria: &str, fecha: &str)
             }
         }
         "fecha" => raiz.join(fecha),
+        "categoria_fecha" => {
+            let c = carpeta_categoria(categoria);
+            if c.trim().is_empty() {
+                raiz.join(fecha)
+            } else {
+                raiz.join(format!("{} ({})", c, fecha))
+            }
+        }
         _ => raiz.to_path_buf(),
     }
 }
