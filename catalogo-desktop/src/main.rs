@@ -8680,7 +8680,7 @@ capitulos={}
         let entradas = self.dock_entradas.clone();
         egui::ScrollArea::vertical()
             .id_salt("dock_nav_lista")
-            .max_height(240.0)
+            .max_height(360.0)
             .show(ui, |ui| {
                 if entradas.is_empty() {
                     ui.label(
@@ -9014,11 +9014,9 @@ capitulos={}
             .resizable(false)
             .default_width(ancho)
             .min_width(340.0)
-            .default_pos(egui::pos2(14.0, (h_pant - 470.0).max(40.0)));
-        if !self.dock_colocado {
-            win = win.current_pos(egui::pos2(14.0, (h_pant - 470.0).max(40.0)));
-            self.dock_colocado = true;
-        }
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -14.0));
+        let _ = h_pant;
+        self.dock_colocado = true;
         let mut snapshots: Vec<(
             usize,
             u32,
@@ -9240,6 +9238,38 @@ capitulos={}
                             segs,
                         ) = s;
                         let es_sel = sel_actual == Some(*numero);
+                        // Datos en vivo del plan para quitar archivos y precio por GB.
+                        let (pend_list, restantes, pago_num, pago_txt) =
+                            match self.copias_abiertas.iter().find_map(|c| {
+                                let e = c.lock().ok()?;
+                                if e.numero == *numero {
+                                    let list: Vec<(usize, String, u64)> = e
+                                        .plan
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, p)| p.estado == 0 || p.estado == 1)
+                                        .map(|(j, p)| (j, p.nombre.clone(), p.tam))
+                                        .collect();
+                                    let rest: u64 = list.iter().map(|x| x.2).sum();
+                                    Some((list, rest))
+                                } else {
+                                    None
+                                }
+                            }) {
+                                Some((l, r)) => (l, r, self.precio_gb_num(r as i64), String::new()),
+                                None => (Vec::new(), 0, 0.0, String::new()),
+                            };
+                        let pago_txt = if pago_txt.is_empty() {
+                            precios::dinero(pago_num)
+                        } else {
+                            pago_txt
+                        };
+                        let nombre_disp = disp
+                            .split('(')
+                            .next()
+                            .unwrap_or("cliente")
+                            .trim()
+                            .to_string();
                         let marco = if es_sel {
                             egui::Frame::NONE
                                 .fill(if claro {
@@ -9373,8 +9403,9 @@ capitulos={}
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "A pagar: {}",
-                                            precios::dinero(*importe)
+                                            "A pagar: {}  ({} GB)",
+                                            pago_txt,
+                                            format!("{:.2}", restantes as f64 / 1_000_000_000.0)
                                         ))
                                         .size(10.5)
                                         .strong()
@@ -9403,8 +9434,71 @@ capitulos={}
                                                 destino.display().to_string(),
                                             ));
                                         }
+                                        if ui
+                                            .small_button("Decir precio")
+                                            .on_hover_text("Lo dice en voz alta al cliente")
+                                            .clicked()
+                                        {
+                                            acciones.push((
+                                                "decir".into(),
+                                                format!(
+                                                    "{}|{}|{}",
+                                                    numero,
+                                                    nombre_disp,
+                                                    pago_num.round() as i64
+                                                ),
+                                            ));
+                                        }
+                                        if ui
+                                            .small_button("Cancelar copia")
+                                            .on_hover_text("Deja de copiar y quita la copia")
+                                            .clicked()
+                                        {
+                                            acciones.push(("cancelar".into(), numero.to_string()));
+                                        }
                                     }
                                 });
+                                if !pend_list.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("Archivos por copiar (quita los que no quieras):")
+                                            .size(9.0)
+                                            .color(tenue),
+                                    );
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("dock_pend", numero))
+                                        .max_height(78.0)
+                                        .show(ui, |ui| {
+                                            for (pi, nombre, tam) in &pend_list {
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(format!(
+                                                                "{} ({})",
+                                                                nombre,
+                                                                fmt_bytes(*tam)
+                                                            ))
+                                                            .size(9.0)
+                                                            .color(tenue),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui.small_button("Quitar").clicked() {
+                                                                acciones.push((
+                                                                    "quitar".into(),
+                                                                    format!("{}|{}", numero, pi),
+                                                                ));
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        });
+                                }
                                 if !actual.is_empty() && *activo {
                                     ui.label(
                                         egui::RichText::new(format!("Copiando: {}", actual))
@@ -9558,6 +9652,39 @@ capitulos={}
                     }
                 }
                 "ren_cancelar" => self.dock_ren = None,
+                "quitar" => {
+                    let mut it = val.split('|');
+                    let num = it.next().and_then(|v| v.parse::<u32>().ok());
+                    let idx = it.next().and_then(|v| v.parse::<usize>().ok());
+                    if let (Some(num), Some(idx)) = (num, idx) {
+                        for c in &self.copias_abiertas {
+                            if let Ok(mut e) = c.lock() {
+                                if e.numero == num {
+                                    if let Some(p) = e.plan.get_mut(idx) {
+                                        if p.estado == 0 {
+                                            p.estado = 3;
+                                            let tam = p.tam;
+                                            e.total = e.total.saturating_sub(tam);
+                                            e.mensaje = "Archivo quitado de la copia.".into();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "cancelar" => {
+                    if let Ok(num) = val.parse::<u32>() {
+                        cancelar_copia(self, num);
+                    }
+                }
+                "decir" => {
+                    let mut it = val.split('|');
+                    let _num = it.next();
+                    let nombre = it.next().unwrap_or("cliente");
+                    let monto = it.next().unwrap_or("0");
+                    hablar_texto(&format!("{}, pagas {} pesos", nombre, monto));
+                }
                 _ => {}
             }
         }
@@ -12005,10 +12132,9 @@ capitulos={}
             self.estado.clear();
         }
         if let Some(u) = abrir {
-            self.abrir_carpeta_ex(u.raiz.clone());
-            self.ex_msg.clear();
-            self.unidad_sel = Some(u);
             self.mostrar_unidades = false;
+            abierta = false;
+            self.dock_abrir_unidad(&u.raiz);
         }
         if !abierta {
             self.tel_cargado = false;
@@ -17807,21 +17933,14 @@ capitulos={}
                             );
                         }
                         ui.label(&mensaje);
-                        let importe_vivo = match self.precios.modo {
-                            Modo::Categoria => {
-                                if total > 0 {
-                                    importe_estado * (hechos as f64 / total as f64)
-                                } else {
-                                    importe_estado
-                                }
-                            }
-                            _ => self.precio_gb_num(hechos as i64),
-                        };
+                        let importe_vivo = self.precio_gb_num(hechos as i64);
+                        let importe_total_gb = self.precio_gb_num(total as i64);
                         ui.label(
                             egui::RichText::new(format!(
-                                "A pagar según lo copiado: {}  ·  Total: {}",
+                                "A pagar según lo copiado: {}  ·  Total: {} ({:.2} GB)",
                                 precios::dinero(importe_vivo),
-                                precios::dinero(importe_estado)
+                                precios::dinero(importe_total_gb),
+                                total as f64 / 1_000_000_000.0
                             ))
                             .size(12.0)
                             .strong()
@@ -17876,9 +17995,15 @@ capitulos={}
                                     e.pausado = false;
                                 }
                                 if ui.button("⛔ Cancelar").clicked() {
-                                    let mut e = estado.lock().unwrap();
-                                    e.cancelado = true;
-                                    e.pausado = false;
+                                    let num = estado.lock().map(|e| e.numero).unwrap_or(0);
+                                    if num > 0 {
+                                        cancelar_copia(self, num);
+                                    } else {
+                                        let mut e = estado.lock().unwrap();
+                                        e.cancelado = true;
+                                        e.pausado = false;
+                                        e.vivo = false;
+                                    }
                                 }
                                 if ui
                                     .button("➕ Otra copia")
@@ -23141,6 +23266,49 @@ fn ejecutar_accion_final(accion: &str) {
         _ => return,
     };
     let _ = catalogo_core::proc::comando("cmd").args(["/C", cmd]).spawn();
+}
+
+/// Dice un texto en voz alta (Windows, voz del sistema).
+fn hablar_texto(texto: &str) {
+    let limpio: String = texto
+        .chars()
+        .map(|c| if c == '\'' || c == '"' || c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let ps = format!(
+        "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate=0; $s.Speak('{}')",
+        limpio
+    );
+    let _ = catalogo_core::proc::comando("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .spawn();
+}
+
+/// Cancela una copia: deja de copiar ya, cierra su hilo y la quita de la lista.
+fn cancelar_copia(app: &mut App, numero: u32) {
+    let mut destino: Option<std::path::PathBuf> = None;
+    let mut encontrada = false;
+    for c in &app.copias_abiertas {
+        if let Ok(mut e) = c.lock() {
+            if e.numero == numero {
+                e.cancelado = true;
+                e.pausado = false;
+                e.vivo = false;
+                e.activo = false;
+                e.terminado = true;
+                e.mensaje = "Copia cancelada.".into();
+                encontrada = true;
+            }
+        }
+    }
+    if encontrada {
+        app.copias_abiertas
+            .retain(|c| c.lock().map(|e| e.numero != numero).unwrap_or(false));
+        if app.copia.as_ref().map(|c| c.lock().map(|e| e.numero == numero).unwrap_or(false)).unwrap_or(false) {
+            app.copia = None;
+        }
+        app.estado = "Copia cancelada y quitada de la lista.".into();
+    }
+    let _ = destino.take();
 }
 
 fn nuevo_numero_copia(app: &App) -> u32 {
