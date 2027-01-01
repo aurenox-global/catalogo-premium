@@ -403,7 +403,16 @@ static MONEDA: std::sync::LazyLock<std::sync::Mutex<String>> =
 pub fn configurar_moneda(simbolo: &str) {
     if let Ok(mut g) = MONEDA.lock() {
         let t = simbolo.trim();
-        *g = if t.is_empty() { "$".into() } else { t.to_string() };
+        // Si en "Moneda" se escribió un número (p. ej. 30) no es un símbolo:
+        // se usa "$" para que 30 se vea como "30$".
+        let es_numero = !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ',' || c == ' ');
+        *g = if t.is_empty() || es_numero {
+            "$".into()
+        } else {
+            t.to_string()
+        };
     }
 }
 

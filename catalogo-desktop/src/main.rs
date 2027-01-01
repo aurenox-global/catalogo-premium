@@ -1684,11 +1684,23 @@ impl App {
             .as_ref()
             .and_then(|d| d.get_config("pago_confirmacion").ok().flatten())
             .unwrap_or_default();
-        let moneda = db
+        let mut moneda = db
             .as_ref()
             .and_then(|d| d.get_config("moneda").ok().flatten())
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| "$".to_string());
+        // Si en Moneda quedo un número (p. ej. 30), corregir a "$".
+        if !moneda.trim().is_empty()
+            && moneda
+                .trim()
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ',' || c == ' ')
+        {
+            moneda = "$".to_string();
+            if let Some(d) = &db {
+                let _ = d.set_config("moneda", "$");
+            }
+        }
         precios::configurar_moneda(&moneda);
         let burbuja_activa = db
             .as_ref()
@@ -9632,9 +9644,10 @@ capitulos={}
         let mut win = egui::Window::new("Centro de copias")
             .open(&mut abierta)
             .collapsible(false)
-            .resizable(false)
-            .default_width(ancho)
-            .min_width(340.0)
+            .resizable(true)
+            .default_width(480.0)
+            .min_width(360.0)
+            .max_width(760.0)
             .default_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
         if !self.dock_colocado {
             win = win.current_pos(egui::pos2(14.0, (h_pant - 640.0).max(20.0)));
@@ -9716,8 +9729,7 @@ capitulos={}
                 .inner_margin(12.0),
         )
         .show(ctx, |ui| {
-            let ancho_fijo = (ancho - 28.0).max(300.0);
-            ui.set_min_width(ancho_fijo);
+            let ancho_fijo = ui.available_width().clamp(320.0, 732.0);
             ui.set_max_width(ancho_fijo);
             ui.horizontal(|ui| {
                 ui.label(
@@ -19765,6 +19777,22 @@ capitulos={}
                                             }
                                         }
                                     });
+                                ui.add_space(4.0);
+                                if boton_primario(ui, "💾 Guardar método de copia").clicked() {
+                                    if let Some(db) = &self.db {
+                                        let _ = db.set_config("copia_motor", self.copia_motor.trim());
+                                        let _ = db.set_config("copia_exe", self.copia_exe.trim());
+                                        let _ = db.set_config("copia_args", self.copia_args.trim());
+                                    }
+                                    self.estado = format!(
+                                        "Método de copia guardado: {}",
+                                        match self.copia_motor.as_str() {
+                                            "windows" => "Windows (robocopy)",
+                                            "externo" => "programa externo",
+                                            _ => "Catálogo (integrado)",
+                                        }
+                                    );
+                                }
                                 if self.copia_motor == "externo" {
                                     ui.add_space(6.0);
                                     ui.label(
@@ -22576,12 +22604,16 @@ fn tarjeta_unidad_ui(
             });
             });
         });
-    let resp_dbl = ui.interact(
-        tarjeta_resp.response.rect,
-        ui.id().with(("unidad_dbl", &u.raiz)),
-        egui::Sense::click(),
-    );
-    if resp_dbl.double_clicked() {
+    // Doble clic sobre la tarjeta (sin crear otro widget encima que
+    // bloquearia los botones Abrir / Reparar / Expulsar / Ojo...).
+    let dbl = ui.input(|i| {
+        i.pointer.button_double_clicked(egui::PointerButton::Primary)
+            && i.pointer
+                .interact_pos()
+                .map(|p| tarjeta_resp.response.rect.contains(p))
+                .unwrap_or(false)
+    });
+    if dbl {
         acc.abrir = Some(u.clone());
     }
 }
@@ -22640,12 +22672,14 @@ fn fila_unidad_compacta(
             });
         })
         .response;
-    let dbl = ui.interact(
-        resp.rect,
-        ui.id().with(("u_compacta", &u.raiz)),
-        egui::Sense::click(),
-    );
-    if dbl.double_clicked() {
+    let dbl = ui.input(|i| {
+        i.pointer.button_double_clicked(egui::PointerButton::Primary)
+            && i.pointer
+                .interact_pos()
+                .map(|p| resp.rect.contains(p))
+                .unwrap_or(false)
+    });
+    if dbl {
         acc.abrir = Some(u.clone());
     }
 }
