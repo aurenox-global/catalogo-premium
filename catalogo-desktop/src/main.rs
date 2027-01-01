@@ -1507,6 +1507,8 @@ struct App {
     dock_msg: String,
     arrastrando_item: Option<MediaItem>,
     dock_drop_rects: Vec<(std::path::PathBuf, egui::Rect)>,
+    dock_marcados: std::collections::HashSet<std::path::PathBuf>,
+    dock_cont: Option<(std::path::PathBuf, Vec<std::path::PathBuf>, String)>,
 }
 
 impl App {
@@ -2345,6 +2347,8 @@ impl App {
             dock_msg: String::new(),
             arrastrando_item: None,
             dock_drop_rects: Vec::new(),
+            dock_marcados: std::collections::HashSet::new(),
+            dock_cont: None,
         };
         if std::env::var("CATALOGO_DOCK").ok().as_deref() == Some("1") {
             app.mostrar_dock = true;
@@ -4810,6 +4814,9 @@ impl eframe::App for App {
         }
         if self.dock_f2.is_some() || self.dock_nueva.is_some() || self.dock_borrar.is_some() {
             self.ventana_dock_aux(ctx);
+        }
+        if self.dock_cont.is_some() {
+            self.ventana_continuar_serie(ctx);
         }
         if self.cat_limpiar.is_some() {
             self.ventana_confirmar_limpiar(ctx);
@@ -8286,6 +8293,7 @@ capitulos={}
         self.dock_fwd.clear();
         self.dock_nav = Some(destino.to_path_buf());
         self.dock_msg.clear();
+        self.dock_marcados.clear();
         let r = destino.to_path_buf();
         self.dock_listar(&r);
         self.mostrar_dock = true;
@@ -8301,6 +8309,7 @@ capitulos={}
         self.dock_nav = Some(ruta.clone());
         self.dock_listar(&ruta);
         self.dock_sel_ruta = None;
+        self.dock_marcados.clear();
     }
 
     fn dock_atras(&mut self) {
@@ -8602,6 +8611,7 @@ capitulos={}
         let mut borrar = false;
         let mut organizar = false;
         let mut add_copia = false;
+        let mut continuar_serie = false;
         let mut entrar: Option<PathBuf> = None;
         let mut abrir_archivo: Option<PathBuf> = None;
         let mut nueva_sel: Option<PathBuf> = None;
@@ -8645,6 +8655,17 @@ capitulos={}
                 .clicked()
             {
                 add_copia = true;
+            }
+            let hay_video = self.dock_sel_ruta.as_ref().map(|p| !p.is_dir() && catalogo_core::parse::es_video(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).unwrap_or(false)
+                || self.dock_marcados.iter().any(|p| p.is_file());
+            if ui
+                .add_enabled(hay_video, egui::Button::new("Continuar serie"))
+                .on_hover_text(
+                    "Borra los capítulos marcados de esta carpeta y copia los siguientes del catálogo aquí mismo (Ctrl+clic marca varios)",
+                )
+                .clicked()
+            {
+                continuar_serie = true;
             }
             if root.parent().is_some()
                 && ui
@@ -8691,6 +8712,7 @@ capitulos={}
                 }
                 for e in &entradas {
                     let es_sel = self.dock_sel_ruta.as_deref() == Some(e.ruta.as_path());
+                    let marcado = self.dock_marcados.contains(&e.ruta);
                     let icono = if e.es_dir {
                         "[Carpeta]"
                     } else if catalogo_core::parse::es_video(&e.nombre) {
@@ -8703,18 +8725,32 @@ capitulos={}
                         "[Archivo]"
                     };
                     let texto_fila = if e.es_dir {
-                        format!("{} {}", icono, e.nombre)
+                        format!("{}{} {}", if marcado { "[x] " } else { "" }, icono, e.nombre)
                     } else {
-                        format!("{} {}   ({})", icono, e.nombre, fmt_bytes(e.tam))
+                        format!(
+                            "{}{} {}   ({})",
+                            if marcado { "[x] " } else { "" },
+                            icono,
+                            e.nombre,
+                            fmt_bytes(e.tam)
+                        )
                     };
                     let resp = ui.selectable_label(
-                        es_sel,
+                        es_sel || marcado,
                         egui::RichText::new(texto_fila)
                             .size(11.0)
-                            .color(texto),
+                            .color(if marcado { acento } else { texto }),
                     );
                     if resp.clicked() {
-                        nueva_sel = Some(e.ruta.clone());
+                        if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) && e.ruta.is_file() {
+                            if self.dock_marcados.contains(&e.ruta) {
+                                self.dock_marcados.remove(&e.ruta);
+                            } else {
+                                self.dock_marcados.insert(e.ruta.clone());
+                            }
+                        } else {
+                            nueva_sel = Some(e.ruta.clone());
+                        }
                     }
                     if resp.double_clicked() {
                         if e.es_dir {
@@ -8819,6 +8855,32 @@ capitulos={}
                 }
             }
         }
+        if continuar_serie {
+            let mut objetivos: Vec<PathBuf> = self
+                .dock_marcados
+                .iter()
+                .filter(|p| {
+                    p.is_file()
+                        && catalogo_core::parse::es_video(
+                            &p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                        )
+                })
+                .cloned()
+                .collect();
+            if objetivos.is_empty() {
+                if let Some(sel) = self.dock_sel_ruta.clone() {
+                    if sel.is_file() {
+                        objetivos.push(sel);
+                    }
+                }
+            }
+            objetivos.sort();
+            if let Some(primero) = objetivos.first().cloned() {
+                if let Some(carpeta) = primero.parent().map(|p| p.to_path_buf()) {
+                    self.dock_cont = Some((carpeta, objetivos, "5".into()));
+                }
+            }
+        }
         if organizar {
             self.organizar_confirm = Some(root.clone());
         }
@@ -8839,6 +8901,232 @@ capitulos={}
             );
         }
         let _ = borde;
+    }
+
+    fn ventana_continuar_serie(&mut self, ctx: &egui::Context) {
+        let p = paleta(tema_actual());
+        let Some((carpeta, objetivos, mut n_txt)) = self.dock_cont.clone() else {
+            return;
+        };
+        let folder_name = carpeta
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let aguja = sin_acentos(&enriquecer::titulo_limpio(&folder_name)).to_lowercase();
+        // Buscar el título del catálogo que corresponde a esta carpeta (o a la serie).
+        let mut candidato: Option<(String, String)> = None;
+        if aguja.len() >= 3 {
+            let mut mejor = 0usize;
+            for it in &self.items {
+                if !std::path::Path::new(&it.ruta).is_dir() {
+                    continue;
+                }
+                let t = sin_acentos(&enriquecer::titulo_limpio(&it.titulo)).to_lowercase();
+                if t.len() < 3 {
+                    continue;
+                }
+                if t == aguja || aguja.starts_with(&t) || t.starts_with(&aguja) {
+                    let pts = t.len();
+                    if pts > mejor {
+                        mejor = pts;
+                        candidato = Some((it.ruta.clone(), it.titulo.clone()));
+                    }
+                }
+            }
+        }
+        let capitulos: Vec<Capitulo> = candidato
+            .as_ref()
+            .map(|(r, _)| {
+                capitulos_de(r)
+                    .into_iter()
+                    .filter(|c| {
+                        catalogo_core::parse::es_video(
+                            &std::path::Path::new(&c.ruta)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let norm = |s: &str| limpiar_nombre(s).to_lowercase();
+        let existentes: std::collections::HashSet<String> = std::fs::read_dir(&carpeta)
+            .ok()
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        e.file_type().map(|t| t.is_file()).unwrap_or(false)
+                            && catalogo_core::parse::es_video(&e.file_name().to_string_lossy())
+                    })
+                    .map(|e| norm(&e.file_name().to_string_lossy()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let marcados_norm: std::collections::HashSet<String> = objetivos
+            .iter()
+            .filter_map(|o| o.file_name().map(|n| norm(&n.to_string_lossy())))
+            .collect();
+        let mut inicio = None;
+        for (i, c) in capitulos.iter().enumerate() {
+            let nombre = std::path::Path::new(&c.ruta)
+                .file_name()
+                .map(|n| norm(&n.to_string_lossy()))
+                .unwrap_or_default();
+            if existentes.contains(&nombre) || marcados_norm.contains(&nombre) {
+                inicio = Some(i + 1);
+            }
+        }
+        let inicio = inicio.unwrap_or_else(|| {
+            capitulos
+                .iter()
+                .position(|c| {
+                    let nombre = std::path::Path::new(&c.ruta)
+                        .file_name()
+                        .map(|n| norm(&n.to_string_lossy()))
+                        .unwrap_or_default();
+                    !existentes.contains(&nombre)
+                })
+                .unwrap_or(capitulos.len())
+        });
+        let n_pedido = n_txt
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(5)
+            .clamp(1, 200);
+        let siguientes: Vec<Capitulo> = capitulos
+            .iter()
+            .skip(inicio)
+            .take(n_pedido)
+            .cloned()
+            .collect();
+        let mut aplicar = false;
+        let mut cancelar = false;
+        egui::Window::new("Continuar serie")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Carpeta: {}", carpeta.display()))
+                        .size(10.5)
+                        .color(p.tenue),
+                );
+                ui.add_space(4.0);
+                if let Some((_, titulo)) = &candidato {
+                    ui.label(
+                        egui::RichText::new(format!("Serie en el catálogo: {}", titulo))
+                            .strong()
+                            .color(p.texto),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "No se encontró esta serie en el catálogo. Cambia el nombre de la carpeta para que coincida con el título del catálogo.",
+                        )
+                        .color(p.aviso),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Se borrarán {} capítulo(s) seleccionado(s) de esta carpeta y se copiarán los siguientes en la misma carpeta.",
+                        objetivos.len()
+                    ))
+                    .size(10.5)
+                    .color(p.texto),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("¿Cuántos capítulos copiar?");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n_txt)
+                            .desired_width(50.0)
+                            .hint_text("5"),
+                    );
+                });
+                ui.add_space(4.0);
+                if siguientes.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "No hay más capítulos para copiar en el catálogo (ya están todos).",
+                        )
+                        .size(10.0)
+                        .color(p.tenue),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(format!("Se copiarán ({}):", siguientes.len()))
+                            .size(10.5)
+                            .strong()
+                            .color(p.texto),
+                    );
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("cont_serie_lista")
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        for c in &siguientes {
+                            ui.label(
+                                egui::RichText::new(
+                                    std::path::Path::new(&c.ruta)
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
+                                )
+                                .size(10.0)
+                                .color(p.tenue),
+                            );
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !siguientes.is_empty(),
+                            egui::Button::new("Continuar"),
+                        )
+                        .clicked()
+                    {
+                        aplicar = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancelar = true;
+                    }
+                });
+            });
+        if aplicar {
+            for o in &objetivos {
+                let _ = std::fs::remove_file(o);
+            }
+            let trabajos: Vec<(PathBuf, PathBuf)> = siguientes
+                .iter()
+                .filter_map(|c| {
+                    let origen = PathBuf::from(&c.ruta);
+                    let nombre = origen.file_name()?.to_os_string();
+                    Some((origen, carpeta.join(nombre)))
+                })
+                .collect();
+            if !trabajos.is_empty() {
+                let etiqueta = self
+                    .dock_root
+                    .as_deref()
+                    .map(nombre_dispositivo_copia)
+                    .unwrap_or_else(|| carpeta.display().to_string());
+                let pg = self.precios.por_gb;
+                self.estado = format!("Continuando serie: {} capítulo(s)…", trabajos.len());
+                empezar_copia_lista(self, trabajos, false, etiqueta, pg);
+            }
+            self.dock_marcados.clear();
+            self.dock_cont = None;
+            self.dock_refrescar();
+        } else if cancelar {
+            self.dock_cont = None;
+        } else if n_txt != self.dock_cont.as_ref().map(|x| x.2.clone()).unwrap_or_default() {
+            if let Some(c) = self.dock_cont.as_mut() {
+                c.2 = n_txt;
+            }
+        }
     }
 
     fn ventana_dock_aux(&mut self, ctx: &egui::Context) {
@@ -23235,24 +23523,107 @@ fn organizar_sueltos(raiz: &Path) -> Result<String, String> {
             }
         }
     }
+    let mut grupos_series = 0usize;
     if !videos.is_empty() {
-        let dir = buscar_dir(
-            &["peliculas", "videos", "video", "series"],
-            "Películas",
-        );
-        std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+        fn grupo_de_serie(stem: &str) -> Option<String> {
+            for sep in [" - ", " – ", " — ", " | "] {
+                if let Some(pos) = stem.find(sep) {
+                    let resto = stem[pos + sep.len()..].trim();
+                    let primer = resto
+                        .chars()
+                        .take_while(|c| !c.is_whitespace())
+                        .collect::<String>();
+                    let low = primer.to_lowercase();
+                    let es_cap = low
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_digit())
+                        .unwrap_or(false)
+                        || low.starts_with("cap")
+                        || low.starts_with("ep")
+                        || low.starts_with("temporada")
+                        || (low.starts_with('s') && low[1..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+                        || low.contains('x') && low.chars().any(|c| c.is_ascii_digit());
+                    if es_cap {
+                        let g = stem[..pos].trim();
+                        if g.chars().count() >= 3 {
+                            return Some(g.to_string());
+                        }
+                    }
+                }
+            }
+            // "Serie 1x02" / "Serie Cap 03"
+            for (i, tok) in stem.split_whitespace().enumerate() {
+                let low = tok.to_lowercase();
+                let es_cap = low.contains('x')
+                    && low.chars().any(|c| c.is_ascii_digit())
+                    || low.starts_with("cap")
+                    || low.starts_with("ep")
+                    || (low.chars().all(|c| c.is_ascii_digit()) && low.len() <= 3);
+                if es_cap && i >= 1 {
+                    let g = stem
+                        .split_whitespace()
+                        .take(i)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .trim_matches(|c: char| c == '-' || c == ' ' || c == '.')
+                        .to_string();
+                    if g.chars().count() >= 3 {
+                        return Some(g);
+                    }
+                    break;
+                }
+            }
+            None
+        }
+        let mut grupos: std::collections::HashMap<String, Vec<PathBuf>> =
+            std::collections::HashMap::new();
+        let mut sin_grupo: Vec<PathBuf> = Vec::new();
         for f in &videos {
-            if let Some(n) = f.file_name() {
-                let dest = dir.join(n);
-                if !dest.exists() && std::fs::rename(f, &dest).is_ok() {
-                    movidos_v += 1;
+            let stem = f
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            match grupo_de_serie(&stem) {
+                Some(g) => grupos.entry(g).or_default().push(f.clone()),
+                None => sin_grupo.push(f.clone()),
+            }
+        }
+        for (grupo, archivos) in &grupos {
+            if archivos.len() < 2 {
+                sin_grupo.extend(archivos.clone());
+                continue;
+            }
+            let clave_grupo = sin_acentos(grupo).to_lowercase();
+            let dir = buscar_dir(&[clave_grupo.as_str()], grupo);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                for f in archivos {
+                    if let Some(n) = f.file_name() {
+                        let dest = dir.join(n);
+                        if !dest.exists() && std::fs::rename(f, &dest).is_ok() {
+                            movidos_v += 1;
+                        }
+                    }
+                }
+                grupos_series += 1;
+            }
+        }
+        if !sin_grupo.is_empty() {
+            let dir = buscar_dir(&["peliculas", "videos", "video", "series"], "Películas");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+            for f in &sin_grupo {
+                if let Some(n) = f.file_name() {
+                    let dest = dir.join(n);
+                    if !dest.exists() && std::fs::rename(f, &dest).is_ok() {
+                        movidos_v += 1;
+                    }
                 }
             }
         }
     }
     Ok(format!(
-        "Organizados: {} audio(s) en Música y {} vídeo(s) en Películas.",
-        movidos_a, movidos_v
+        "Organizados: {} audio(s) en Música y {} vídeo(s) en {} carpeta(s) de series / Películas.",
+        movidos_a, movidos_v, grupos_series
     ))
 }
 
